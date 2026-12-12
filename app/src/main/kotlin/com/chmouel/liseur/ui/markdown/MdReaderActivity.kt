@@ -1,0 +1,566 @@
+package com.chmouel.liseur.ui.markdown
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.flow.firstOrNull
+import com.chmouel.liseur.R
+import com.chmouel.liseur.container
+import com.chmouel.liseur.data.markdown.MdBook
+import com.chmouel.liseur.data.markdown.MdLanguage
+import com.chmouel.liseur.data.markdown.MdNote
+import com.chmouel.liseur.data.markdown.MdShelfBridge
+import com.chmouel.liseur.data.markdown.MdReadingState
+import com.chmouel.liseur.data.markdown.MdChapter
+import com.chmouel.liseur.data.library.ReadingSessionRecorder
+import com.chmouel.liseur.data.settings.ReaderPrefs
+import com.chmouel.liseur.data.settings.ReaderTheme
+import com.chmouel.liseur.domain.DictionaryUrl
+import com.chmouel.liseur.reader.annotations.HighlightPalette
+import com.chmouel.liseur.reader.annotations.HighlightTint
+import com.chmouel.liseur.reader.annotations.NoteEditor
+import com.chmouel.liseur.reader.annotations.NoteSheet
+import com.chmouel.liseur.reader.annotations.NoteSheetActions
+import com.chmouel.liseur.reader.annotations.NoteSheetData
+import com.chmouel.liseur.reader.annotations.SelectionActionLayout
+import com.chmouel.liseur.reader.annotations.lookUpExternally
+import com.chmouel.liseur.reader.annotations.openDictionaryEntry
+import com.chmouel.liseur.reader.chrome.resolveScreenBrightness
+import com.chmouel.liseur.reader.dictionary.DefinitionQuery
+import com.chmouel.liseur.reader.dictionary.DefinitionSheet
+import com.chmouel.liseur.reader.dictionary.altLanguageFor
+import com.chmouel.liseur.reader.dictionary.definitionLookupLanguages
+import com.chmouel.liseur.reader.dictionary.resolveSelectedDefinitionLanguage
+import com.chmouel.liseur.translate.BookFacts
+import com.chmouel.liseur.ui.theme.LiseurTheme
+import kotlinx.coroutines.launch
+import java.io.File
+
+/**
+ * Reader for Markdown books. Separate from [com.chmouel.liseur.reader.ReaderActivity]
+ * so the EPUB/Readium path stays untouched (see AGENTS.md: Markdown stays isolated).
+ */
+class MdReaderActivity : ComponentActivity() {
+
+    companion object {
+        private const val EXTRA_BOOK_ID = "md_book_id"
+
+        fun intent(context: Context, bookId: String): Intent =
+            Intent(context, MdReaderActivity::class.java).putExtra(EXTRA_BOOK_ID, bookId)
+    }
+
+    private var session: ReadingSessionRecorder? = null
+    private var reading: MdReadingState? = null
+
+    override fun onResume() {
+        super.onResume()
+        session?.onResumed()
+    }
+
+    override fun onPause() {
+        session?.onPaused()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        reading?.close()
+        super.onDestroy()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val bookId = intent.getStringExtra(EXTRA_BOOK_ID).orEmpty()
+        val db = container.mdDatabase
+        session = container.readingSessions.recorder(MdShelfBridge.urlFor(bookId)).also {
+            reading = MdReadingState(bookId, db, container.database, it, container.applicationScope)
+        }
+        setContent {
+            val appSettings by container.appSettings.settings.collectAsState(initial = null)
+            val readerPrefs by container.readerPreferences.prefs.collectAsState(initial = null)
+            val settings = appSettings
+            val systemDark = isSystemInDarkTheme()
+            val appIsDark = settings?.themeMode?.isDark(systemDark) ?: systemDark
+            // Same theme resolution as the EPUB reader (ReaderActivity): all
+            // presets, custom themes and auto-night apply to Markdown too.
+            val theme = readerPrefs?.resolveTheme(appIsDark = appIsDark)
+                ?: if (appIsDark) ReaderTheme.DARK else ReaderTheme.LIGHT
+            // Size, spacing and margins come from the same preferences the EPUB
+            // reader writes; MdTypography converts Readium's units (a font size
+            // is a multiplier, not pixels) into the ones a stylesheet wants.
+            val typography = MdTypography.of(readerPrefs ?: ReaderPrefs())
+            // Same rule as the EPUB reader: a page the reader dimmed must not
+            // come back bright just because it is a Markdown book.
+            LaunchedEffect(readerPrefs?.brightness) {
+                window.attributes = window.attributes.apply {
+                    screenBrightness =
+                        resolveScreenBrightness(readerPrefs?.brightness).windowBrightness
+                }
+            }
+            // readingPage makes every Compose surface under here (the TOC
+            // drawer, selection bar and the companion sheet) use the paper's
+            // colours — same rule as ReaderActivity, so the sheet matches the
+            // page instead of floating in the app's own theme.
+            LiseurTheme(
+                darkTheme = appIsDark,
+                dynamicColor = settings?.dynamicColor ?: true,
+                readingPage = theme,
+                customAccent = readerPrefs?.customAccent,
+            ) {
+                MdReaderContent(
+                    bookId = bookId,
+                    db = db,
+                    theme = theme,
+                    typography = typography,
+                    prefs = readerPrefs,
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun MdReaderContent(
+        bookId: String,
+        db: com.chmouel.liseur.data.markdown.MdDatabase,
+        theme: ReaderTheme,
+        typography: MdTypography,
+        prefs: ReaderPrefs?,
+    ) {
+        val scope = rememberCoroutineScope()
+        val annotations = container.mdAnnotations
+        var book by remember { mutableStateOf<MdBook?>(null) }
+        val chapters by db.chapters().observe(bookId).collectAsState(initial = emptyList())
+        val allNotes by db.notes().observe(bookId).collectAsState(initial = emptyList())
+        var currentId by remember { mutableStateOf<String?>(null) }
+        var loaded by remember { mutableStateOf(false) }
+        var latestPosition by remember { mutableStateOf<MdPagePosition?>(null) }
+        var bookProgress by remember { mutableStateOf(0.0) }
+        var jumpAnchor by remember { mutableStateOf<String?>(null) }
+        var showSearch by remember { mutableStateOf<String?>(null) }
+        var selected by remember { mutableStateOf<String?>(null) }
+        var selectedAnchor by remember { mutableStateOf("") }
+        var selectionX by remember { mutableStateOf(0f) }
+        var selectionY by remember { mutableStateOf(0f) }
+        // Note editor state: the passage being annotated + its existing note.
+        data class NoteTarget(val chapter: MdChapter, val text: String, val anchor: String, val existing: MdNote?)
+        var noteFor by remember { mutableStateOf<NoteTarget?>(null) }
+        var showTranslation by remember { mutableStateOf<String?>(null) }
+        var showExplanation by remember { mutableStateOf(false) }
+        var readNoteId by remember { mutableStateOf<String?>(null) }
+        var showTypography by remember { mutableStateOf(false) }
+        var showAdvanced by remember { mutableStateOf(false) }
+        var showContents by remember { mutableStateOf(false) }
+        // A passage the page should scroll to, from the notebook. Cleared as
+        // soon as the reader has acted on it, so the same mark can be opened
+        // twice.
+        var jumpToText by remember { mutableStateOf<String?>(null) }
+        val bookmarks by annotations.bookmarks(bookId).collectAsState(initial = emptyList())
+        // The word the dictionary sheet is open on, with the language the
+        // chapter is written in, as far as its script tells.
+        var defineWord by remember { mutableStateOf<DefinitionQuery?>(null) }
+        val appSettings by container.appSettings.settings.collectAsState(initial = null)
+        val highlightPalette = appSettings?.highlightPalette ?: HighlightPalette()
+        // Explains a selected passage with the chapter it sits in as context.
+        val explainer = remember(bookId) {
+            com.chmouel.liseur.companion.MdExplainer(
+                scope = scope,
+                server = container.companionServer,
+            )
+        }
+
+        LaunchedEffect(bookId) {
+            val loadedBook = db.books().get(bookId)?.let { container.mdImporter.refreshLegacy(it) }
+            book = loadedBook
+            if (loadedBook != null) {
+                container.mdShelfBridge.markOpened(loadedBook)
+                val progress = db.progress().observe(bookId).firstOrNull()
+                currentId = progress?.chapterId
+                jumpAnchor = progress?.anchor
+                session?.onReaderReady()
+            }
+            loaded = true
+        }
+        if (!loaded) return
+        if (book == null) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { finish() },
+                text = { androidx.compose.material3.Text(stringResource(R.string.reader_open_failed)) },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = { finish() }) {
+                        androidx.compose.material3.Text(stringResource(R.string.close))
+                    }
+                },
+            )
+            return
+        }
+
+        val current = chapters.firstOrNull { it.chapterId == currentId } ?: chapters.firstOrNull()
+        fun openChapter(target: String, anchor: String? = null, text: String? = null) {
+            val id = target.substringBefore('#')
+            if (chapters.none { it.chapterId == id }) return
+            val fragment = target.substringAfter('#', "")
+            currentId = id
+            jumpAnchor = anchor ?: fragment.takeIf(String::isNotBlank)?.let { "h:$it" }
+            jumpToText = text
+            selected = null
+            latestPosition = null
+        }
+        val assetDir = File(book?.rootPath.orEmpty(), "assets")
+        // Read outside the action lambda: a Toast is not composed, so its text
+        // has to come from here.
+        val highlighted = stringResource(R.string.md_highlight_saved)
+        val bookmarkUpdated = stringResource(R.string.md_bookmark_updated)
+        val noteSaved = stringResource(R.string.md_note_saved)
+
+        MdReaderScreen(
+            state = MdReaderUiState(
+                title = book?.title ?: "",
+                chapters = chapters,
+                currentChapterId = current?.chapterId,
+                currentTitle = current?.title,
+                currentHtml = current?.html,
+                assetDir = assetDir,
+                typography = typography,
+                theme = theme,
+                selectedText = selected,
+                selectionX = selectionX,
+                selectionY = selectionY,
+                marks = emptyList(),
+                anchoredMarks = allNotes.filter { it.chapterId == current?.chapterId }.mapNotNull { note ->
+                    note.selectedText?.let { MdVisualMark(note.anchor, it, note.tint) }
+                },
+                jumpToText = jumpToText,
+                jumpAnchor = jumpAnchor,
+                position = bookProgress,
+            ),
+            selectionLayout = appSettings?.selectionActionLayout ?: SelectionActionLayout.default,
+            highlightPalette = highlightPalette,
+            onBack = { finish() },
+            onSelectChapter = { openChapter(it) },
+            onPosition = { position ->
+                if (position.chapterId == current?.chapterId && latestPosition != position) {
+                    latestPosition = position
+                    val index = chapters.indexOfFirst { it.chapterId == position.chapterId }
+                    if (index >= 0) {
+                        bookProgress = (index + position.fraction) / chapters.size
+                        reading?.record(position.chapterId, position.anchor, bookProgress)
+                    }
+                }
+            },
+            onOpenSearch = { showSearch = "" },
+            onOpenContents = {
+                // A jump is a request for the passage picked next: clearing it
+                // here is what lets the reader open the same mark twice.
+                jumpToText = null
+                jumpAnchor = null
+                showContents = true
+            },
+            onOpenTypography = { showTypography = true },
+            onAction = { action ->
+                when (action) {
+                    is MdSelectionAction.Selected -> {
+                        selected = action.text
+                        selectedAnchor = action.anchor
+                        selectionX = action.x
+                        selectionY = action.y
+                    }
+                    MdSelectionAction.Note -> {
+                        val text = selected
+                        if (text != null && current != null) {
+                            val anchor = selectedAnchor
+                            scope.launch {
+                                val existing = annotations.existing(bookId, current.chapterId, anchor, "NOTE")
+                                noteFor = NoteTarget(current, text, anchor, existing)
+                            }
+                        }
+                        selected = null
+                    }
+                    is MdSelectionAction.Highlight -> {
+                        val text = selected
+                        val anchor = selectedAnchor
+                        if (text != null && current != null) {
+                            scope.launch {
+                                annotations.saveHighlight(bookId, current.chapterId, current.title, text, action.tint.name, anchor)
+                                Toast.makeText(this@MdReaderActivity, highlighted, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        selected = null
+                    }
+                    MdSelectionAction.Bookmark -> {
+                        val text = selected
+                        val anchor = if (text != null) selectedAnchor else latestPosition?.anchor
+                        if (anchor != null && current != null) {
+                            scope.launch {
+                                annotations.toggleBookmark(bookId, current.chapterId, current.title, text, anchor)
+                                Toast.makeText(this@MdReaderActivity, bookmarkUpdated, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        selected = null
+                    }
+                    MdSelectionAction.Copy -> {
+                        selected?.let {
+                            getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(null, it))
+                        }
+                        selected = null
+                    }
+                    MdSelectionAction.Share -> {
+                        selected?.let {
+                            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, it)
+                            }, null))
+                        }
+                        selected = null
+                    }
+                    MdSelectionAction.Search -> {
+                        showSearch = selected.orEmpty()
+                        selected = null
+                    }
+                    MdSelectionAction.Translate -> {
+                        selected?.let { showTranslation = it }
+                        selected = null
+                    }
+                    MdSelectionAction.Explain -> {
+                        val text = selected
+                        if (text != null && current != null) {
+                            // The whole chapter is the context: Markdown has no
+                            // per-paragraph position, and a document's chapter is
+                            // what the passage's meaning leans on.
+                            explainer.ask(text, current.title, current.markdown)
+                            showExplanation = true
+                        }
+                        selected = null
+                    }
+                    MdSelectionAction.Dictionary -> {
+                        val text = selected
+                        if (text != null && current != null) {
+                            // The chapter's script is the only language hint a
+                            // Markdown book has; the sheet lets the reader pick
+                            // another from inside it.
+                            defineWord = DefinitionQuery(text.trim(), MdLanguage.guess(current.markdown))
+                        }
+                        selected = null
+                    }
+                    MdSelectionAction.Dismiss -> selected = null
+                }
+            },
+        )
+
+        allNotes.firstOrNull { it.noteId == readNoteId }?.let { note ->
+            val passage = note.selectedText.orEmpty()
+            NoteSheet(
+                note = NoteSheetData(note.note, HighlightTint.fromName(note.tint), note.chapter, note.createdAt,
+                    note.updatedAt.takeIf { it != note.createdAt }?.times(1000)),
+                passage = passage,
+                theme = theme,
+                palette = highlightPalette,
+                actions = NoteSheetActions(
+                    onEdit = {
+                        chapters.firstOrNull { it.chapterId == note.chapterId }?.let { chapter ->
+                            noteFor = NoteTarget(chapter, passage, note.anchor, note)
+                        }
+                        readNoteId = null
+                    },
+                    onRecolour = { tint ->
+                        scope.launch {
+                            annotations.recolour(note, tint.name)
+                        }
+                    },
+                    onShare = {
+                        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, note.note.orEmpty())
+                        }, null))
+                    },
+                    onDelete = {
+                        readNoteId = null
+                        scope.launch { annotations.deleteNote(note.noteId) }
+                    },
+                ),
+                onDismiss = { readNoteId = null },
+            )
+        }
+
+        // Reuse upstream's NoteEditor (pure UI: only takes text/tint/theme, no locator).
+        noteFor?.let { (chapter, passage, anchor, existing) ->
+            NoteEditor(
+                passage = passage,
+                initialNote = existing?.note.orEmpty(),
+                initialTint = existing?.tint?.let(HighlightTint::fromName) ?: highlightPalette.passageNoteTint,
+                theme = theme,
+                palette = highlightPalette,
+                titleRes = R.string.annotation_note_title,
+                hintRes = R.string.annotation_note_hint,
+                clearRes = R.string.annotation_note_remove,
+                onSave = { note, tint ->
+                    scope.launch {
+                        annotations.saveNote(bookId, chapter.chapterId, chapter.title, passage, note, tint?.name, anchor)
+                        Toast.makeText(this@MdReaderActivity, noteSaved, Toast.LENGTH_SHORT).show()
+                    }
+                    noteFor = null
+                },
+                onDismiss = { noteFor = null },
+            )
+        }
+
+        // Reuse upstream's translation sheet — it asks the reader's own
+        // configured service, so no provider/model is hardcoded here. A
+        // Markdown book declares no languages, so the chapter's script stands
+        // in for them, and the book's own url is what per-book translation
+        // preferences and glossaries are keyed by.
+        showTranslation?.let { passage ->
+            val language = MdLanguage.guess(current?.markdown.orEmpty())
+            val title = book?.title
+            val author = book?.author
+            val chapter = current?.title
+            container.translate.Sheet(
+                passage = passage,
+                declared = listOfNotNull(language),
+                onDismiss = { showTranslation = null },
+                bookUrl = MdShelfBridge.urlFor(bookId),
+                book = {
+                    BookFacts(
+                        title = title,
+                        author = author,
+                        chapter = chapter,
+                        language = language,
+                    )
+                },
+            )
+        }
+
+        // The EPUB reader's definition sheet, on the same dictionary settings
+        // and the same offline packs.
+        defineWord?.let { query ->
+            key(query) {
+                val appLanguage = LocalConfiguration.current.locales[0].toLanguageTag()
+                val defaultLanguage = query.language
+                var pickedLanguage by rememberSaveable(query) { mutableStateOf<String?>(null) }
+                val language = pickedLanguage ?: defaultLanguage
+                val baseUrl = appSettings?.dictionaryBaseUrl ?: DictionaryUrl.DEFAULT_BASE_URL
+                DefinitionSheet(
+                    word = query.word,
+                    fallbackWords = DefinitionQuery(query.word, language).fallbackWords(),
+                    languages = remember(language, pickedLanguage != null) {
+                        definitionLookupLanguages(language, pickedLanguage != null)
+                    },
+                    bookLanguage = language,
+                    strictLanguage = pickedLanguage != null,
+                    onLanguageSelected = {
+                        pickedLanguage = resolveSelectedDefinitionLanguage(defaultLanguage, it)
+                    },
+                    enabled = appSettings?.dictionaryLookupEnabled == true,
+                    baseUrl = baseUrl,
+                    altLanguage = remember(language, appSettings?.dictionaryAltLanguage, appLanguage) {
+                        altLanguageFor(appSettings?.dictionaryAltLanguage, language, appLanguage)
+                    },
+                    onEnable = { scope.launch { container.appSettings.setDictionaryLookupEnabled(true) } },
+                    onOpenInDictionaryApp = {
+                        this@MdReaderActivity.lookUpExternally(it, baseUrl)
+                        defineWord = null
+                    },
+                    onOpenInBrowser = { term, site ->
+                        this@MdReaderActivity.openDictionaryEntry(term, site)
+                        defineWord = null
+                    },
+                    onDismiss = { defineWord = null },
+                    onLookupSuggestion = { word, suggestionLanguage ->
+                        defineWord = DefinitionQuery(word, suggestionLanguage ?: query.language)
+                    },
+                )
+            }
+        }
+
+        if (showExplanation) {
+            MdExplainSheet(explainer = explainer, onDismiss = { showExplanation = false })
+        }
+
+        // Everything that moves the reader around the book: contents, bookmarks,
+        // highlights and notes, in one screen with four tabs — the same shape as
+        // the EPUB reader's contents screen.
+        showSearch?.let { initial ->
+            MdSearchDialog(chapters, initial, onDismiss = { showSearch = null }) { id, text ->
+                openChapter(id, "search", text)
+                showSearch = null
+            }
+        }
+
+        BackHandler(showContents) { showContents = false }
+        if (showContents) {
+            MdContentsScreen(
+                title = book?.title ?: "",
+                chapters = chapters,
+                currentChapterId = current?.chapterId,
+                bookmarks = bookmarks,
+                highlights = allNotes.filter { it.kind == "HIGHLIGHT" },
+                notes = allNotes.filter { it.kind == "NOTE" },
+                onChapterSelected = { id ->
+                    openChapter(id)
+                    showContents = false
+                },
+                onBookmarkSelected = { bookmark ->
+                    openChapter(bookmark.chapterId, bookmark.anchor, bookmark.text)
+                    showContents = false
+                },
+                onNoteSelected = { mark ->
+                    openChapter(mark.chapterId, mark.anchor, mark.selectedText)
+                    if (mark.kind == "NOTE") readNoteId = mark.noteId
+                    showContents = false
+                },
+                onBookmarkDeleted = { bookmark ->
+                    scope.launch { annotations.deleteBookmark(bookmark) }
+                },
+                onNoteDeleted = { mark ->
+                    scope.launch { annotations.deleteNote(mark.noteId) }
+                },
+                onClose = { showContents = false },
+            )
+        }
+
+        // The EPUB reader's own appearance sheet, and the typography half of its
+        // advanced one. Both write to the shared preferences, so the two readers
+        // cannot end up with different ideas of what a font size means.
+        if (showTypography && prefs != null) {
+            MdTypographySheet(
+                prefs = prefs,
+                theme = theme,
+                repository = container.readerPreferences,
+                onOpenAdvanced = {
+                    showTypography = false
+                    showAdvanced = true
+                },
+                onDismiss = { showTypography = false },
+            )
+        }
+        if (showAdvanced && prefs != null) {
+            MdAdvancedTypographySheet(
+                prefs = prefs,
+                repository = container.readerPreferences,
+                // Back to the sheet the reader came from, not out to the page:
+                // the two are one screen with a tab between them.
+                onDismiss = {
+                    showAdvanced = false
+                    showTypography = true
+                },
+            )
+        }
+    }
+}

@@ -12,6 +12,14 @@
         <item quantity="other">%d Bücher</item>
     </plurals>
     <string name="add_book">Buch hinzufügen</string>
+    <string name="add_from_link">Aus Link hinzufügen</string>
+    <string name="zip_url">ZIP-URL</string>
+    <string name="import_action">Importieren</string>
+    <string name="downloading_percent">Download %1$d %%</string>
+    <string name="importing">Importiere…</string>
+    <string name="import_failed_reason">Import fehlgeschlagen: %1$s</string>
+    <string name="invalid_zip_url">Verwende einen https-ZIP-Link</string>
+    <string name="import_done">Importiert</string>
     <string name="add_folder">Ordner hinzufügen</string>
     <string name="add_books">Bücher hinzufügen</string>
     <string name="add_folder_hint">Wähle einen Ordner mit EPUBs. Liseur fügt neue Bücher hinzu, die darin auftauchen.</string>
@@ -1757,6 +1765,17 @@
     <string name="translation_consent_title">%1$s verwenden?</string>
     <string name="translation_consent_agree">Zustimmen und verwenden</string>
     <string name="companion_action">Lesebegleiter fragen</string>
+    <string name="md_bookmark_action">Lesezeichen</string>
+    <string name="md_explain_action">KI-Erklärung</string>
+    <string name="md_explain_loading">Dieses Kapitel wird gelesen…</string>
+    <string name="md_explain_setup">Wähle zuerst einen Server und ein Modell für den Lesebegleiter.</string>
+    <string name="md_highlight_saved">Markiert</string>
+    <string name="md_bookmark_updated">Lesezeichen aktualisiert</string>
+    <string name="md_note_saved">Notiz gespeichert</string>
+    <string name="md_import_no_zip">Keine ZIP-Datei zum Importieren.</string>
+    <string name="md_import_done">Importierte Kapitel: %1$d</string>
+    <string name="md_import_failed">Import fehlgeschlagen: %1$s</string>
+    <string name="md_no_bookmarks">Noch keine Lesezeichen. Wähle eine Textstelle und tippe auf Lesezeichen.</string>
     <string name="companion_also_from">Eine der möglichen Bedeutungen von „%1$s“</string>
     <string name="companion_setup">Wähle einen Server und ein Modell für den Lesebegleiter.</string>
     <string name="companion_setup_action">Einrichten</string>

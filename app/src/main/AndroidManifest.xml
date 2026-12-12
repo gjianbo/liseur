@@ -89,6 +89,24 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- fork: native Markdown reader -->
+        <activity
+            android:name=".ui.markdown.MdReaderActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:theme="@style/Theme.Liseur" />
+
+        <!-- fork: import a markdown book zip. No intent-filter on purpose:
+             a ZIP can be an EPUB, so "open any zip with Liseur" would hijack
+             EPUBs. The importer is reached only from the library's Add-book
+             flow (.zip) / explicit internal intents. -->
+        <activity
+            android:name=".ui.markdown.MdImportActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity
             android:name=".reader.ReaderActivity"
             android:windowSoftInputMode="adjustResize"

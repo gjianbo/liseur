@@ -157,3 +157,224 @@ in [implementation invariants](DEVELOPER.md#implementation-invariants).
   identity comes from comparing locators, never rounded page numbers.
 - Reader chrome follows the page theme. Page-turn overrides, insets and
   layout-generation guards stay in the existing reader helpers.
+
+## This fork (gjianbo/liseur)
+
+The rules above are upstream (chmouel/liseur) and still apply. Everything
+in this section is fork-specific. Remote is `git@github.com:gjianbo/liseur.git`;
+upstream is `https://github.com/chmouel/liseur.git`. Do not push to upstream.
+
+### Purpose
+
+This fork adds a **native Markdown reader for technical ebooks** — books like
+yeasy's `harness_engineering_guide` (code blocks, tables, precise section
+references), not novels. Keep upstream's EPUB/Readium reader intact; the Markdown
+reader is an additional path, not a replacement.
+
+### Markdown must stay isolated from upstream code
+
+The Markdown feature is **self-contained and additive**. This fork tracks
+upstream; every upstream merge must stay conflict-light.
+
+- Put Markdown-only code in its own package(s), e.g. `reader/markdown/`,
+  `ui/markdown/`, `data/markdown/`. Do not scatter `.md` branches through
+  shared EPUB/Readium files.
+- Keep the Markdown book type separate from the EPUB entity all the way
+  through import, library model and reader routing. Extend with a sealed type
+  or a new screen; avoid `if (isMarkdown)` checks inside upstream logic.
+- Registrations are the only expected edits to upstream files (a nav entry,
+  a `when` branch for a new route, a repository registration in
+  `AppContainer`). Keep each such edit small, marked with a short comment, and
+  list them so an upstream merge can reapply them quickly. That list is
+  [docs/UPSTREAM_EDITS.md](docs/UPSTREAM_EDITS.md): add a row before merging an
+  edit, and re-check every row after an upstream merge.
+- Never change upstream behavior to make Markdown fit. If a shared helper
+  cannot serve both readers, add a Markdown-specific helper alongside it
+  instead of altering the shared one.
+- Do not vendor or modify Readium classes. The Markdown path uses WebView +
+  HTML/CSS + a highlighter and depends on no Readium internals.
+
+### Match the EPUB reading experience
+
+Markdown renders differently from EPUB (see next section), but **interaction
+must feel the same as the EPUB reader**:
+
+- Same long-press behavior: selection handles, the floating action bar, and
+  the same actions (highlight, note, copy, dictionary, translate/AI) in the
+  same order and with the same icons/labels.
+- Same reader chrome: theme (light/dark/sepia), font size, line spacing,
+  margins, brightness, auto-scroll and the stats/footer where they apply.
+- Same TOC drawer, search, bookmark and reading-progress affordances. Reuse
+  the existing Compose components and string resources; do not build a
+  parallel look-and-feel.
+- When a shared action has an EPUB implementation and a Markdown one, both
+  must produce the same visible result for the user. Differences belong in
+  the data layer, never in the UI contract.
+
+### Markdown book data: independent DB, mindoc-style schema
+
+Markdown books use their **own Room database** (`mdbooks.db`), never tables in
+the upstream `liseur.db` (version 91, long migration chain). Adding tables to
+the main DB forces migrations and conflicts with every upstream merge. The
+project already uses this pattern: `QuoteDatabase` (`quotes.db`) is kept apart
+from `liseur.db` for exactly this reason — independent lifecycle, stays out of
+backups/sync, needs no migration when its logic changes. Do the same here.
+
+Follow **mindoc/BookStack document storage** (`models/DocumentModel.go`,
+BookStack `models/document.go`), not a file-only index:
+
+- `md_book`: book_id, title, author, source (`github` / `zip`), source_url,
+  cover_path, chapter_count, imported_at.
+- `md_chapter`: chapter_id, book_id, parent_id, order_sort, ident (original
+  relative md path), title, level, `markdown` (TEXT, raw source), `html`
+  (TEXT, rendered), anchor (stable DOM anchor). Store **both** markdown and
+  rendered html, as mindoc stores `markdown` + `release`: reading loads html
+  directly, and raw source allows re-rendering after the renderer changes.
+- `md_asset`: asset_id, book_id, rel_path, file_path (filesystem), type.
+  Images/attachments live on the filesystem (as mindoc/BookStack use
+  `uploads/` + OSS); the DB stores only their paths.
+- `md_progress` / `md_bookmark` / `md_note`: keyed by book_id + chapter_id +
+  stable anchor, **never CFI** (Markdown has no Readium locator).
+- DB version starts at 1 with `exportSchema = true`; DAO and registration live
+  in `data/markdown/`, added to `AppContainer` with one line. Never edit
+  `LiseurDatabase.kt`'s entity list or migrations.
+
+**Markdown books must appear on the normal shelf**, with reading status
+(READING / WANT_TO_READ / FINISHED …) and in reading stats. Upstream's shelf,
+status and stats are hard-wired to the main DB's `books` / `reading_progress` /
+`reading_session` tables and have no plug-in source. Therefore:
+
+- Register each Markdown book as a **stub row in the main `books` table** via
+  the existing `bookDao.upsert()` — no schema change, just a row. Identity is
+  `url = "md:<bookId>"`; set title, author, cover_path, added_at, and
+  `download_state = DOWNLOADED`. The real content stays in `mdbooks.db`.
+- Do **not** hand-maintain status or stats for Markdown books: let upstream
+  compute them from that stub row plus whatever progress/session rows we feed.
+  The stub is the only bridge; keep it small and derived from `md_book`.
+- Reader routing: opening a book whose `url` starts with `md:` goes to the
+  Markdown reader instead of `ReaderActivity`. Keep this check in one place
+  (the shelf's open handler) with a short comment for upstream merges.
+
+### Notes: present upstream, but Markdown needs its own data layer
+
+Upstream **already has notes** (`data/db/BookAnnotation.kt`, `AnnotationKind`
+= HIGHLIGHT / NOTE / BOOK_NOTE / BOOKMARK, with `NoteEditor`, `NoteSheet`,
+`LibraryNotesScreen`, `NotebookExport`). They cannot be reused as-is for
+Markdown: their anchor is `locator_json` (Readium CFI) and they live in the
+main `liseur.db`, both of which the Markdown path deliberately avoids.
+
+- First version of the Markdown reader supports **three mark kinds**:
+  paragraph note, bookmark, highlight (upstream's `NOTE` / `BOOKMARK` /
+  `HIGHLIGHT`). Full-book note and export come later.
+- Store them in `mdbooks.db` — `md_note` with `book_id + chapter_id + anchor`
+  (stable DOM anchor, **never `locator_json`**), plus note text, highlight
+  tint, selected text, chapter title and timestamps.
+- **Reuse the UI** (`NoteEditor`, `NoteSheet`, the notebook screen) and the
+  same long-press floating bar as EPUB — see the experience-parity rule above.
+  Only the data layer (anchor + storage) is Markdown-specific; keep the
+  visible result identical.
+- Do not add `Markdown` branches to `BookAnnotation` or `annotations` table,
+  and do not write Markdown notes into the main DB. The markdown DAO adapts
+  the existing note UI to the `md_note` table.
+
+### Translation and AI explanation are required, not optional
+
+The reader's long-press floating bar must offer **translation** and **AI
+explanation** for Markdown books too — same actions, same order, same UI as
+EPUB (see the experience-parity rule). These are first-class features, not
+extras to defer.
+
+- **Translation**: upstream `ReaderTranslateMenu` / `TranslateFeature` drives
+  it from the selection; `OpenAiChatClient.kt` speaks OpenAI-compatible
+  `/chat/completions` with configurable base URL, key and model. Reuse this
+  client and UI. The selection text comes from the WebView's
+  `window.getSelection()` (browser-generic), so it works for Markdown; only
+  the Readium-specific `stillShows(nav)` guard needs a Markdown equivalent.
+- **AI explanation / companion**: upstream companion answers from the text of
+  chapters already read, but **13 companion files reference `locator`** — it
+  is tied to the EPUB position model. For Markdown, feed it the chapter's
+  markdown/html text and the stable `chapter_id + anchor` instead of a
+  locator. Keep the same Ask/Explain sheet and the same streaming behavior.
+- Do not hardcode a provider or model (see the AI services rule below). The
+  API key stays in user-entered settings or server-side, never logged or
+  committed.
+- Verify on real yeasy books: select a code block or a Mermaid diagram's
+  source, translate it, and ask for an explanation — the answer must reflect
+  the technical content, not a stripped/garbled passage.
+
+### Rich content must render, not show as source
+
+yeasy's books are technical: `harness_engineering_guide` has **101 Mermaid
+blocks** and `ai_beginner_guide` has **59**, plus LaTeX math, tables and code
+fences. These are core content, not decoration — losing them is a defect.
+
+- **Mermaid (flowcharts, mind maps, diagrams)**: pandoc outputs these as
+  `<pre class="mermaid">…</pre>`. The WebView must load Mermaid.js and render
+  every such block into an SVG. Never leave raw `graph TD` / `flowchart` source
+  visible. Bundle the renderer locally for F-Droid (no CDN, no network).
+- **Math**: pandoc keeps TeX as source (`$$…$$`, `\frac`, `\begin{}`). Bundle
+  KaTeX locally and render inline + block math. Do not show `\frac` literals.
+- **Tables, code fences, images**: render as real tables, syntax-highlighted
+  code (code fences are pervasive), and images from `md_asset.file_path`.
+  Test with `harness_engineering_guide` and `ai_beginner_guide` specifically.
+- The mindoc `html` column must contain the fully renderable HTML for all of
+  the above; either pre-render Mermaid/math during import, or store the source
+  markers intact and render in the WebView — pick one and document it, but
+  never strip the markers. Do not save an `html` that has lost the diagram.
+- Renderers are FOSS, bundled from Maven/local assets, and must not break the
+  F-Droid build (see upstream constraints above).
+
+### The Markdown reader is intentionally not EPUB
+
+Technical ebooks are read by lookup, not by turning pages. What matters is
+syntax-highlighted code, readable tables and exact anchor jumps — the "book
+layout" (pagination, page turns, publisher fonts) that Readium provides is a
+liability here.
+
+- Render Markdown natively in a WebView (HTML + CSS + a highlighter). Do not
+  convert `.md` to EPUB just to make it open in the Readium reader: that
+  changes the rendering into a "book" and loses code fences/table styling.
+- The Readium locator/CFI invariants above (positions, bookmarks, annotations)
+  describe the EPUB path. The Markdown path has no CFI; if it needs positions
+  or highlights, key them to stable DOM ids or section anchors, never to
+  rounded scroll percentages alone.
+- Reuse the reader chrome (theme, font size, spacing) and the AI/dictionary
+  selection bridge where practical. The JS selection code in
+  `reader/DictionarySelection.kt` is browser-generic; only its
+  `stillShows(nav: EpubNavigatorFragment)` guard is Readium-specific.
+
+### Converting a GitBook markdown tree to EPUB
+
+`tools/gitbook2epub.py` (pandoc 3.8+, no third-party Python libs) converts a
+GitBook-style book to a single EPUB when a real EPUB is wanted — for sharing,
+for other readers, or as a fallback. Rules:
+
+- Follow `SUMMARY.md` order and heading levels; use `--split-level=2` so each
+  chapter is its own xhtml (a single multi-megabyte xhtml breaks readers).
+- Rewrite `.md` cross-links to EPUB anchors (`#...`), including `../` paths.
+- Copy images/assets into a temp dir and run pandoc with that dir as cwd;
+  catch both markdown `![](...)` and HTML `<img src="...">` (GitBook READMEs
+  use the latter for covers).
+- Verify the output before handing it over: spine count, TOC entries, internal
+  anchors, code blocks, embedded images, and zero empty bodies.
+
+### AI and dictionary services
+
+Keep the AI config the user already relies on instead of rewriting it:
+
+- `translate/OpenAiChatClient.kt` speaks OpenAI-compatible `/chat/completions`
+  with configurable base URL, API key and model. Point it at the user's own
+  provider (e.g. SiliconFlow / DeepSeek); do not hardcode a vendor.
+- The user's provider/model names are not interchangeable across vendors —
+  changing provider means changing the model name in the same change.
+- API keys stay server-side or in user-entered settings only; never log or
+  commit them. Keep the existing opt-in analytics and F-Droid rules above.
+
+### Local build notes (this machine)
+
+- Android SDK: `/Volumes/mac/android/sdk` (in `local.properties`, untracked).
+  compileSdk 37 / build-tools 37.0.0 are installed.
+- Use `./gradlew :app:assembleFossDebug` for a quick local build; `play`
+  variants need Play-only deps. First cold build is slow (~8 min).
+- The fork's working tree may carry untracked artifacts under `dist/`
+  (e.g. `dist/harness_engineering.epub`); keep them untracked.

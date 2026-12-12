@@ -67,6 +67,23 @@ internal class GeminiCompanionService(
         }
     }
 
+    override suspend fun streamReply(
+        choice: CompanionChoice,
+        messages: List<ChatMessage>,
+        beforeRequest: () -> Unit,
+        onPartial: (String) -> Unit,
+    ): String {
+        val key = account.key() ?: throw TranslationError.NotSetUp()
+        return client.chatStreaming(
+            key, choice.model, messages.map { it.role to it.content },
+            beforeRequest = {
+                if (account.generation.value != choice.generation) throw TranslationError.Changed()
+                beforeRequest()
+            },
+            onPartial = onPartial,
+        )
+    }
+
     @Composable
     override fun heading(): ServiceHeading {
         val configured by account.configured.collectAsState()

@@ -6,7 +6,7 @@ title: Liseur Privacy Policy
 
 **App:** Liseur (`com.chmouel.liseur`)
 **Developer:** Chmouel Boudjnah
-**Last updated:** 10 December 2026
+**Last updated:** 12 December 2026
 
 Liseur is an open-source ebook reader with no advertising or Liseur account.
 F-Droid and GitHub builds keep usage and JVM crash reporting off unless you
@@ -383,6 +383,16 @@ book details" is off too. TranslateGemma models never get earlier text.
 run a translation server on your own computer.
 
 ### A server, for the reading companion
+
+In the Markdown reader, tapping Explain sends up to 4,000 characters of the
+selection and a window of up to about 12,000 characters of the current chapter
+to the same configured companion service. The window may include text after
+the selection. The app displays the reply as it arrives when the service
+supports streaming. No other chapters are sent by this action. Markdown book
+content, positions and annotations stay in the local Markdown database and
+its resource directory. Android backup and device transfer do not copy that
+database or directory. Restored Markdown shelf entries without their local
+content are removed when the app opens.
 
 Selecting a name in the reader and tapping Ask companion asks a server on the
 External services and API keys page that speaks OpenAI's chat API who

@@ -82,6 +82,20 @@ def chat(passage: str, book: str | None = None, context: str | None = None) -> d
 
 
 def main() -> int:
+    markdown = Stub()
+    try:
+        request = {"stream": True, "messages": [
+            {"role": "user", "content": "<document>\nAn event loop chapter\n</document>\n"
+                                       "<selection>\nqueueMicrotask(run)\n</selection>"},
+        ]}
+        code, content_type, response = markdown.call("POST", "/v1/chat/completions", request)
+        events = [line.removeprefix("data: ") for line in response.decode().splitlines() if line.startswith("data: ")]
+        text = "".join(json.loads(event)["choices"][0]["delta"].get("content", "") for event in events if event != "[DONE]")
+        check("Markdown explanation streams the selected code and chapter",
+              code == 200 and content_type == "text/event-stream" and len(events) > 3
+              and events[-1] == "[DONE]" and "queueMicrotask(run)" in text and "An event loop chapter" in text, text)
+    finally:
+        markdown.stop()
     refusal = Stub("--refuse", "Refuse this")
     try:
         code, reply = refusal.json("POST", "/v1/chat/completions", chat("Refuse this sentence."))

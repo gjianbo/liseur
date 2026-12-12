@@ -15,6 +15,14 @@
         <item quantity="other">%d knih</item>
     </plurals>
     <string name="add_book">Přidat knihu</string>
+    <string name="add_from_link">Přidat z odkazu</string>
+    <string name="zip_url">URL ZIPu</string>
+    <string name="import_action">Importovat</string>
+    <string name="downloading_percent">Stahování %1$d %%</string>
+    <string name="importing">Importuji…</string>
+    <string name="import_failed_reason">Import selhal: %1$s</string>
+    <string name="invalid_zip_url">Použijte odkaz ZIP přes https</string>
+    <string name="import_done">Importováno</string>
     <string name="add_folder">Přidat složku</string>
     <string name="add_books">Přidat knihy</string>
     <string name="add_folder_hint">Vyber složku se soubory EPUB. Liseur ji bude sledovat a automaticky přidávat nové knihy.</string>
@@ -1915,6 +1923,17 @@
     <string name="translation_consent_title">Použít %1$s?</string>
     <string name="translation_consent_agree">Souhlasit a použít</string>
     <string name="companion_action">Zeptat se průvodce</string>
+    <string name="md_bookmark_action">Záložka</string>
+    <string name="md_explain_action">Vysvětlení AI</string>
+    <string name="md_explain_loading">Načítání této kapitoly…</string>
+    <string name="md_explain_setup">Nejprve vyberte server a model pro průvodce čtením.</string>
+    <string name="md_highlight_saved">Zvýrazněno</string>
+    <string name="md_bookmark_updated">Záložka aktualizována</string>
+    <string name="md_note_saved">Poznámka uložena</string>
+    <string name="md_import_no_zip">Žádný soubor ZIP k importu.</string>
+    <string name="md_import_done">Importováno kapitol: %1$d</string>
+    <string name="md_import_failed">Import se nezdařil: %1$s</string>
+    <string name="md_no_bookmarks">Zatím žádné záložky. Vyberte pasáž a zvolte Záložka.</string>
     <string name="companion_also_from">Jedna z postav, kterou může označovat „%1$s“</string>
     <string name="companion_setup">Vyber server a model pro průvodce čtením.</string>
     <string name="companion_setup_action">Nastavit</string>

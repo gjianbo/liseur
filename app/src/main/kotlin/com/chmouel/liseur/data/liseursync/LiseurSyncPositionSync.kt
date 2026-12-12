@@ -19,6 +19,7 @@ import com.chmouel.liseur.data.db.SyncPeerStateDao
 import com.chmouel.liseur.data.db.WorkAlias
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.data.library.FinishedState
+import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.data.remote.failureForCode
 import com.chmouel.liseur.data.remote.PositionSync
 import com.chmouel.liseur.data.remote.FurthestDestination
@@ -743,11 +744,15 @@ class LiseurSyncPositionSync(
             }
         }
 
-        val books = if (book == null) {
+        // FORK(gjianbo/liseur): a Markdown book has no file to hash and no
+        // remote identity, so naming one would resolve it by title and author
+        // alone — spending this run's resolve budget on a work nothing will
+        // push to. See docs/UPSTREAM_EDITS.md.
+        val books = (if (book == null) {
             bookDao.allOnce()
         } else {
             listOfNotNull(bookDao.getByUrl(book))
-        }
+        }).filterNot { it.isMarkdownBook() }
 
         val trouble = Trouble()
 

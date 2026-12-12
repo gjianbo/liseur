@@ -31,6 +31,8 @@ import com.chmouel.liseur.data.library.ReadingSessionManager
 import com.chmouel.liseur.data.library.SettingsBackupRepository
 import com.chmouel.liseur.data.library.openableUri
 import com.chmouel.liseur.data.library.permissionSafeAssetRetriever
+import com.chmouel.liseur.data.markdown.MdImporter
+import com.chmouel.liseur.data.markdown.MdLinkDownloader
 import com.chmouel.liseur.data.liseursync.LiseurSyncAnnotations
 import com.chmouel.liseur.data.liseursync.LiseurSyncCatalogClient
 import com.chmouel.liseur.data.liseursync.LiseurSyncDeleteClient
@@ -176,7 +178,29 @@ class AppContainer(
             .addMigrations(*LiseurDatabase.MIGRATIONS)
             .build()
 
+    // ---- fork: native Markdown reader (registration only; see AGENTS.md) ----
+    val mdDatabase: com.chmouel.liseur.data.markdown.MdDatabase by lazy {
+        com.chmouel.liseur.data.markdown.MdDatabase.create(context)
+    }
+    val mdShelfBridge: com.chmouel.liseur.data.markdown.MdShelfBridge by lazy {
+        com.chmouel.liseur.data.markdown.MdShelfBridge(database.bookDao())
+    }
+    val mdImporter: MdImporter by lazy {
+        MdImporter(context, database.bookDao(), mdDatabase)
+    }
+    val mdLinkDownloader: MdLinkDownloader by lazy {
+        MdLinkDownloader(context.cacheDir)
+    }
+    val mdAnnotations: com.chmouel.liseur.data.markdown.MdAnnotationRepository by lazy {
+        com.chmouel.liseur.data.markdown.MdAnnotationRepository(mdDatabase)
+    }
+    // ---- end fork ----
+
     init {
+        applicationScope.launch {
+            // Fork: repair Markdown shelf rows after process death or device restore.
+            mdImporter.reconcileShelf()
+        }
         applicationScope.launch {
             database.widgetInputs().collect { WidgetUpdater.schedule(context.applicationContext) }
         }

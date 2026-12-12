@@ -1,0 +1,147 @@
+package com.chmouel.liseur.ui.markdown
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.chmouel.liseur.R
+import com.chmouel.liseur.companion.CompanionFailure
+import com.chmouel.liseur.companion.MdExplainView
+import com.chmouel.liseur.companion.MdExplainer
+
+/**
+ * The explanation of a selected passage of a Markdown book.
+ *
+ * The selection sits on top as the reader picked it, quiet and in italics,
+ * and the answer below it in the reading type — the same shape the
+ * translation sheet uses, so a passage can be read, translated and
+ * explained without the reader learning three layouts.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MdExplainSheet(explainer: MdExplainer, onDismiss: () -> Unit) {
+    val panel by explainer.panel.collectAsState()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val close = {
+        explainer.close()
+        onDismiss()
+    }
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = sheetState,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 200.dp, max = 520.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            panel?.selection?.takeIf { it.isNotBlank() }?.let { Selection(it) }
+            when (val view = panel?.view) {
+                null, MdExplainView.Loading -> Loading()
+                MdExplainView.Setup -> Message(stringResource(R.string.md_explain_setup))
+                is MdExplainView.Failed -> Failed(view, onRetry = explainer::retry)
+                is MdExplainView.Streaming -> Text(view.text, style = MaterialTheme.typography.bodyLarge)
+                is MdExplainView.Done -> SelectionContainer {
+                    Text(
+                        text = view.text,
+                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.2f),
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = close) { Text(stringResource(R.string.close)) }
+            }
+        }
+    }
+}
+
+/** The passage as selected: quiet, in italics, held to two lines. */
+@Composable
+private fun Selection(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun Loading() {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text(
+            text = stringResource(R.string.md_explain_loading),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun Message(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun Failed(failed: MdExplainView.Failed, onRetry: () -> Unit) {
+    Message(failureText(failed.failure))
+    if (failed.failure != CompanionFailure.CANCELLED) {
+        OutlinedButton(onClick = onRetry) { Text(stringResource(R.string.companion_retry)) }
+    }
+}
+
+/**
+ * What went wrong, in the companion's own words: the same resources the
+ * EPUB panel uses, so one failure reads the same wherever it happens.
+ */
+@Composable
+private fun failureText(failure: CompanionFailure): String = stringResource(
+    when (failure) {
+        CompanionFailure.CANCELLED -> R.string.companion_failed_cancelled
+        CompanionFailure.KEY -> R.string.companion_failed_key
+        CompanionFailure.RATE_LIMITED -> R.string.companion_failed_rate_limited
+        CompanionFailure.LOCAL_NETWORK -> R.string.companion_failed_local_network
+        CompanionFailure.NETWORK -> R.string.companion_failed_network
+        CompanionFailure.MODEL_MISSING -> R.string.companion_failed_model_missing
+        CompanionFailure.SERVER -> R.string.companion_failed_server
+        CompanionFailure.MALFORMED -> R.string.companion_failed_malformed
+        CompanionFailure.REFUSED -> R.string.companion_failed_refused
+        CompanionFailure.LIMIT -> R.string.companion_failed_limit
+        CompanionFailure.TOO_LONG -> R.string.companion_failed_too_long
+        CompanionFailure.UNREADABLE -> R.string.companion_failed_unreadable
+    },
+)

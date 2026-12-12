@@ -23,6 +23,9 @@ glance = "1.2.0"
 desugar = "2.1.5"
 json = "20260814"
 jsoup = "1.23.2"
+webkit = "1.17.0"
+# Fork: markdown rendering for the native md reader (BSD-2, F-Droid safe)
+flexmark = "0.64.8"
 coroutines = "1.11.0"
 reorderable = "3.1.0"
 navigation3 = "1.2.0"
@@ -82,7 +85,12 @@ glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = 
 glance-material3 = { module = "androidx.glance:glance-material3", version.ref = "glance" }
 desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugar" }
 json = { module = "org.json:json", version.ref = "json" }
+androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
+# Fork: markdown -> HTML (core + tables + fenced code + strikethrough)
+flexmark-core = { module = "com.vladsch.flexmark:flexmark", version.ref = "flexmark" }
+flexmark-tables = { module = "com.vladsch.flexmark:flexmark-ext-tables", version.ref = "flexmark" }
+flexmark-gfm = { module = "com.vladsch.flexmark:flexmark-ext-gfm-strikethrough", version.ref = "flexmark" }
 mlkit-translate = { module = "com.google.mlkit:translate", version.ref = "mlkitTranslate" }
 play-services-auth = { module = "com.google.android.gms:play-services-auth", version.ref = "playServicesAuth" }
 coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }

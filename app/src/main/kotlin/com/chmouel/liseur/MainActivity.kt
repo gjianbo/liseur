@@ -88,6 +88,7 @@ import com.chmouel.liseur.ui.library.ConfirmRemoveDownloadDialog
 import com.chmouel.liseur.ui.library.ConfirmRemoveFromLibraryDialog
 import com.chmouel.liseur.ui.library.ConfirmServerDeleteDialog
 import com.chmouel.liseur.ui.library.LibraryScreen
+import com.chmouel.liseur.ui.markdown.MdLinkImportDialog
 import com.chmouel.liseur.ui.library.rememberBookFileActions
 import com.chmouel.liseur.ui.library.SeriesPickerSheet
 import com.chmouel.liseur.ui.library.SeriesScreen
@@ -1561,6 +1562,8 @@ private fun LibraryRoute(
         }
     }
 
+    // ---- fork: markdown zip import ----
+    val mdImportScope = rememberCoroutineScope()
     val openBook = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -1571,12 +1574,16 @@ private fun LibraryRoute(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            // The reader is not opened here any more. What was picked
-            // may be a book the library already has under the other
-            // spelling SAF gives one file, and opening the URI that was
-            // picked recorded the reading against an entry the shelf
-            // could not show (issue #147). The answer comes back below.
-            viewModel.importBook(uri)
+            // Fork: Markdown ZIP classification and import run off the main thread.
+            mdImportScope.launch {
+                if (com.chmouel.liseur.ui.markdown.importPickedMarkdown(context, uri)) return@launch
+                // The reader is not opened here any more. What was picked
+                // may be a book the library already has under the other
+                // spelling SAF gives one file, and opening the URI that was
+                // picked recorded the reading against an entry the shelf
+                // could not show (issue #147). The answer comes back below.
+                viewModel.importBook(uri)
+            }
         }
     }
 
@@ -1906,6 +1913,7 @@ private fun LibraryRoute(
     val homeVocabulary by viewModel.homeVocabulary.collectAsStateWithLifecycle()
     val openingSample by viewModel.openingSample.collectAsStateWithLifecycle()
     var editingVocabularyId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var linkImportOpen by remember { mutableStateOf(false) }
     editingVocabularyId?.let { id ->
         VocabularyWordEditor(context.container.vocabulary, id) { editingVocabularyId = null }
     }
@@ -1952,7 +1960,11 @@ private fun LibraryRoute(
                 translateReady,
             )
         },
-        onAddBook = { openBook.launchPicker(context, arrayOf("application/epub+zip")) },
+        // ---- fork: show all files so markdown zips are pickable; the display name
+        // in openBook decides zip (md book) vs epub. Narrow MIME filters hide zips
+        // in the system document picker on some devices. ----
+        onAddBook = { openBook.launchPicker(context, arrayOf("*/*")) },
+        onAddFromLink = { linkImportOpen = true },
         onAddFolder = { addFolder.launchPicker(context, null) },
         onBookSelected = { book ->
             book.openableUri()?.let {
@@ -2045,6 +2057,15 @@ private fun LibraryRoute(
             current
         },
     )
+    if (linkImportOpen) {
+        MdLinkImportDialog(
+            onDismiss = { linkImportOpen = false },
+            onImported = {
+                linkImportOpen = false
+                android.widget.Toast.makeText(context, R.string.import_done, android.widget.Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
 }
 
 /**

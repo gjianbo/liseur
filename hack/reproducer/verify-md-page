@@ -1,0 +1,323 @@
+#!/usr/bin/env node
+// Manual verification for the Markdown reader's page scripts.
+//
+// Two scripts live inside MdWebView and run in a WebView, so no Gradle unit test
+// can reach them — a typo there does not fail the build, it silently stops
+// highlights from appearing or the appearance sheet from doing anything. This
+// harness extracts them from the Kotlin source (never a copy, so it cannot
+// drift) and runs them against a real DOM.
+//
+// Needs jsdom, which the project does not depend on:
+//
+//   cd /tmp && npm i jsdom
+//   NODE_PATH=/tmp/node_modules hack/reproducer/verify-md-page
+//
+// Set MD_CHROMIUM to a recent Chromium executable and add playwright-core to
+// NODE_PATH to also test the bundled renderers and CSS Highlight API offline.
+//
+// A throwaway helper, not part of the build.
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+
+const source = path.join(
+  __dirname, '..', '..',
+  'app/src/main/kotlin/com/chmouel/liseur/ui/markdown/MdWebView.kt',
+);
+const kotlin = fs.readFileSync(source, 'utf8');
+
+function extract(name) {
+  const match = new RegExp(`private const val ${name} = """([\\s\\S]*?)"""`).exec(kotlin);
+  if (!match) {
+    console.error(`${name} not found in ${source}`);
+    process.exit(1);
+  }
+  return match[1].replace(/<\/?script>/g, '').trim();
+}
+
+const marksJs = extract('MARKS_JS');
+const typeJs = extract('TYPOGRAPHY_JS');
+const themeJs = extract('THEME_JS');
+
+let failures = 0;
+function check(name, cond, extra = '') {
+  console.log(`${cond ? 'ok  ' : 'FAIL'}  ${name}${extra ? ' — ' + extra : ''}`);
+  if (!cond) failures++;
+}
+
+function page(bodyHtml, { marks = [], pendingMarks = null, type = null, pendingType = null, pendingTheme = null, pendingJump = null, scrollY = 0 } = {}) {
+  const pre = `<script>
+    window.__scroll = [];
+    Object.defineProperty(window, 'scrollY', { get: () => ${scrollY}, configurable: true });
+    window.scrollTo = (x, y) => window.__scroll.push([x, y]);
+    // jsdom does no layout, so every box measures as empty. The script is
+    // written to survive exactly that (see its collapsed-element fallback), and
+    // these stubs give the harness a real geometry to check against.
+    window.innerHeight = 800;
+    Element.prototype.getBoundingClientRect = function () {
+      var at = (this.textContent || '').indexOf('the passage');
+      var top = at < 0 ? 100 : 2000;
+      return { top: top, bottom: top + 40, left: 0, right: 300, width: 300, height: 40, x: 0, y: top };
+    };
+    // A queued jump waits one frame for layout. Run frames synchronously so the
+    // harness can assert on what that frame did instead of racing it.
+    window.requestAnimationFrame = function (fn) { fn(); };
+    window.MD_MARKS = ${JSON.stringify(marks)};
+    ${pendingMarks !== null ? `window.MD_MARKS_PENDING = ${JSON.stringify(pendingMarks)};` : ''}
+    ${pendingType !== null ? `window.MD_TYPE_PENDING = ${JSON.stringify(pendingType)};` : ''}
+    ${pendingTheme !== null ? `window.MD_THEME_PENDING = ${JSON.stringify(pendingTheme)};` : ''}
+    ${pendingJump !== null ? `window.MD_SCROLL_PENDING = ${JSON.stringify(pendingJump)};` : ''}
+  </script>`;
+  // Scripts sit inside the body, exactly as MdWebView.load builds the page.
+  const html = `<!doctype html><html><body>${bodyHtml}${pre}` +
+    `<script>${marksJs}</script><script>${typeJs}</script><script>${themeJs}</script></body></html>`;
+  return new JSDOM(html, { runScripts: 'dangerously', pretendToBeVisual: true });
+}
+
+const count = (dom) => dom.window.document.querySelectorAll('mark.md-mark').length;
+const text = (dom) => dom.window.document.getElementById('p').textContent;
+const cssVar = (dom, name) => dom.window.document.documentElement.style.getPropertyValue(name);
+
+console.log('— highlights —');
+
+// 1. First paint on load.
+{
+  const dom = page('<p id="p">alpha beta gamma</p>', { marks: ['beta'] });
+  check('load paints the saved mark', count(dom) === 1, `marks=${count(dom)}`);
+  check('load leaves the text intact', text(dom) === 'alpha beta gamma', text(dom));
+}
+
+// 2. A second highlight is added in place, the first survives, no duplication.
+{
+  const dom = page('<p id="p">alpha beta gamma</p>', { marks: ['beta'], scrollY: 420 });
+  dom.window.MD_APPLY_MARKS(['beta', 'gamma']);
+  check('re-paint adds the new mark', count(dom) === 2, `marks=${count(dom)}`);
+  check('re-paint does not duplicate the old one', text(dom) === 'alpha beta gamma', text(dom));
+  check('re-paint holds the scroll offset',
+    JSON.stringify(dom.window.__scroll.slice(-1)) === '[[0,420]]', JSON.stringify(dom.window.__scroll));
+}
+
+// 3. Calling with the same set twice changes nothing.
+{
+  const dom = page('<p id="p">alpha beta gamma</p>', { marks: ['beta'] });
+  dom.window.MD_APPLY_MARKS(['beta']);
+  dom.window.MD_APPLY_MARKS(['beta']);
+  check('a repeated paint stays at one mark', count(dom) === 1, `marks=${count(dom)}`);
+}
+
+// 4. Deleting every highlight unwraps cleanly, text unchanged.
+{
+  const dom = page('<p id="p">alpha beta gamma</p>', { marks: ['beta', 'gamma'] });
+  dom.window.MD_APPLY_MARKS([]);
+  check('clearing removes every mark', count(dom) === 0, `marks=${count(dom)}`);
+  check('clearing leaves the text intact', text(dom) === 'alpha beta gamma', text(dom));
+}
+
+// 5. A call that arrives before the script parses is painted, not dropped.
+{
+  const dom = page('<p id="p">alpha beta gamma</p>', { marks: ['beta'], pendingMarks: ['gamma'] });
+  check('a queued paint wins over the loaded set', count(dom) === 1, `marks=${count(dom)}`);
+  check('the queued phrase is the one painted',
+    dom.window.document.querySelector('mark.md-mark').textContent === 'gamma',
+    dom.window.document.querySelector('mark.md-mark').textContent);
+}
+
+// 6. The page's own <script> text is not content: a phrase that also appears in
+//    code must not be wrapped there, or highlighting would rewrite the reader.
+{
+  const dom = page('<p id="p">alpha beta</p><script>var alpha = 1;</script>', { marks: ['alpha'] });
+  const marks = dom.window.document.querySelectorAll('mark.md-mark');
+  check('a phrase in script text is not painted', marks.length === 1, `marks=${marks.length}`);
+  check('the mark is in the paragraph', text(dom) === 'alpha beta', text(dom));
+  check('the script source is untouched',
+    dom.window.document.querySelectorAll('script')[0].textContent.includes('var alpha = 1;'),
+    'script text rewritten');
+}
+
+console.log('\n— typography —');
+
+const TYPE = {
+  font: 32, line: 1.4, x: 24, top: 8, bottom: 8,
+  align: 'justify', weight: 700, letter: 0.05, word: 0.1, para: 0.5, hyphens: 'auto',
+};
+
+// 7. The sheet's numbers land on the document, as custom properties.
+{
+  const dom = page('<p id="p">alpha</p>', { scrollY: 0 });
+  dom.window.MD_APPLY_TYPE(TYPE);
+  check('font size is set', cssVar(dom, '--md-font') === '32px', cssVar(dom, '--md-font'));
+  check('line height is set', cssVar(dom, '--md-line') === '1.4', cssVar(dom, '--md-line'));
+  check('horizontal margin is set', cssVar(dom, '--md-pad-x') === '24px', cssVar(dom, '--md-pad-x'));
+  check('vertical margins are set',
+    cssVar(dom, '--md-pad-top') === '8px' && cssVar(dom, '--md-pad-bottom') === '8px',
+    `${cssVar(dom, '--md-pad-top')} / ${cssVar(dom, '--md-pad-bottom')}`);
+  check('alignment is set', cssVar(dom, '--md-align') === 'justify', cssVar(dom, '--md-align'));
+  check('weight is set', cssVar(dom, '--md-weight') === '700', cssVar(dom, '--md-weight'));
+  check('letter spacing is set', cssVar(dom, '--md-letter') === '0.05em', cssVar(dom, '--md-letter'));
+  check('word spacing is set', cssVar(dom, '--md-word') === '0.1em', cssVar(dom, '--md-word'));
+  check('paragraph spacing is set', cssVar(dom, '--md-para') === '0.5em', cssVar(dom, '--md-para'));
+  check('hyphenation is set', cssVar(dom, '--md-hyphens') === 'auto', cssVar(dom, '--md-hyphens'));
+}
+
+// 8. Changing the size must not move the reader.
+{
+  const dom = page('<p id="p">alpha</p>', { scrollY: 900 });
+  dom.window.MD_APPLY_TYPE(TYPE);
+  check('a size change holds the scroll offset',
+    JSON.stringify(dom.window.__scroll.slice(-1)) === '[[0,900]]', JSON.stringify(dom.window.__scroll));
+}
+
+// 9. Fields the reader has not set fall back instead of becoming "undefined".
+{
+  const dom = page('<p id="p">alpha</p>');
+  dom.window.MD_APPLY_TYPE({ font: 16, line: 1.7, x: 16, top: 12, bottom: 12, align: 'start' });
+  check('an unset weight falls back to normal', cssVar(dom, '--md-weight') === '400', cssVar(dom, '--md-weight'));
+  check('unset spacing falls back to zero',
+    cssVar(dom, '--md-letter') === '0em' && cssVar(dom, '--md-word') === '0em' && cssVar(dom, '--md-para') === '0em',
+    `${cssVar(dom, '--md-letter')} ${cssVar(dom, '--md-word')} ${cssVar(dom, '--md-para')}`);
+  check('unset hyphenation is manual, never "undefined"',
+    cssVar(dom, '--md-hyphens') === 'manual', cssVar(dom, '--md-hyphens'));
+}
+
+// 10. A change asked for before the script parses is applied, not dropped.
+{
+  const dom = page('<p id="p">alpha</p>', { pendingType: TYPE });
+  check('a queued type change is applied', cssVar(dom, '--md-font') === '32px', cssVar(dom, '--md-font'));
+}
+
+console.log('\n— theme —');
+
+const DARK = {
+  bg: '#111111', fg: '#eeeeee', surface: '#1a1a1a', border: '#333333',
+  link: '#8ab4f8', markBg: '#7a5c1e', markFg: '#f2e6c8', dark: true,
+};
+
+// 11. Every colour the theme decides lands on the document.
+{
+  const dom = page('<p id="p">alpha</p>');
+  dom.window.MD_APPLY_THEME(DARK);
+  check('paper is repainted', cssVar(dom, '--md-bg') === '#111111', cssVar(dom, '--md-bg'));
+  check('ink is repainted', cssVar(dom, '--md-fg') === '#eeeeee', cssVar(dom, '--md-fg'));
+  check('code surface is repainted', cssVar(dom, '--md-surface') === '#1a1a1a', cssVar(dom, '--md-surface'));
+  check('rules are repainted', cssVar(dom, '--md-border') === '#333333', cssVar(dom, '--md-border'));
+  check('links are repainted', cssVar(dom, '--md-link') === '#8ab4f8', cssVar(dom, '--md-link'));
+  check('highlights are repainted',
+    cssVar(dom, '--md-mark-bg') === '#7a5c1e' && cssVar(dom, '--md-mark-fg') === '#f2e6c8',
+    `${cssVar(dom, '--md-mark-bg')} / ${cssVar(dom, '--md-mark-fg')}`);
+  check('color-scheme follows the paper',
+    dom.window.document.documentElement.style.colorScheme === 'dark',
+    dom.window.document.documentElement.style.colorScheme);
+}
+
+// 12. A repaint must not move the reader.
+{
+  const dom = page('<p id="p">alpha</p>', { scrollY: 640 });
+  dom.window.MD_APPLY_THEME(DARK);
+  check('a theme change holds the scroll offset',
+    JSON.stringify(dom.window.__scroll.slice(-1)) === '[[0,640]]', JSON.stringify(dom.window.__scroll));
+}
+
+// 13. A change asked for before the script parses is applied, not dropped.
+{
+  const dom = page('<p id="p">alpha</p>', { pendingTheme: DARK });
+  check('a queued theme change is applied', cssVar(dom, '--md-bg') === '#111111', cssVar(dom, '--md-bg'));
+}
+
+console.log('\n— jumping to a mark —');
+
+// 14. A mark opened from the notebook brings its passage into view.
+{
+  const dom = page(
+    '<p id="p">alpha beta</p><p>filler</p><p>the passage to find</p><p>more filler</p>',
+    { scrollY: 0 },
+  );
+  const found = dom.window.MD_SCROLL_TO_TEXT('the passage to find');
+  check('the passage is found', found === true, String(found));
+  check('the page scrolled to it', dom.window.__scroll.length > 0, JSON.stringify(dom.window.__scroll));
+}
+
+// 15. A passage that is not on the page says so instead of scrolling to the top.
+{
+  const dom = page('<p id="p">alpha beta</p>', { scrollY: 500 });
+  const before = dom.window.__scroll.length;
+  const found = dom.window.MD_SCROLL_TO_TEXT('nowhere in this chapter');
+  check('a missing passage is reported', found === false, String(found));
+  check('a missing passage does not move the page',
+    dom.window.__scroll.length === before,
+    JSON.stringify(dom.window.__scroll));
+}
+
+// 16. Script text is not searched, for the same reason it is not painted.
+{
+  const dom = page('<p id="p">alpha</p><script>var hidden = "the passage";</script>');
+  const found = dom.window.MD_SCROLL_TO_TEXT('the passage');
+  check('a passage inside script text is not a target', found === false, String(found));
+}
+
+// 17. A jump asked for before the script parses is honoured after layout.
+{
+  const dom = page('<p id="p">alpha beta</p><p>the passage</p>', { pendingJump: 'the passage' });
+  // The last scroll is the jump: the highlight script's own paint comes first.
+  check('a queued jump is applied',
+    JSON.stringify(dom.window.__scroll.slice(-1)) === '[[0,1620]]',
+    JSON.stringify(dom.window.__scroll));
+}
+
+async function verifyChromium(executablePath) {
+  const { chromium } = require('playwright-core');
+  const browser = await chromium.launch({ executablePath });
+  try {
+    const web = await browser.newPage();
+    const nonce = 'markdown-test';
+    const styles = '/renderer/katex.min.css';
+    const snippets = [
+      'graph TD\n  A --> B',
+      'timeline\n  title A timeline\n  2026 : A milestone',
+      'block-beta\n  columns 1\n  a["A block"]',
+    ];
+    const html = '<!doctype html><meta charset="utf-8">' +
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; font-src 'self'">` +
+      `<link rel="stylesheet" href="${styles}">` +
+      ['mermaid', 'katex', 'highlight'].map(name => `<script nonce="${nonce}" src="/renderer/${name}.min.js"></script>`).join('') +
+      '<main id="md-content"><p>A <strong>bold</strong> word</p>' +
+      snippets.map(diagram => `<pre><code class="language-mermaid">${diagram.replaceAll('>', '&gt;')}</code></pre>`).join('') +
+      '<pre><code class="language-python">def hello():<br>    return 42</code></pre>' +
+      '<span class="math-inline">\\frac{1}{2}</span><span class="math-block">x^2</span></main>' +
+      ['RENDER_JS', 'LOCATION_JS'].map(name => `<script nonce="${nonce}">${extract(name)}</script>`).join('');
+    const assetRoot = path.join(__dirname, '..', '..', 'app/src/main/assets/md');
+    await web.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== 'https://md-reader.invalid') return route.abort();
+      if (!url.pathname.startsWith('/renderer/')) return route.fulfill({ contentType: 'text/html', body: html });
+      return route.fulfill({ path: path.join(assetRoot, url.pathname.slice('/renderer/'.length)) });
+    });
+    await web.goto('https://md-reader.invalid/book/');
+    await web.evaluate(() => window.MD_RENDERED);
+    await web.evaluate(() => document.fonts.ready);
+    const actual = await web.evaluate(() => {
+      window.MD_RANGES = [{ anchor: 'r:0:11', text: 'A bold word', tint: 'BLUE' }];
+      window.MD_APPLY_RANGES();
+      return {
+        diagrams: document.querySelectorAll('.mermaid svg').length,
+        math: document.querySelectorAll('.katex').length,
+        fontErrors: Array.from(document.fonts).filter(font => font.status === 'error').length,
+        keywords: document.querySelectorAll('.hljs-keyword').length,
+        selection: Array.from(CSS.highlights.get('md-blue'))[0]?.toString(),
+      };
+    });
+    check('actual Mermaid renderer supports graph, timeline and block diagrams', actual.diagrams === 3, actual.diagrams);
+    check('actual KaTeX renderer loads both modes with local fonts', actual.math === 2 && actual.fontErrors === 0);
+    check('actual code renderer highlights keywords', actual.keywords > 0);
+    check('anchored highlights cross inline elements', actual.selection === 'A bold word', actual.selection);
+  } finally {
+    await browser.close();
+  }
+}
+
+async function finish() {
+  if (process.env.MD_CHROMIUM) await verifyChromium(process.env.MD_CHROMIUM);
+  console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);
+  process.exitCode = failures === 0 ? 0 : 1;
+}
+
+finish().catch(error => { console.error(error); process.exitCode = 1; });

@@ -144,6 +144,54 @@ class GeminiTranslationClient(
         return unthinking(model, body, beforeRequest) { TranslationHttp.execute(client, request(url, apiKey).post(it.toRequestBody(JSON)).build(), ::answer) }
     }
 
+    internal suspend fun chatStreaming(
+        apiKey: String,
+        model: String,
+        messages: List<Pair<String, String>>,
+        beforeRequest: suspend () -> Unit,
+        onPartial: (String) -> Unit,
+    ): String {
+        val body = GeminiTranslation.chatBody(messages)
+        body.getJSONObject("generationConfig").remove("responseMimeType")
+        val url = base.newBuilder().addPathSegment("$model:streamGenerateContent").addQueryParameter("alt", "sse").build()
+        return unthinking(model, body, beforeRequest) { payload ->
+            TranslationHttp.execute(client, request(url, apiKey).post(payload.toRequestBody(JSON)).build()) { response ->
+                if (!response.isSuccessful) {
+                    val error = TranslationHttp.boundedText(response, TranslationHttp.MAX_ERROR_BYTES)
+                    throw GeminiTranslation.errorFor(response.code, error.orEmpty()).retryingAfter(response.header("Retry-After"))
+                }
+                val text = StringBuilder()
+                var stopped = false
+                TranslationHttp.events(response) { event ->
+                    val root = try { JSONObject(event) } catch (_: org.json.JSONException) {
+                        throw TranslationError.Protocol("invalid Gemini event")
+                    }
+                    if (root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty().isNotEmpty()) {
+                        throw TranslationError.Refused()
+                    }
+                    val candidate = root.optJSONArray("candidates")?.optJSONObject(0) ?: return@events true
+                    when (candidate.optString("finishReason")) {
+                        "STOP" -> stopped = true
+                        "MAX_TOKENS" -> throw TranslationError.Truncated()
+                        "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY" ->
+                            throw TranslationError.Refused()
+                    }
+                    val parts = candidate.optJSONObject("content")?.optJSONArray("parts")
+                    if (parts != null) {
+                        for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            if (!part.optBoolean("thought")) text.append((part.opt("text") as? String).orEmpty())
+                        }
+                        if (text.isNotEmpty()) onPartial(text.toString())
+                    }
+                    true
+                }
+                if (!stopped) throw TranslationError.Truncated()
+                text.toString().trim().ifEmpty { throw TranslationError.Empty() }
+            }
+        }
+    }
+
     /** The models the key can use that write text, by id, sorted. Throws [TranslationError]. */
     suspend fun models(apiKey: String): List<String> {
         val url = base.newBuilder().addQueryParameter("pageSize", "1000").build()

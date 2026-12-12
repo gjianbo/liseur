@@ -78,15 +78,32 @@ internal class ServerCompanionService(
     }
 
     override fun chat(choice: CompanionChoice): CompanionChat = CompanionChat { messages, beforeRequest ->
+        chatReply(choice, messages, beforeRequest)
+    }
+
+    override suspend fun streamReply(
+        choice: CompanionChoice,
+        messages: List<ChatMessage>,
+        beforeRequest: () -> Unit,
+        onPartial: (String) -> Unit,
+    ): String = chatReply(choice, messages, beforeRequest, onPartial)
+
+    private suspend fun chatReply(
+        choice: CompanionChoice,
+        messages: List<ChatMessage>,
+        beforeRequest: () -> Unit,
+        onPartial: ((String) -> Unit)? = null,
+    ): String {
         val base = OpenAiTts.baseUrl(choice.url) ?: throw TranslationError.NotSetUp()
         if (connections.localNetwork.blocks(base.toString())) throw TranslationError.LocalNetworkBlocked()
         val generation = connections.generation(choice.origin)
         val noTemperature = settings.settings.first().companionStates[choice.serverId]?.let { it.noTemperature && it.model == choice.model } == true
-        client.chat(
+        return client.chat(
             base,
             connections.key(choice.origin),
             choice.model,
             messages.map { it.role to it.content },
+            onPartial = onPartial,
             temperature = 0.0.takeUnless { noTemperature },
             beforeRequest = {
                 if (generation.value != choice.generation) throw TranslationError.Changed()

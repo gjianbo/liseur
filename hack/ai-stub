@@ -63,7 +63,7 @@ GRADIUM_SAMPLE_RATE = 48_000
 # Silence per character of input, so a longer sentence plays longer.
 SECONDS_PER_CHARACTER = 0.03
 MAX_SECONDS = 20.0
-BLOCKS = ("book", "context", "passage")
+BLOCKS = ("book", "context", "passage", "document", "selection")
 NUMBERED = re.compile(r"\[(\d+)\] (.*)")
 # A plausible character profile, by folded name, for --realistic: what a reader
 # would have to say about them by the middle of the book, with no invented
@@ -103,7 +103,7 @@ def wav(seconds: float, rate: int = SAMPLE_RATE) -> bytes:
 
 
 def blocks(text: str) -> dict[str, str]:
-    """The prompt's <book>, <context> and <passage> blocks, by name."""
+    """The known prompt blocks, by name."""
     found = {}
     for name in BLOCKS:
         tag = rf"{name}(?:_\d+)?"
@@ -387,12 +387,36 @@ def handler(stub: Stub):
             numbered = [NUMBERED.match(line) for line in lines]
             if answer is not None:
                 text = json.dumps(answer, ensure_ascii=False)
+            elif "selection" in found and "document" in found:
+                excerpt = found["selection"].strip()
+                context = found["document"].strip().splitlines()[0]
+                text = f"Stub explanation of {excerpt} in {context}."
             elif len(lines) > 1 and all(numbered):
                 text = "\n".join(f"[{m.group(1)}] {args.prefix}{m.group(2)}" for m in numbered)
             else:
                 text = args.prefix + passage
             if args.think:
                 text = "<think>\nThe stub is thinking.\n</think>\n" + text
+            if body.get("stream") is True:
+                tokens = re.findall(r"\S+\s*|\s+", text)
+                events = [
+                    {"choices": [{"index": 0, "finish_reason": None, "delta": {"content": token}}]}
+                    for token in tokens
+                ]
+                events.append({"choices": [{"index": 0, "finish_reason": "stop", "delta": {}}]})
+                chunks = [f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode() for event in events]
+                chunks.append(b"data: [DONE]\n\n")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(sum(map(len, chunks))))
+                self.end_headers()
+                try:
+                    for chunk in chunks:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
             self.send(200, {
                 "id": "stub",
                 "object": "chat.completion",

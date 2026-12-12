@@ -14,6 +14,14 @@
         <item quantity="other">%d книги</item>
     </plurals>
     <string name="add_book">Добавить книгу</string>
+    <string name="add_from_link">Добавить по ссылке</string>
+    <string name="zip_url">URL ZIP-архива</string>
+    <string name="import_action">Импортировать</string>
+    <string name="downloading_percent">Загрузка %1$d %%</string>
+    <string name="importing">Импорт…</string>
+    <string name="import_failed_reason">Ошибка импорта: %1$s</string>
+    <string name="invalid_zip_url">Используйте ссылку на ZIP по https</string>
+    <string name="import_done">Импортировано</string>
     <string name="add_folder">Добавить папку</string>
     <string name="add_books">Добавить книги</string>
     <string name="add_folder_hint">Выберите папку с EPUB. Liseur будет добавлять новые книги, которые в ней появятся.</string>
@@ -1883,6 +1891,17 @@
     <string name="translation_consent_title">Использовать %1$s?</string>
     <string name="translation_consent_agree">Принять и использовать</string>
     <string name="companion_action">Спросить помощника</string>
+    <string name="md_bookmark_action">Закладка</string>
+    <string name="md_explain_action">Объяснение ИИ</string>
+    <string name="md_explain_loading">Читаю эту главу…</string>
+    <string name="md_explain_setup">Сначала выберите сервер и модель для помощника по чтению.</string>
+    <string name="md_highlight_saved">Выделено</string>
+    <string name="md_bookmark_updated">Закладка обновлена</string>
+    <string name="md_note_saved">Заметка сохранена</string>
+    <string name="md_import_no_zip">Нет ZIP-файла для импорта.</string>
+    <string name="md_import_done">Импортировано глав: %1$d</string>
+    <string name="md_import_failed">Не удалось импортировать: %1$s</string>
+    <string name="md_no_bookmarks">Закладок пока нет. Выделите фрагмент и выберите «Закладка».</string>
     <string name="companion_also_from">Одно из значений «%1$s»</string>
     <string name="companion_setup">Выберите сервер и модель для помощника при чтении.</string>
     <string name="companion_setup_action">Настроить</string>

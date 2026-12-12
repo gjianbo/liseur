@@ -1249,6 +1249,14 @@ class ReaderActivity : FragmentActivity() {
             resumeListeningToken: String? = null,
             editAnnotationId: String? = null,
         ): Intent =
+            // ---- fork: Markdown books open in the independent md reader ----
+            // Single routing point so upstream call sites stay untouched.
+            if (com.chmouel.liseur.data.markdown.MdShelfBridge.isMarkdownUrl(url)) {
+                com.chmouel.liseur.ui.markdown.MdReaderActivity.intent(
+                    context,
+                    url.removePrefix(com.chmouel.liseur.data.markdown.MdShelfBridge.URL_PREFIX),
+                )
+            } else
             Intent(context, ReaderActivity::class.java)
                 .putExtra(EXTRA_URL, url)
                 .putExtra(EXTRA_ID, id)

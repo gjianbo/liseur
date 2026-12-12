@@ -39,6 +39,13 @@ internal interface CompanionService {
     /** A chat bound to [choice]; it fails with a [com.chmouel.liseur.translate.TranslationError] once that no longer holds. */
     fun chat(choice: CompanionChoice): CompanionChat
 
+    suspend fun streamReply(
+        choice: CompanionChoice,
+        messages: List<ChatMessage>,
+        beforeRequest: () -> Unit,
+        onPartial: (String) -> Unit,
+    ): String = chat(choice).reply(messages, beforeRequest)
+
     @Composable
     fun heading(): ServiceHeading
 

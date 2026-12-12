@@ -1,0 +1,240 @@
+package com.chmouel.liseur.ui.markdown
+
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.chmouel.liseur.R
+import com.chmouel.liseur.data.markdown.MdHtml
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.chmouel.liseur.reader.annotations.HighlightPalette
+import com.chmouel.liseur.reader.annotations.SelectionAction
+import com.chmouel.liseur.reader.annotations.SelectionActionLayout
+import com.chmouel.liseur.reader.annotations.SelectionActionStyle
+import com.chmouel.liseur.reader.annotations.SelectionActions
+import com.chmouel.liseur.reader.annotations.SelectionPopup
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MdReaderScreen(
+    state: MdReaderUiState,
+    selectionLayout: SelectionActionLayout,
+    highlightPalette: HighlightPalette,
+    onBack: () -> Unit,
+    onSelectChapter: (String) -> Unit,
+    onOpenContents: () -> Unit,
+    onOpenTypography: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onAction: (MdSelectionAction) -> Unit,
+    onPosition: (MdPagePosition) -> Unit,
+) {
+    var auto by remember { mutableIntStateOf(0) }
+    var menuOpen by remember { mutableStateOf(false) }
+    BackHandler(auto > 0) { auto = 0 }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(state.currentTitle ?: state.title, maxLines = 1) },
+                navigationIcon = {
+                    IconButton(onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { onAction(MdSelectionAction.Bookmark) }) {
+                        Icon(Icons.Default.BookmarkBorder, stringResource(R.string.md_bookmark_action))
+                    }
+                    IconButton(onClick = onOpenContents) {
+                        Icon(Icons.AutoMirrored.Filled.List, stringResource(R.string.reader_contents))
+                    }
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, stringResource(R.string.more_options))
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.FormatSize, null) },
+                            text = { Text(stringResource(R.string.reader_typography)) },
+                            onClick = { menuOpen = false; onOpenTypography() },
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            text = { Text(stringResource(R.string.reader_search)) },
+                            onClick = { menuOpen = false; onOpenSearch() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.reader_menu_auto_scroll)) },
+                            onClick = { menuOpen = false; auto = if (auto == 0) 42 else 0 },
+                        )
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.reader_sync_percent, (state.position * 100).roundToInt()))
+                if (auto > 0) {
+                    IconButton(onClick = { auto = (auto - 15).coerceAtLeast(15) }) {
+                        Icon(Icons.Default.Remove, stringResource(R.string.reader_auto_scroll_slower))
+                    }
+                    IconButton(onClick = { auto = (auto + 15).coerceAtMost(180) }) {
+                        Icon(Icons.Default.Add, stringResource(R.string.reader_auto_scroll_faster))
+                    }
+                    IconButton(onClick = { auto = 0 }) {
+                        Icon(Icons.Default.Stop, stringResource(R.string.reader_auto_scroll_stop))
+                    }
+                }
+            }
+        },
+    ) { pad ->
+        BoxWithConstraints(Modifier.fillMaxSize().padding(pad)) {
+            val context = LocalContext.current
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            val latestState by rememberUpdatedState(state)
+            val currentAction by rememberUpdatedState(onAction)
+            val currentLink by rememberUpdatedState(onSelectChapter)
+            val positionChanged by rememberUpdatedState(onPosition)
+            var renderer by remember { mutableIntStateOf(0) }
+            key(renderer) {
+                val web = remember(context) {
+                    MdWebView(
+                        context,
+                        onSelection = { text, anchor, x, y ->
+                            if (text.isBlank()) currentAction(MdSelectionAction.Dismiss)
+                            else currentAction(MdSelectionAction.Selected(text, anchor, x, y))
+                        },
+                        onLink = { currentLink(it) },
+                        onPosition = { positionChanged(it) },
+                        onRenderGone = { renderer++ },
+                    )
+                }
+                val onTouch = rememberUpdatedState { if (auto > 0) auto = 0 }
+                AndroidView(
+                    factory = {
+                        web.view.apply {
+                            setOnTouchListener { _, event ->
+                                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) onTouch.value()
+                                false
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    onRelease = { it.destroy() },
+                )
+                DisposableEffect(web, lifecycle) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_PAUSE) web.checkpoint()
+                    }
+                    lifecycle.addObserver(observer)
+                    onDispose { lifecycle.removeObserver(observer) }
+                }
+                DisposableEffect(auto > 0) {
+                    val window = (context as? android.app.Activity)?.window
+                    if (auto > 0) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                }
+                var loaded by remember { mutableStateOf<MdPageKey?>(null) }
+                var initialJump by remember { mutableStateOf<Pair<String?, String?>?>(null) }
+                LaunchedEffect(state.pageKey, state.assetDir) {
+                    val chapterHtml = state.currentHtml ?: return@LaunchedEffect
+                    val html = withContext(Dispatchers.Default) { MdHtml.sanitize(chapterHtml) }
+                    val current = latestState
+                    initialJump = current.jumpAnchor to current.jumpToText
+                    web.load(current.currentChapterId, html, current.assetDir, current.theme, current.typography,
+                        current.marks, current.anchoredMarks, current.jumpToText, current.jumpAnchor, auto)
+                    loaded = current.pageKey
+                    web.setAutoScroll(auto)
+                }
+                LaunchedEffect(state.theme) { web.applyTheme(state.theme) }
+                LaunchedEffect(state.typography) { web.applyTypography(state.typography) }
+                LaunchedEffect(state.marks) { web.applyMarks(state.marks) }
+                LaunchedEffect(state.anchoredMarks) { web.applyRanges(state.anchoredMarks) }
+                LaunchedEffect(state.jumpAnchor, state.jumpToText) {
+                    val target = state.jumpAnchor to state.jumpToText
+                    if (loaded == state.pageKey && target != initialJump) {
+                        if (target.first != null) web.jump(target.first!!, target.second)
+                        else target.second?.let(web::findText)
+                    }
+                    initialJump = null
+                }
+                LaunchedEffect(auto) { web.setAutoScroll(auto) }
+                if (state.selectedText != null) {
+                    val density = LocalDensity.current
+                    val x = with(density) { (state.selectionX.dp - maxWidth / 2).roundToPx() }
+                    val y = with(density) {
+                        (state.selectionY.dp - 82.dp).coerceIn(0.dp, (maxHeight - 70.dp).coerceAtLeast(0.dp)).roundToPx()
+                    }
+                    fun run(action: MdSelectionAction) {
+                        onAction(action)
+                        web.clearSelection()
+                    }
+                    val layout = remember(selectionLayout) {
+                        if (selectionLayout.hidden.any { it.action == SelectionAction.COPY }) {
+                            selectionLayout.withStyle(SelectionAction.COPY.id, SelectionActionStyle.ICON)
+                        } else selectionLayout
+                    }
+                    SelectionPopup(
+                        offset = IntOffset(x, y),
+                        actions = SelectionActions(
+                            onHighlight = { run(MdSelectionAction.Highlight(it)) },
+                            onNote = { run(MdSelectionAction.Note) },
+                            onSearch = { run(MdSelectionAction.Search) },
+                            onLookUp = { run(MdSelectionAction.Dictionary) },
+                            onShare = { run(MdSelectionAction.Share) },
+                            onCopy = { run(MdSelectionAction.Copy) },
+                            onTranslate = { run(MdSelectionAction.Translate) },
+                            onCompanion = { run(MdSelectionAction.Explain) },
+                            layout = layout,
+                        ),
+                        activeTint = null,
+                        palette = highlightPalette,
+                        onDismiss = { run(MdSelectionAction.Dismiss) },
+                        dismissOnOutsideTouch = false,
+                    )
+                }
+            }
+        }
+    }
+}

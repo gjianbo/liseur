@@ -56,6 +56,28 @@ class OpenAiChatClientTest {
     }
 
     @Test
+    fun `chat streams accumulated prose without showing separate reasoning deltas`(): Unit = runBlocking {
+        val stream = """
+            data: {"choices":[{"delta":{"reasoning_content":"private"},"finish_reason":null}]}
+
+            data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}
+
+            data: {"choices":[{"delta":{"content":" world"},"finish_reason":null}]}
+
+            data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+            data: [DONE]
+
+        """.trimIndent() + "\n\n"
+        server.enqueue(MockResponse.Builder().addHeader("Content-Type", "text/event-stream").body(stream).build())
+        val updates = mutableListOf<String>()
+        val answer = client.chat(base, "k", "m", listOf("user" to "Explain."), onPartial = { updates.add(it) })
+        assertEquals(listOf("Hello", "Hello world"), updates)
+        assertEquals("Hello world", answer)
+        assertTrue(JSONObject(server.takeRequest().body!!.utf8()).getBoolean("stream"))
+    }
+
+    @Test
     fun `pinned paid requests do not follow a retry after zero 503`(): Unit = runBlocking {
         server.enqueue(MockResponse.Builder().code(503).addHeader("Retry-After", "0").body("{}").build())
         server.enqueue(json(completion("Should not be sent")))

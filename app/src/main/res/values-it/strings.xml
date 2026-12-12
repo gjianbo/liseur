@@ -12,6 +12,14 @@
         <item quantity="other">%d libri</item>
     </plurals>
     <string name="add_book">Aggiungi un libro</string>
+    <string name="add_from_link">Aggiungi da link</string>
+    <string name="zip_url">URL dello ZIP</string>
+    <string name="import_action">Importa</string>
+    <string name="downloading_percent">Download %1$d %%</string>
+    <string name="importing">Importazione…</string>
+    <string name="import_failed_reason">Importazione non riuscita: %1$s</string>
+    <string name="invalid_zip_url">Usa un link ZIP https</string>
+    <string name="import_done">Importato</string>
     <string name="add_folder">Aggiungi una cartella</string>
     <string name="add_books">Aggiungi libri</string>
     <string name="add_folder_hint">Scegli una cartella di EPUB. Liseur aggiunge i nuovi libri che vi compaiono.</string>
@@ -1745,6 +1753,17 @@
     <string name="translation_consent_title">Usare %1$s?</string>
     <string name="translation_consent_agree">Accetta e usa</string>
     <string name="companion_action">Chiedi al compagno</string>
+    <string name="md_bookmark_action">Segnalibro</string>
+    <string name="md_explain_action">Spiegazione IA</string>
+    <string name="md_explain_loading">Lettura di questo capitolo…</string>
+    <string name="md_explain_setup">Scegli prima un server e un modello per il compagno di lettura.</string>
+    <string name="md_highlight_saved">Evidenziato</string>
+    <string name="md_bookmark_updated">Segnalibro aggiornato</string>
+    <string name="md_note_saved">Nota salvata</string>
+    <string name="md_import_no_zip">Nessun file ZIP da importare.</string>
+    <string name="md_import_done">Capitoli importati: %1$d</string>
+    <string name="md_import_failed">Importazione non riuscita: %1$s</string>
+    <string name="md_no_bookmarks">Nessun segnalibro. Seleziona un passaggio e scegli Segnalibro.</string>
     <string name="companion_also_from">Uno dei significati possibili di «%1$s»</string>
     <string name="companion_setup">Scegli un server e un modello per il compagno di lettura.</string>
     <string name="companion_setup_action">Configura</string>

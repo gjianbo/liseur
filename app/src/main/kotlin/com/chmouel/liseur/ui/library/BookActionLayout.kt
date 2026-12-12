@@ -46,6 +46,7 @@ internal data class BookActionState(
     val serverDeleteNeedsReconnect: Boolean = false,
     val browsingServer: Boolean = false,
     val showSeriesAction: Boolean = false,
+    val hasShareableFile: Boolean = true,
 )
 
 internal data class BookActionSection(
@@ -98,19 +99,19 @@ internal fun bookActionLayout(state: BookActionState): BookActionLayout {
 
     val exportActions =
         listOfNotNull(
-            BookAction.ShareFile.takeIf { state.inLibrary && !state.downloading },
-            BookAction.SaveCopy.takeIf { state.inLibrary && !state.downloading },
+            BookAction.ShareFile.takeIf { state.inLibrary && !state.downloading && state.hasShareableFile },
+            BookAction.SaveCopy.takeIf { state.inLibrary && !state.downloading && state.hasShareableFile },
         )
 
     val deviceActions =
         listOfNotNull(
             BookAction.ToggleArchive,
-            BookAction.Translation.takeIf { state.inLibrary || state.hasTranslation },
+            BookAction.Translation.takeIf { (state.inLibrary && state.hasShareableFile) || state.hasTranslation },
             // BookDownloadWorker marks the book downloaded before indexing finishes, so hide
             // remove-copy while downloading is still active
             BookAction.RemoveCopy.takeIf { state.downloadedCopy && state.canRemoveCopy && !state.downloading },
             BookAction.RemoveFromLibrary.takeIf { state.inLibrary },
-            BookAction.DeleteFile.takeIf { !state.onServer },
+            BookAction.DeleteFile.takeIf { !state.onServer && state.hasShareableFile },
         )
 
     val serverRemoval =

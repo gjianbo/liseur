@@ -61,6 +61,12 @@ internal data class Component(
  * The artwork entries include their copyright notices and licence texts.
  */
 private val Components = listOf(
+    // Fork: the offline Markdown reader and the published renderer licences.
+    Component("Flexmark", "BSD 2-Clause"),
+    Component("Mermaid", "MIT", "Copyright (c) 2014–2022 Knut Sveidqvist", "md/licenses/Mermaid.txt"),
+    Component("KaTeX", "MIT", "Copyright (c) 2013–2020 Khan Academy and other contributors", "md/licenses/KaTeX.txt"),
+    Component("KaTeX fonts", "SIL Open Font License 1.1", "Copyright Design Science, Inc. and Khan Academy", "md/licenses/KaTeX-fonts.txt"),
+    Component("Highlight.js", "BSD 3-Clause", "Copyright (c) 2006 Ivan Sagalaev", "md/licenses/Highlight.js.txt"),
     Component("Readium Kotlin Toolkit", "BSD 3-Clause"),
     Component("AndroidX / Jetpack Compose", "Apache 2.0"),
     Component("Material Components", "Apache 2.0"),

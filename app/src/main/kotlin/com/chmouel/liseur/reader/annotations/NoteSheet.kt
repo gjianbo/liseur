@@ -81,13 +81,43 @@ fun NoteSheet(
     actions: NoteSheetActions,
     onDismiss: () -> Unit,
 ) {
+    NoteSheet(
+        note = NoteSheetData(annotation.note, HighlightTint.fromName(annotation.tint), annotation.chapter,
+            annotation.noteCreatedAt ?: annotation.createdAt, annotation.noteUpdatedAt),
+        passage = passage,
+        theme = theme,
+        palette = palette,
+        actions = actions,
+        onDismiss = onDismiss,
+    )
+}
+
+// Fork: the Markdown repository can present the same sheet without an EPUB locator.
+internal data class NoteSheetData(
+    val text: String?,
+    val tint: HighlightTint,
+    val chapter: String?,
+    val createdAt: Long,
+    val updatedAtMicros: Long?,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun NoteSheet(
+    note: NoteSheetData,
+    passage: String,
+    theme: ReaderTheme,
+    palette: HighlightPalette,
+    actions: NoteSheetActions,
+    onDismiss: () -> Unit,
+) {
     val eInk = LocalEInk.current
     val ink = theme.chromeForeground
     // A wash under half ink dithers to grey on electronic paper; there the
     // quieter text is simply the ink.
     val quiet = if (eInk) ink else theme.faded(0.7f)
     val faint = if (eInk) ink else theme.faded(0.55f)
-    val tint = HighlightTint.fromName(annotation.tint)
+    val tint = note.tint
 
     LiseurModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -138,7 +168,7 @@ fun NoteSheet(
 
             SelectionContainer {
                 Text(
-                    text = noteAnnotated(annotation.note.orEmpty().trim(), quiet),
+                    text = noteAnnotated(note.text.orEmpty().trim(), quiet),
                     style = MaterialTheme.typography.bodyLarge,
                     color = ink,
                     modifier = Modifier
@@ -147,7 +177,7 @@ fun NoteSheet(
             }
 
             Text(
-                text = stamps(annotation),
+                text = stamps(note),
                 style = MaterialTheme.typography.labelSmall,
                 color = faint,
                 modifier = Modifier.padding(top = 12.dp),
@@ -212,12 +242,12 @@ fun NoteSheet(
  * a thing written, and a written thing has a date rather than an age.
  */
 @Composable
-private fun stamps(annotation: BookAnnotation): String {
+private fun stamps(note: NoteSheetData): String {
     val context = LocalContext.current
     val parts = mutableListOf<String>()
-    val noteCreatedAt = annotation.noteCreatedAt ?: annotation.createdAt
-    val noteUpdatedAt = annotation.noteUpdatedAt
-    annotation.chapter?.takeIf { it.isNotBlank() }?.let(parts::add)
+    val noteCreatedAt = note.createdAt
+    val noteUpdatedAt = note.updatedAtMicros
+    note.chapter?.takeIf { it.isNotBlank() }?.let(parts::add)
     parts += stringResource(R.string.annotation_note_added, dated(context, noteCreatedAt))
     if (noteUpdatedAt != null && NoteText.edited(noteCreatedAt, noteUpdatedAt)) {
         parts += stringResource(

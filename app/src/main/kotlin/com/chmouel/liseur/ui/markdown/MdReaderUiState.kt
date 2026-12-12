@@ -1,0 +1,75 @@
+package com.chmouel.liseur.ui.markdown
+
+import com.chmouel.liseur.data.markdown.MdChapter
+import com.chmouel.liseur.data.settings.ReaderPrefs
+import com.chmouel.liseur.data.settings.ReaderTheme
+import java.io.File
+
+/** Immutable view state for the Markdown reader. */
+data class MdReaderUiState(
+    val title: String = "",
+    val chapters: List<MdChapter> = emptyList(),
+    val currentChapterId: String? = null,
+    val currentTitle: String? = null,
+    val currentHtml: String? = null,
+    val assetDir: File,
+    /** Size, spacing and margins, from the same preferences the EPUB reader writes. */
+    val typography: MdTypography = MdTypography.of(ReaderPrefs()),
+    /** The reader's resolved theme (all EPUB presets/custom themes apply here). */
+    val theme: ReaderTheme = ReaderTheme.Default,
+    val selectedText: String? = null,
+    val selectedAnchor: String = "",
+    /** Selection centre-x / bottom-y in dp, for placing the action bar near it. */
+    val selectionX: Float = 0f,
+    val selectionY: Float = 0f,
+    /** Selected passages saved as notes/highlights in this chapter, for display. */
+    val marks: List<String> = emptyList(),
+    val anchoredMarks: List<MdVisualMark> = emptyList(),
+    val jumpAnchor: String? = null,
+    val position: Double = 0.0,
+    /**
+     * A passage the page should scroll to, once.
+     *
+     * Set when the reader opens a mark from the notebook: the chapter is already
+     * loaded, so the page moves instead of being rebuilt. Cleared by the reader
+     * once it has scrolled, so returning to the same passage later still works.
+     */
+    val jumpToText: String? = null,
+) {
+    /** What the WebView has to be reloaded for: the chapter, and nothing else. */
+    val pageKey: MdPageKey get() = MdPageKey(currentChapterId, currentHtml)
+}
+
+/**
+ * Everything that changes what a chapter's page holds from the ground up.
+ *
+ * Nothing else is in here, because a chapter is a single page: reloading it puts
+ * the reader back at its top, which is exactly what they were reading. Every
+ * other change is written into the document already on screen —
+ *
+ * - [MdReaderUiState.marks] by [MdWebView.applyMarks],
+ * - [MdReaderUiState.typography] by [MdWebView.applyTypography],
+ * - [MdReaderUiState.theme] by [MdWebView.applyTheme].
+ *
+ * A test pins all three.
+ */
+data class MdPageKey(
+    val chapterId: String?,
+    val html: String?,
+)
+
+/** Actions from the floating selection bar, handled by MdReaderActivity. */
+sealed interface MdSelectionAction {
+    data class Selected(val text: String, val anchor: String, val x: Float, val y: Float) : MdSelectionAction
+    data object Note : MdSelectionAction
+    data object Copy : MdSelectionAction
+    data object Search : MdSelectionAction
+    data object Share : MdSelectionAction
+    data object Bookmark : MdSelectionAction
+    data class Highlight(val tint: com.chmouel.liseur.reader.annotations.HighlightTint) : MdSelectionAction
+    data object Translate : MdSelectionAction
+    data object Explain : MdSelectionAction
+    data object Dictionary : MdSelectionAction
+    /** The bar was dismissed without picking an action (tap outside). */
+    data object Dismiss : MdSelectionAction
+}

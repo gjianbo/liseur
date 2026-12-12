@@ -281,6 +281,11 @@ dependencies {
     // that Readium does not recognise, and a transitive dependency is not a
     // promise.
     implementation(libs.jsoup)
+    // Fork: native Markdown reader rendering (BSD-2, F-Droid safe)
+    implementation(libs.androidx.webkit)
+    implementation(libs.flexmark.core)
+    implementation(libs.flexmark.tables)
+    implementation(libs.flexmark.gfm)
 
     // Play build only. ML Kit translates on the phone once a language
     // model is downloaded, but the SDK is not free software and reports

@@ -70,6 +70,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Translate
@@ -167,6 +168,7 @@ import com.chmouel.liseur.ui.browseCover
 import com.chmouel.liseur.R
 import com.chmouel.liseur.LiseurApplication
 import com.chmouel.liseur.translate.WholeBookTranslationScreen
+import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.data.remote.CatalogStatus
 import com.chmouel.liseur.data.remote.SyncFailure
 import com.chmouel.liseur.data.remote.SyncOutcome
@@ -214,6 +216,7 @@ import com.chmouel.liseur.vocabulary.scheduleVocabulary
 fun LibraryScreen(
     state: LibraryUiState,
     onAddBook: () -> Unit,
+    onAddFromLink: () -> Unit,
     onAddFolder: () -> Unit,
     onBookSelected: (Book) -> Unit,
     /** Opens [Book] to play the listening paused in it, as Continue listening asks. */
@@ -873,6 +876,19 @@ fun LibraryScreen(
                                     onClick = {
                                         addMenuOpen = false
                                         onAddBook()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.add_from_link)) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.Link,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        addMenuOpen = false
+                                        onAddFromLink()
                                     },
                                 )
                                 // Below the line because it is a
@@ -1737,7 +1753,9 @@ internal fun BookActionsSheet(
         canMarkUnread = canMarkUnread,
         hasTranslation = translations.any { it.bookUrl == book.url },
         // Uploading a local book keeps its local URL and file, so it remains a local shelf entry (#147)
-        canUpload = book.livesOnlyOnThisDevice() && canUploadToServer && !uploading && !uploadHeld,
+        // Fork: a Markdown shelf record cannot be served as an EPUB file.
+        hasShareableFile = !book.isMarkdownBook(),
+        canUpload = !book.isMarkdownBook() && book.livesOnlyOnThisDevice() && canUploadToServer && !uploading && !uploadHeld,
         canDeleteFromServer = canDeleteFromServer,
         serverDeleteNeedsReconnect = serverDeleteNeedsReconnect,
         browsingServer = book.browseServerId != null,

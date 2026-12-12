@@ -15,6 +15,14 @@
         <item quantity="other">%d books</item>
     </plurals>
     <string name="add_book">Add a book</string>
+    <string name="add_from_link">Add from link</string>
+    <string name="zip_url">ZIP URL</string>
+    <string name="import_action">Import</string>
+    <string name="downloading_percent">Downloading %1$d%%</string>
+    <string name="importing">Importing…</string>
+    <string name="import_failed_reason">Import failed: %1$s</string>
+    <string name="invalid_zip_url">Use an https ZIP link</string>
+    <string name="import_done">Imported</string>
     <string name="add_folder">Add a folder</string>
     <string name="add_books">Add books</string>
     <string name="add_folder_hint">Pick a folder of EPUBs. Liseur adds new books that appear in it.</string>
@@ -1815,6 +1823,18 @@
     <string name="translation_consent_title">Use %1$s?</string>
     <string name="translation_consent_agree">Agree and use</string>
     <string name="companion_action">Ask companion</string>
+    <!-- Markdown reader: the floating bar and the passage explanation. -->
+    <string name="md_bookmark_action">Bookmark</string>
+    <string name="md_explain_action">AI explain</string>
+    <string name="md_explain_loading">Reading this chapter…</string>
+    <string name="md_explain_setup">Choose a server and a model for the reading companion.</string>
+    <string name="md_highlight_saved">Highlighted</string>
+    <string name="md_bookmark_updated">Bookmark updated</string>
+    <string name="md_note_saved">Note saved</string>
+    <string name="md_import_no_zip">No ZIP file to import.</string>
+    <string name="md_import_done">Imported chapters: %1$d</string>
+    <string name="md_import_failed">Import failed: %1$s</string>
+    <string name="md_no_bookmarks">No bookmarks yet. Select a passage and choose Bookmark.</string>
     <string name="companion_also_from">One of those “%1$s” could mean</string>
     <string name="companion_setup">Choose a server and a model for the reading companion.</string>
     <string name="companion_setup_action">Set up</string>

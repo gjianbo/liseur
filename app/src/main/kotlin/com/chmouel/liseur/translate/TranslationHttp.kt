@@ -69,6 +69,29 @@ internal object TranslationHttp {
         }
     }
 
+    /** Reads bounded server-sent events, one payload per event. */
+    fun events(response: Response, onData: (String) -> Boolean) {
+        val source = response.body.source()
+        var left = MAX_REPLY_BYTES * 4
+        val data = StringBuilder()
+        while (!source.exhausted()) {
+            val line = try {
+                source.readUtf8LineStrict(left)
+            } catch (_: java.io.EOFException) {
+                throw TranslationError.Protocol("incomplete or oversized event stream")
+            }
+            left -= line.toByteArray(Charsets.UTF_8).size + 1
+            if (left < 0) throw TranslationError.Protocol("event stream too large")
+            if (line.isEmpty()) {
+                if (data.isNotEmpty() && !onData(data.toString().trimEnd())) return
+                data.clear()
+            } else if (line.startsWith("data:")) {
+                data.appendLine(line.substringAfter(':').removePrefix(" "))
+            }
+        }
+        if (data.isNotEmpty()) onData(data.toString().trimEnd())
+    }
+
     /** At most [limit] bytes of [response]'s body as text, or null when there are more. */
     fun boundedText(response: Response, limit: Long): String? {
         val source = response.body.source()

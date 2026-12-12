@@ -1,0 +1,882 @@
+package com.chmouel.liseur.ui.markdown
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Rect
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import com.chmouel.liseur.data.markdown.MdHtml
+import com.chmouel.liseur.data.settings.ReaderTheme
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+internal data class MdPagePosition(val chapterId: String, val anchor: String, val fraction: Double)
+data class MdVisualMark(val anchor: String, val text: String, val tint: String?)
+
+internal class MdWebView(
+    private val context: Context,
+    private val onSelection: (String, String, Float, Float) -> Unit,
+    private val onLink: (String) -> Unit,
+    private val onPosition: (MdPagePosition) -> Unit,
+    private val onRenderGone: () -> Unit,
+) {
+    val view = object : WebView(context) {
+        override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
+            if (type != ActionMode.TYPE_FLOATING) return super.startActionMode(callback, type)
+            return super.startActionMode(object : ActionMode.Callback2() {
+                override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    val created = callback.onCreateActionMode(mode, menu)
+                    menu.clear()
+                    return created
+                }
+                override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                    callback.onPrepareActionMode(mode, menu)
+                    menu.clear()
+                    return true
+                }
+                override fun onActionItemClicked(mode: ActionMode, item: MenuItem) = false
+                override fun onDestroyActionMode(mode: ActionMode) = callback.onDestroyActionMode(mode)
+                override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
+                    (callback as? ActionMode.Callback2)?.onGetContentRect(mode, view, outRect)
+                }
+            }, type)
+        }
+    }
+    private var activeChapter: String? = null
+    private var pageToken = ""
+    private data class Document(val token: String, val html: ByteArray, val assets: File)
+    @Volatile private var document: Document? = null
+
+    init {
+        @SuppressLint("SetJavaScriptEnabled")
+        view.settings.javaScriptEnabled = true
+        view.settings.allowFileAccess = false
+        view.settings.allowContentAccess = false
+        view.settings.setSupportMultipleWindows(false)
+        view.settings.useWideViewPort = true
+        view.isLongClickable = true
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(web: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url.toString()
+                if (request.isForMainFrame && request.hasGesture() && MdHtml.isExternal(url) &&
+                    request.url.host != HOST
+                ) {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
+                }
+                return true
+            }
+
+            override fun shouldInterceptRequest(web: WebView, request: WebResourceRequest): WebResourceResponse {
+                val uri = request.url
+                if (uri.scheme != "https" || uri.host != HOST || uri.port != -1 || request.method != "GET") {
+                    return blocked()
+                }
+                val path = uri.path.orEmpty()
+                val page = document ?: return blocked()
+                val bookPath = "/book/${page.token}/"
+                if (request.isForMainFrame && path == bookPath + "index.html") {
+                    return WebResourceResponse("text/html", "utf-8", page.html.inputStream())
+                }
+                if (request.isForMainFrame) return blocked()
+                val encoding = if (path.endsWith(".js") || path.endsWith(".css")) "utf-8" else null
+                val type = when (path.substringAfterLast('.').lowercase()) {
+                    "js" -> "text/javascript"
+                    "css" -> "text/css"
+                    "woff2" -> "font/woff2"
+                    "png" -> "image/png"
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "gif" -> "image/gif"
+                    "webp" -> "image/webp"
+                    "svg" -> "image/svg+xml"
+                    "bmp" -> "image/bmp"
+                    else -> return blocked()
+                }
+                return runCatching {
+                    val input = if (path.startsWith("/renderer/")) {
+                        val name = path.removePrefix("/renderer/")
+                        if (name !in rendererFiles && !fontName.matches(name)) return blocked()
+                        context.assets.open("md/$name")
+                    } else {
+                        val name = path.removePrefix(bookPath)
+                        if (!path.startsWith(bookPath) || !imageName.matches(name)) return blocked()
+                        val file = com.chmouel.liseur.data.markdown.MdImporter.contained(page.assets, name) ?: return blocked()
+                        file.inputStream()
+                    }
+                    WebResourceResponse(type, encoding, input)
+                }.getOrElse { blocked() }
+            }
+
+            override fun onRenderProcessGone(web: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                onRenderGone()
+                return true
+            }
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(view, "MdReader", setOf(ORIGIN)) { _, message, origin, isMainFrame, _ ->
+                if (!isMainFrame || origin.toString().trimEnd('/') != ORIGIN) return@addWebMessageListener
+                val data = message.data ?: return@addWebMessageListener
+                if (data.length > 80_000) return@addWebMessageListener
+                val json = runCatching { JSONObject(data) }.getOrNull() ?: return@addWebMessageListener
+                if (json.optString("token") != pageToken) return@addWebMessageListener
+                when (json.optString("type")) {
+                    "link" -> onLink(json.optString("target"))
+                    "selection" -> onSelection(
+                        json.optString("text"), json.optString("anchor"),
+                        json.optDouble("x", 0.0).toFloat(), json.optDouble("y", 0.0).toFloat(),
+                    )
+                    "position" -> {
+                        val chapter = activeChapter ?: return@addWebMessageListener
+                        val fraction = json.optDouble("fraction", 0.0)
+                        if (fraction.isFinite()) onPosition(
+                            MdPagePosition(chapter, json.optString("anchor"), fraction.coerceIn(0.0, 1.0)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun blocked() = WebResourceResponse(
+        "text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArray(0).inputStream(),
+    )
+
+    fun load(
+        chapterId: String?,
+        sanitizedHtml: String,
+        assetDir: File,
+        theme: ReaderTheme,
+        typography: MdTypography,
+        marks: List<String> = emptyList(),
+        anchoredMarks: List<MdVisualMark> = emptyList(),
+        jumpTo: String? = null,
+        jumpAnchor: String? = null,
+        autoSpeed: Int = 0,
+    ) {
+        activeChapter = chapterId
+        val nonce = UUID.randomUUID().toString()
+        pageToken = nonce
+        val css = buildCss(typography, theme)
+        val page = buildString {
+            append("<!doctype html><html><head><meta charset=\"utf-8\">")
+            append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+            append("<meta http-equiv=\"Content-Security-Policy\" content=\"")
+            append("default-src 'none'; script-src 'nonce-$nonce'; style-src 'self' 'unsafe-inline'; ")
+            append("img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'\">")
+            append("<link rel=\"stylesheet\" href=\"/renderer/katex.min.css\">")
+            append("<link id=\"md-hl-theme\" rel=\"stylesheet\" href=\"/renderer/highlight-${if (theme.isDarkPage) "dark" else "light"}.min.css\">")
+            for (script in rendererFiles.filter { it.endsWith(".js") }) {
+                append("<script nonce=\"$nonce\" src=\"/renderer/$script\"></script>")
+            }
+            append("<style>").append(css).append("</style></head><body><main id=\"md-content\">")
+            append(sanitizedHtml)
+            append("</main>")
+            append("<script nonce=\"$nonce\">")
+            append("window.MD_MARKS=").append(marksJson(marks)).append(';')
+            append("window.MD_RANGES=").append(rangesJson(anchoredMarks)).append(';')
+            append("window.MD_AUTO_SPEED=").append(autoSpeed).append(';')
+            append("window.MD_SOURCE_LABEL=").append(quoted(context.getString(com.chmouel.liseur.R.string.about_source))).append(';')
+            append("window.MD_TOKEN=").append(quoted(nonce)).append(';')
+            if (!jumpTo.isNullOrBlank()) append("window.MD_SCROLL_PENDING=").append(quoted(jumpTo)).append(';')
+            if (!jumpAnchor.isNullOrBlank()) append("window.MD_JUMP=").append(quoted(jumpAnchor)).append(';')
+            append("</script>")
+            for (script in listOf(RENDER_JS, MARKS_JS, TYPOGRAPHY_JS, THEME_JS, LOCATION_JS)) {
+                append(script.replace("<script>", "<script nonce=\"$nonce\">"))
+            }
+            append("</body></html>")
+        }
+        document = Document(nonce, page.toByteArray(Charsets.UTF_8), assetDir)
+        view.loadUrl("$ORIGIN/book/$nonce/index.html")
+    }
+
+    fun applyRanges(marks: List<MdVisualMark>) {
+        view.evaluateJavascript("window.MD_RANGES=${rangesJson(marks)}; window.MD_APPLY_RANGES?.()", null)
+    }
+
+    fun jump(anchor: String, fallbackText: String? = null) {
+        view.evaluateJavascript(
+            "window.MD_GO?.(${quoted(anchor)}) || window.MD_FIND?.(${quoted(fallbackText.orEmpty())})",
+            null,
+        )
+    }
+
+    fun findText(text: String) = view.evaluateJavascript("window.MD_FIND?.(${quoted(text)})", null)
+
+    fun clearSelection() = view.evaluateJavascript("window.getSelection()?.removeAllRanges()", null)
+
+    fun setAutoScroll(speed: Int) {
+        view.evaluateJavascript("window.MD_AUTO_SPEED=$speed", null)
+    }
+
+    fun checkpoint() = view.evaluateJavascript("window.MD_REPORT?.()", null)
+
+    private fun rangesJson(marks: List<MdVisualMark>): String = JSONArray().apply {
+        marks.forEach { mark ->
+            put(JSONObject().put("anchor", mark.anchor).put("text", mark.text).put("tint", mark.tint ?: "YELLOW"))
+        }
+    }.toString().escapeScript()
+
+    /**
+     * Applies [typography] to the chapter already on screen.
+     *
+     * Everything the sheet changes is a number the page reads through a CSS
+     * custom property, so the new value can be set on the live document. A
+     * reload would have shown the change too — and put the reader back at the
+     * top of the chapter, which is not what "make the text bigger" should cost.
+     * The scroll offset is held across the reflow, since the text below the
+     * reader grows or shrinks under them.
+     */
+    fun applyTypography(typography: MdTypography) {
+        val json = typographyJson(typography)
+        view.evaluateJavascript(
+            "if (window.MD_APPLY_TYPE) { window.MD_APPLY_TYPE($json) }" +
+                " else { window.MD_TYPE_PENDING = $json }",
+            null,
+        )
+    }
+
+    /** [typography] as a JSON object literal, for the script above. */
+    private fun typographyJson(t: MdTypography): String {
+        val fields = buildList {
+            add("\"font\":${t.fontPx}")
+            add("\"line\":${t.lineHeight}")
+            add("\"x\":${t.padHorizontalDp}")
+            add("\"top\":${t.padTopDp}")
+            add("\"bottom\":${t.padBottomDp}")
+            add("\"align\":\"${t.textAlign}\"")
+            t.fontWeight?.let { add("\"weight\":$it") }
+            t.letterSpacingEm?.let { add("\"letter\":$it") }
+            t.wordSpacingEm?.let { add("\"word\":$it") }
+            t.paragraphSpacingEm?.let { add("\"para\":$it") }
+            t.hyphens?.let { add("\"hyphens\":\"$it\"") }
+        }
+        return fields.joinToString(separator = ",", prefix = "{", postfix = "}")
+    }
+
+    /**
+     * Paints [marks] over the chapter already on screen, without reloading it.
+     *
+     * Reloading the HTML to show one new highlight reset the reader to the top
+     * of the chapter: a chapter is a single page here, so there is no "current
+     * position" a reload could keep. The text itself has not changed — only the
+     * decoration over it — so the marks go into the live document, and the
+     * script holds the scroll offset across the DOM edits.
+     *
+     * Safe to call with the same set twice, and safe to call while the page is
+     * still parsing: the script queues the request and paints once it can.
+     */
+    fun applyMarks(marks: List<String>) {
+        val json = marksJson(marks)
+        view.evaluateJavascript(
+            // Queued rather than dropped when the page is still parsing: the
+            // script picks MD_MARKS_PENDING up as it finishes and paints that
+            // instead of the set the page was loaded with.
+            "if (window.MD_APPLY_MARKS) { window.MD_APPLY_MARKS($json) }" +
+                " else { window.MD_MARKS_PENDING = $json }",
+            null,
+        )
+    }
+
+    /**
+     * Scrolls the chapter to the passage [phrase], if it is still there.
+     *
+     * A mark is stored as a hash of its text plus the text itself, so opening one
+     * from the notebook is a search for that text on the page. It is the same
+     * matching the highlights use, which is why a mark that cannot be painted
+     * cannot be scrolled to either — the two would otherwise disagree about what
+     * is on the page.
+     *
+     * Queued like the others when the page has not parsed yet.
+     */
+    fun scrollToText(phrase: String) {
+        val quoted = quoted(phrase)
+        view.evaluateJavascript(
+            "if (window.MD_SCROLL_TO_TEXT) { window.MD_SCROLL_TO_TEXT($quoted) }" +
+                " else { window.MD_SCROLL_PENDING = $quoted }",
+            null,
+        )
+    }
+
+    /** [marks] as a JSON array literal, for either entry point above. */
+    private fun marksJson(marks: List<String>): String =
+        marks.joinToString(separator = ",", prefix = "[", postfix = "]") { quoted(it) }
+
+    private fun quoted(text: String): String = JSONObject.quote(text).escapeScript()
+
+    private fun String.escapeScript(): String =
+        replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+    /**
+     * Repaints the page in [theme], without reloading it.
+     *
+     * Every colour the theme decides is a custom property, for the same reason
+     * the type is: a chapter is a single page, so reloading to change the paper
+     * put the reader back at its top. Picking a dark page at midnight should not
+     * cost the reader their place.
+     */
+    fun applyTheme(theme: ReaderTheme) {
+        val p = palette(theme)
+        val json = buildString {
+            append("{")
+            append("\"bg\":\"${p.background}\",")
+            append("\"fg\":\"${p.foreground}\",")
+            append("\"surface\":\"${p.surface}\",")
+            append("\"border\":\"${p.border}\",")
+            append("\"link\":\"${p.link}\",")
+            append("\"markBg\":\"${p.markBackground}\",")
+            append("\"markFg\":\"${p.markForeground}\",")
+            append("\"dark\":${p.dark}")
+            append("}")
+        }
+        view.evaluateJavascript(
+            "if (window.MD_APPLY_THEME) { window.MD_APPLY_THEME($json) }" +
+                " else { window.MD_THEME_PENDING = $json }",
+            null,
+        )
+    }
+
+    /** The colours one theme puts on the page. */
+    private data class MdPalette(
+        val background: String,
+        val foreground: String,
+        val surface: String,
+        val border: String,
+        val link: String,
+        val markBackground: String,
+        val markForeground: String,
+        val dark: Boolean,
+    )
+
+    private fun palette(theme: ReaderTheme): MdPalette {
+        val dark = theme.isDarkPage
+        return MdPalette(
+            background = cssHex(theme.background),
+            foreground = cssHex(theme.foreground),
+            // Secondary surfaces: dark themes blend paper toward white (lighter
+            // chips), light themes blend it toward black (darker chips).
+            surface = if (dark) cssHex(theme.background, lighten = 0.10f, towardWhite = true)
+                      else cssHex(theme.background, darken = 0.05f),
+            // Borders blend ink toward paper so every preset stays coherent.
+            border = cssHex(theme.foreground, lighten = 0.75f, towardWhite = !dark),
+            link = if (dark) "#8ab4f8" else "#4a90d9",
+            // Highlight must stay legible on the paper: a warm yellow on light
+            // themes, a muted amber on dark ones (a bright #ffe08a glares there).
+            markBackground = if (dark) "#7a5c1e" else "#ffe08a",
+            markForeground = if (dark) "#f2e6c8" else "inherit",
+            dark = dark,
+        )
+    }
+
+    private fun buildCss(t: MdTypography, theme: ReaderTheme): String {
+        val p = palette(theme)
+        // Every value the appearance sheet can change is a custom property, so
+        // applyTypography() and applyTheme() can rewrite it on the live document.
+        // The defaults here are the ones the page is first drawn with.
+        val vars = buildString {
+            append("--md-bg:${p.background};")
+            append("--md-fg:${p.foreground};")
+            append("--md-surface:${p.surface};")
+            append("--md-border:${p.border};")
+            append("--md-link:${p.link};")
+            append("--md-mark-bg:${p.markBackground};")
+            append("--md-mark-fg:${p.markForeground};")
+            append("--md-font:${t.fontPx}px;")
+            append("--md-line:${t.lineHeight};")
+            append("--md-pad-x:${t.padHorizontalDp}px;")
+            append("--md-pad-top:${t.padTopDp}px;")
+            append("--md-pad-bottom:${t.padBottomDp}px;")
+            append("--md-align:${t.textAlign};")
+            append("--md-weight:${t.fontWeight ?: 400};")
+            append("--md-letter:${t.letterSpacingEm ?: 0.0}em;")
+            append("--md-word:${t.wordSpacingEm ?: 0.0}em;")
+            append("--md-para:${t.paragraphSpacingEm ?: 0.0}em;")
+            append("--md-hyphens:${t.hyphens ?: "manual"};")
+        }
+        return """
+        :root { color-scheme: ${if (p.dark) "dark" else "light"}; $vars }
+        body {
+            margin: var(--md-pad-top) var(--md-pad-x) var(--md-pad-bottom);
+            font-size: var(--md-font); line-height: var(--md-line);
+            text-align: var(--md-align); font-weight: var(--md-weight);
+            letter-spacing: var(--md-letter); word-spacing: var(--md-word);
+            hyphens: var(--md-hyphens);
+            font-family: -webkit-system-font, sans-serif;
+            background:var(--md-bg); color:var(--md-fg);
+            word-break: break-word;
+        }
+        p { margin: 0 0 var(--md-para); }
+        h1,h2,h3,h4 { line-height:1.3; margin:1.2em 0 .6em; }
+        pre {
+            background:var(--md-surface);
+            padding:12px; border-radius:8px; overflow-x:auto;
+            font-family: ui-monospace, monospace; font-size:calc(var(--md-font) - 2px);
+        }
+        code { font-family: ui-monospace, monospace; }
+        :not(pre) > code {
+            background:var(--md-surface);
+            padding:1px 4px; border-radius:4px;
+        }
+        table { border-collapse: collapse; width:100%; margin:1em 0; }
+        th,td { border:1px solid var(--md-border); padding:6px 8px; }
+        .math-block { display:block; overflow-x:auto; }
+        ::highlight(md-yellow) { background-color:var(--md-mark-bg); color:var(--md-mark-fg); }
+        ::highlight(md-green) { background-color:#bde8ad; color:#182111; }
+        ::highlight(md-blue) { background-color:#b6dbf9; color:#142539; }
+        ::highlight(md-pink) { background-color:#ffc9e3; color:#3e122f; }
+        ::highlight(md-purple) { background-color:#dbc8fa; color:#241141; }
+        ::highlight(md-orange) { background-color:#ffd4a0; color:#392210; }
+        img { max-width:100%; height:auto; }
+        a { color:var(--md-link); }
+        .mermaid { text-align:center; margin:1em 0; }
+        mark.md-mark {
+            background:var(--md-mark-bg); color:var(--md-mark-fg);
+            padding:1px 0; border-radius:2px;
+        }
+        """.trimIndent()
+    }
+
+    /** Compose Color -> "#RRGGBB", optionally blended toward white/black. */
+    private fun cssHex(
+        color: Color,
+        lighten: Float = 0f,
+        darken: Float = 0f,
+        towardWhite: Boolean = false,
+    ): String {
+        var r = (color.red * 255).toInt().coerceIn(0, 255)
+        var g = (color.green * 255).toInt().coerceIn(0, 255)
+        var b = (color.blue * 255).toInt().coerceIn(0, 255)
+        if (lighten > 0f) {
+            val t = if (towardWhite) 255 else 0
+            r = (r + (t - r) * lighten).toInt().coerceIn(0, 255)
+            g = (g + (t - g) * lighten).toInt().coerceIn(0, 255)
+            b = (b + (t - b) * lighten).toInt().coerceIn(0, 255)
+        }
+        if (darken > 0f) {
+            r = (r * (1 - darken)).toInt().coerceIn(0, 255)
+            g = (g * (1 - darken)).toInt().coerceIn(0, 255)
+            b = (b * (1 - darken)).toInt().coerceIn(0, 255)
+        }
+        return "#%02x%02x%02x".format(r, g, b)
+    }
+
+    companion object {
+        private const val HOST = "md-reader.invalid"
+        private const val ORIGIN = "https://$HOST"
+        private val rendererFiles = setOf("mermaid.min.js", "katex.min.js", "highlight.min.js",
+            "katex.min.css", "highlight-light.min.css", "highlight-dark.min.css")
+        private val fontName = Regex("fonts/KaTeX_[A-Za-z0-9-]+[.]woff2")
+        private val imageName = Regex("[a-fA-F0-9]{12,64}[.](png|jpe?g|gif|svg|webp|bmp)", RegexOption.IGNORE_CASE)
+
+        private const val RENDER_JS = """
+            <script>
+            window.MD_RENDERED = (async function () {
+                document.querySelectorAll('.math-block, .math-inline').forEach(function (el) {
+                    if (window.katex) katex.render(el.textContent, el, {
+                        displayMode: el.classList.contains('math-block'), throwOnError: false, trust: false
+                    });
+                });
+                if (window.hljs) document.querySelectorAll('pre code:not(.language-mermaid)').forEach(function (el) {
+                    if (Array.from(el.classList).some(function (name) {
+                        return name.indexOf('language-') === 0 && hljs.getLanguage(name.substring(9));
+                    })) hljs.highlightElement(el);
+                });
+                if (!window.mermaid) return;
+                mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', htmlLabels: true, suppressErrorRendering: true });
+                var diagrams = Array.from(document.querySelectorAll('.mermaid, pre > code.language-mermaid'));
+                for (var index = 0; index < diagrams.length; index++) {
+                    var source = diagrams[index];
+                    try {
+                        var result = await mermaid.render('md-diagram-' + index, source.textContent);
+                        var diagram = document.createElement('div');
+                        diagram.className = 'mermaid';
+                        diagram.innerHTML = result.svg;
+                        var original = source.matches('code') ? source.parentElement : source;
+                        var sourceDetails = document.createElement('details');
+                        var sourceLabel = document.createElement('summary');
+                        sourceLabel.textContent = window.MD_SOURCE_LABEL || 'Source code';
+                        sourceDetails.appendChild(sourceLabel);
+                        original.before(diagram, sourceDetails);
+                        sourceDetails.appendChild(original);
+                        original.classList.remove('mermaid');
+                    } catch (error) {
+                        // Keep an unsupported diagram readable and selectable.
+                    }
+                }
+            })();
+            </script>
+        """
+
+        /**
+         * Draws saved highlights over the text, and can do it again in place.
+         *
+         * `window.MD_APPLY_MARKS` unwraps whatever is painted before painting
+         * again, so calling it twice is the same as calling it once — which is
+         * what lets the same function serve the first render and every later
+         * edit. The scroll offset is held across the DOM edits because
+         * replacing text nodes reflows the page, and a highlight added while
+         * reading must not move the reader.
+         *
+         * A call that arrives before this script has parsed leaves its phrases
+         * in `MD_MARKS_PENDING`; the page then paints them instead of the set
+         * it was loaded with.
+         */
+        private const val MARKS_JS = """
+            <script>
+            (function () {
+                function unwrap() {
+                    var marks = document.querySelectorAll('mark.md-mark');
+                    if (!marks.length) return;
+                    marks.forEach(function (m) {
+                        var parent = m.parentNode;
+                        while (m.firstChild) parent.insertBefore(m.firstChild, m);
+                        parent.removeChild(m);
+                    });
+                    document.body.normalize();
+                }
+                function paint(phrases) {
+                    phrases.forEach(function (phrase) {
+                        if (!phrase || phrase.length < 2) return;
+                        var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                        var nodes = [], n;
+                        while ((n = walker.nextNode())) nodes.push(n);
+                        nodes.forEach(function (node) {
+                            // Scripts and stylesheets are text nodes in the body
+                            // too. Wrapping a phrase inside one would rewrite the
+                            // page's own code, so only rendered text is painted.
+                            var parent = node.parentElement;
+                            if (!parent) return;
+                            if (parent.closest('script, style, noscript, mark.md-mark')) return;
+                            var text = node.nodeValue;
+                            var idx = text.indexOf(phrase);
+                            if (idx < 0) return;
+                            var mark = document.createElement('mark');
+                            mark.className = 'md-mark';
+                            var before = document.createTextNode(text.slice(0, idx));
+                            var hit = document.createTextNode(phrase);
+                            var after = document.createTextNode(text.slice(idx + phrase.length));
+                            mark.appendChild(hit);
+                            node.parentNode.insertBefore(before, node);
+                            node.parentNode.insertBefore(mark, node);
+                            node.parentNode.insertBefore(after, node);
+                            node.parentNode.removeChild(node);
+                        });
+                    });
+                }
+                window.MD_APPLY_MARKS = function (phrases) {
+                    var y = window.scrollY;
+                    unwrap();
+                    paint(phrases || []);
+                    window.scrollTo(0, y);
+                };
+                /**
+                 * Brings a passage into view, centred, without reloading.
+                 *
+                 * The mark is painted first so the reader can see what they
+                 * jumped to: a page that scrolled to a paragraph and left it
+                 * looking like every other paragraph reads as a bug.
+                 */
+                window.MD_SCROLL_TO_TEXT = function (phrase) {
+                    if (!phrase) return false;
+                    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                    var n;
+                    while ((n = walker.nextNode())) {
+                        var parent = n.parentElement;
+                        if (!parent) continue;
+                        if (parent.closest('script, style, noscript')) continue;
+                        var idx = n.nodeValue.indexOf(phrase);
+                        if (idx < 0) continue;
+                        var rect = null;
+                        try {
+                            var range = document.createRange();
+                            range.setStart(n, idx);
+                            range.setEnd(n, idx + phrase.length);
+                            rect = range.getBoundingClientRect();
+                        } catch (e) {
+                            rect = null;
+                        }
+                        // Text inside a collapsed <details>, a display:none block
+                        // or a not-yet-laid-out page measures as an empty box at
+                        // the origin. Scrolling to that would jump the reader to
+                        // the top of the chapter, which is worse than not moving:
+                        // fall back to the paragraph, and give up if that is
+                        // empty too.
+                        if (!rect || (!rect.height && !rect.width)) {
+                            rect = parent.getBoundingClientRect();
+                        }
+                        if (!rect || (!rect.height && !rect.width)) continue;
+                        var target = window.scrollY + rect.top - (window.innerHeight - rect.height) / 2;
+                        window.scrollTo(0, Math.max(0, target));
+                        return true;
+                    }
+                    return false;
+                };
+                window.MD_MARKS_READY = true;
+                var pending = window.MD_MARKS_PENDING;
+                window.MD_MARKS_PENDING = null;
+                window.MD_APPLY_MARKS(pending || window.MD_MARKS || []);
+                var jump = window.MD_SCROLL_PENDING;
+                window.MD_SCROLL_PENDING = null;
+                if (jump) {
+                    // A jump measured before the page has been laid out lands
+                    // nowhere: rect.top is zero for everything still unflowed.
+                    // One frame later the text has a place to scroll to.
+                    requestAnimationFrame(function () { window.MD_SCROLL_TO_TEXT(jump); });
+                }
+            })();
+            </script>
+        """
+
+        /**
+         * Rewrites the page's sizing without touching its content.
+         *
+         * Every value the appearance sheet changes is a custom property, so
+         * setting it here re-lays out the text the reader is already looking
+         * at. The scroll offset is held across that reflow: making the text
+         * larger moves everything below the reader, and a jump to the top
+         * would lose their place just as a reload did.
+         */
+        private const val TYPOGRAPHY_JS = """
+            <script>
+            (function () {
+                function set(name, value) {
+                    document.documentElement.style.setProperty(name, value);
+                }
+                window.MD_APPLY_TYPE = function (t) {
+                    var y = window.scrollY;
+                    set('--md-font', t.font + 'px');
+                    set('--md-line', String(t.line));
+                    set('--md-pad-x', t.x + 'px');
+                    set('--md-pad-top', t.top + 'px');
+                    set('--md-pad-bottom', t.bottom + 'px');
+                    set('--md-align', t.align);
+                    set('--md-weight', t.weight ? String(t.weight) : '400');
+                    set('--md-letter', (t.letter || 0) + 'em');
+                    set('--md-word', (t.word || 0) + 'em');
+                    set('--md-para', (t.para || 0) + 'em');
+                    set('--md-hyphens', t.hyphens || 'manual');
+                    window.scrollTo(0, y);
+                };
+                var pending = window.MD_TYPE_PENDING;
+                window.MD_TYPE_PENDING = null;
+                if (pending) window.MD_APPLY_TYPE(pending);
+            })();
+            </script>
+        """
+
+        /**
+         * Repaints the page in another theme without touching its content.
+         *
+         * The colours are custom properties for the same reason the type is, and
+         * the scroll offset is held across the repaint so a reader who picks a
+         * dark page at midnight keeps the paragraph they were on. `color-scheme`
+         * travels with them, or the form controls and scrollbars inside a chapter
+         * would stay on the old side of the divide.
+         */
+        private const val THEME_JS = """
+            <script>
+            (function () {
+                function paint(t) {
+                    var s = document.documentElement.style;
+                    s.setProperty('--md-bg', t.bg);
+                    s.setProperty('--md-fg', t.fg);
+                    s.setProperty('--md-surface', t.surface);
+                    s.setProperty('--md-border', t.border);
+                    s.setProperty('--md-link', t.link);
+                    s.setProperty('--md-mark-bg', t.markBg);
+                    s.setProperty('--md-mark-fg', t.markFg);
+                    s.colorScheme = t.dark ? 'dark' : 'light';
+                    var hl = document.getElementById('md-hl-theme');
+                    if (hl) hl.href = '/renderer/highlight-' + (t.dark ? 'dark' : 'light') + '.min.css';
+                }
+                window.MD_APPLY_THEME = function (t) {
+                    var y = window.scrollY;
+                    paint(t);
+                    window.scrollTo(0, y);
+                };
+                var pending = window.MD_THEME_PENDING;
+                window.MD_THEME_PENDING = null;
+                if (pending) window.MD_APPLY_THEME(pending);
+            })();
+            </script>
+        """
+
+        private const val LOCATION_JS = """
+            <script>
+            (function () {
+                var root = document.getElementById('md-content');
+                function send(data) {
+                    if (!window.MdReader) return;
+                    data.token = window.MD_TOKEN;
+                    window.MdReader.postMessage(JSON.stringify(data));
+                }
+                function textNodes() {
+                    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                    var nodes = [], node;
+                    while ((node = walker.nextNode())) {
+                        if (!node.parentElement.closest('.katex-mathml, svg style, svg defs')) nodes.push(node);
+                    }
+                    return nodes;
+                }
+                function blocks() {
+                    return Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,pre,table,details,.mermaid,.math-block'))
+                        .filter(function (el) { return !el.closest('svg'); });
+                }
+                function rangeAt(anchor) {
+                    var match = /^r:(\d+):(\d+)$/.exec(anchor);
+                    if (!match) return null;
+                    var start = Number(match[1]), end = Number(match[2]), cursor = 0, range = null;
+                    if (start >= end) return null;
+                    for (var node of textNodes()) {
+                        var next = cursor + node.length;
+                        if (!range && start < next) {
+                            range = document.createRange();
+                            range.setStart(node, start - cursor);
+                        }
+                        if (range && end <= next) {
+                            range.setEnd(node, end - cursor);
+                            return range;
+                        }
+                        cursor = next;
+                    }
+                    return null;
+                }
+                function nearby(text) {
+                    if (!text) return null;
+                    var raw = '', nodes = textNodes();
+                    for (var node of nodes) raw += node.nodeValue;
+                    var index = raw.toLocaleLowerCase().indexOf(text.toLocaleLowerCase());
+                    return index < 0 ? null : rangeAt('r:' + index + ':' + (index + text.length));
+                }
+                function reveal(rect) {
+                    if (!rect || (!rect.height && !rect.width)) return false;
+                    window.scrollTo(0, window.scrollY + rect.top - 20);
+                    return true;
+                }
+                window.MD_FIND = function (text) {
+                    var range = nearby(text);
+                    return range ? reveal(range.getBoundingClientRect()) : false;
+                };
+                window.MD_GO = function (anchor) {
+                    if (anchor.indexOf('h:') === 0) {
+                        var heading;
+                        try { heading = document.getElementById(decodeURIComponent(anchor.slice(2))); } catch (e) {}
+                        return heading ? reveal(heading.getBoundingClientRect()) : false;
+                    }
+                    if (anchor.indexOf('b:') === 0) {
+                        var parts = anchor.split(':'), block = blocks()[Number(parts[1])];
+                        if (!block) return false;
+                        var rect = block.getBoundingClientRect();
+                        window.scrollTo(0, window.scrollY + rect.top + rect.height * Number(parts[2]));
+                        return true;
+                    }
+                    var range = rangeAt(anchor);
+                    if (!range) return false;
+                    var element = range.startContainer.parentElement;
+                    while (element) {
+                        if (element.tagName === 'DETAILS') element.open = true;
+                        element = element.parentElement;
+                    }
+                    return reveal(range.getBoundingClientRect());
+                };
+                var colors = ['yellow','green','blue','pink','purple','orange'];
+                window.MD_APPLY_RANGES = function () {
+                    if (!window.Highlight || !window.CSS || !CSS.highlights) return;
+                    var highlights = {};
+                    colors.forEach(function (color) { highlights[color] = new Highlight(); });
+                    (window.MD_RANGES || []).forEach(function (mark) {
+                        var range = rangeAt(mark.anchor) || nearby(mark.text);
+                        if (range) (highlights[mark.tint.toLowerCase()] || highlights.yellow).add(range);
+                    });
+                    colors.forEach(function (color) { CSS.highlights.set('md-' + color, highlights[color]); });
+                };
+                document.addEventListener('selectionchange', function () {
+                    var selection = window.getSelection();
+                    if (!selection || selection.isCollapsed || !selection.rangeCount) {
+                        send({type:'selection',text:''});
+                        return;
+                    }
+                    var range = selection.getRangeAt(0);
+                    if (!root.contains(range.commonAncestorContainer)) return;
+                    var start, end, offset = 0;
+                    for (var node of textNodes()) {
+                        if (range.intersectsNode(node)) {
+                            if (start === undefined) start = offset + (range.startContainer === node ? range.startOffset : 0);
+                            end = offset + (range.endContainer === node ? range.endOffset : node.length);
+                        }
+                        offset += node.length;
+                    }
+                    var rect = range.getBoundingClientRect();
+                    if (start !== undefined) send({
+                        type:'selection',text:selection.toString().slice(0, 20000),anchor:'r:' + start + ':' + end,
+                        x:rect.left + rect.width / 2,y:rect.bottom
+                    });
+                });
+                root.addEventListener('click', function (event) {
+                    var link = event.target.closest('a[href]');
+                    if (!link) return;
+                    var href = link.getAttribute('href');
+                    if (href.indexOf('md://') === 0) {
+                        event.preventDefault();
+                        send({type:'link',target:href.slice(5)});
+                    } else if (href.indexOf('#') === 0) {
+                        event.preventDefault();
+                        window.MD_GO('h:' + href.slice(1));
+                    }
+                });
+                var ready = false;
+                window.MD_REPORT = function () {
+                    if (!ready) return;
+                    var candidates = blocks(), index = candidates.findIndex(function (el) {
+                        return el.getBoundingClientRect().bottom > 1;
+                    });
+                    var rect = (candidates[index] || root).getBoundingClientRect();
+                    var offset = rect.height > 0 ? Math.max(0, Math.min(1, -rect.top / rect.height)) : 0;
+                    var max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+                    send({type:'position',anchor:'b:' + Math.max(index,0) + ':' + offset.toFixed(6),
+                        fraction: max > 0 ? Math.min(1, window.scrollY / max) : 0});
+                };
+                var scrollTimer = 0;
+                window.addEventListener('scroll', function () {
+                    clearTimeout(scrollTimer);
+                    scrollTimer = setTimeout(window.MD_REPORT, 180);
+                }, {passive:true});
+                root.addEventListener('pointerdown', function () { window.MD_AUTO_SPEED = 0; }, {passive:true});
+                var last = 0, remainder = 0;
+                function auto(time) {
+                    if (window.MD_AUTO_SPEED && last) {
+                        remainder += Math.min(50,time-last) * window.MD_AUTO_SPEED / 1000;
+                        var delta = Math.floor(remainder);
+                        if (delta > 0) {
+                            window.scrollBy(0,delta);
+                            remainder -= delta;
+                        }
+                    }
+                    last = time;
+                    requestAnimationFrame(auto);
+                }
+                requestAnimationFrame(auto);
+                Promise.resolve(window.MD_RENDERED).catch(function () {}).then(function () {
+                    window.MD_APPLY_RANGES();
+                    requestAnimationFrame(function () {
+                        if (window.MD_JUMP) window.MD_GO(window.MD_JUMP) || window.MD_FIND(window.MD_SCROLL_PENDING);
+                        ready = true;
+                        window.MD_REPORT();
+                    });
+                });
+            })();
+            </script>
+        """
+    }
+}

@@ -12,6 +12,14 @@
         <item quantity="other">%d livres</item>
     </plurals>
     <string name="add_book">Ajouter un livre</string>
+    <string name="add_from_link">Ajouter depuis un lien</string>
+    <string name="zip_url">URL du ZIP</string>
+    <string name="import_action">Importer</string>
+    <string name="downloading_percent">Téléchargement %1$d %%</string>
+    <string name="importing">Importation…</string>
+    <string name="import_failed_reason">Échec de l\'importation : %1$s</string>
+    <string name="invalid_zip_url">Utilisez un lien ZIP https</string>
+    <string name="import_done">Importé</string>
     <string name="add_folder">Ajouter un dossier</string>
     <string name="add_books">Ajouter des livres</string>
     <string name="add_folder_hint">Choisissez un dossier d\'EPUB. Liseur ajoute les nouveaux livres qui y apparaissent.</string>
@@ -1745,6 +1753,17 @@
     <string name="translation_consent_title">Utiliser %1$s ?</string>
     <string name="translation_consent_agree">Accepter et utiliser</string>
     <string name="companion_action">Demander au compagnon</string>
+    <string name="md_bookmark_action">Marque-page</string>
+    <string name="md_explain_action">Explication IA</string>
+    <string name="md_explain_loading">Lecture de ce chapitre…</string>
+    <string name="md_explain_setup">Choisissez d’abord un serveur et un modèle pour le compagnon de lecture.</string>
+    <string name="md_highlight_saved">Surligné</string>
+    <string name="md_bookmark_updated">Marque-page mis à jour</string>
+    <string name="md_note_saved">Note enregistrée</string>
+    <string name="md_import_no_zip">Aucun fichier ZIP à importer.</string>
+    <string name="md_import_done">Chapitres importés : %1$d</string>
+    <string name="md_import_failed">Échec de l’import : %1$s</string>
+    <string name="md_no_bookmarks">Aucun marque-page. Sélectionnez un passage et choisissez Marque-page.</string>
     <string name="companion_also_from">Un des sens possibles de « %1$s »</string>
     <string name="companion_setup">Choisissez un serveur et un modèle pour le compagnon de lecture.</string>
     <string name="companion_setup_action">Configurer</string>

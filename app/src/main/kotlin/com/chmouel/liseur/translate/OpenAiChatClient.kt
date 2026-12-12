@@ -137,16 +137,17 @@ class OpenAiChatClient(
         temperature: Double? = 0.0,
         beforeRequest: suspend () -> Unit = {},
         onTemperatureRefused: suspend () -> Unit = {},
+        onPartial: ((String) -> Unit)? = null,
     ): String {
         val body = JSONObject()
             .put("model", model)
-            .put("stream", false)
+            .put("stream", onPartial != null)
         temperature?.let { body.put("temperature", if (it == 0.0) 0 else it) }
         body.put(
             "messages",
             JSONArray().apply { messages.forEach { (role, content) -> put(JSONObject().put("role", role).put("content", content)) } },
         )
-        return OpenAiChat.answer(send(base, apiKey, model, body, onTemperatureRefused, beforeRequest))
+        return OpenAiChat.answer(send(base, apiKey, model, body, onTemperatureRefused, beforeRequest, onPartial = onPartial))
     }
 
     private suspend fun send(
@@ -157,6 +158,7 @@ class OpenAiChatClient(
         onTemperatureRefused: suspend () -> Unit,
         beforeRequest: suspend () -> Unit = {},
         allowTransportRetry: Boolean = true,
+        onPartial: ((String) -> Unit)? = null,
     ): String {
         val hadTemperature = body.has("temperature")
         val reply = Thinking.climb(
@@ -167,7 +169,7 @@ class OpenAiChatClient(
         ) { way ->
             way?.keys()?.forEach { body.put(it, way.get(it)) }
             try {
-                ask(base, apiKey, body, beforeRequest, allowTransportRetry)
+                ask(base, apiKey, body, beforeRequest, allowTransportRetry, onPartial)
             } finally {
                 way?.keys()?.forEach { body.remove(it) }
             }
@@ -185,23 +187,68 @@ class OpenAiChatClient(
         body: JSONObject,
         beforeRequest: suspend () -> Unit,
         allowTransportRetry: Boolean,
+        onPartial: ((String) -> Unit)?,
     ): ChatReply {
         beforeRequest()
-        val first = complete(base, apiKey, body, allowTransportRetry)
+        val first = complete(base, apiKey, body, allowTransportRetry, onPartial)
         val refused = first is ChatReply.Failure && first.code == 400 && body.has("temperature") &&
             first.body.contains("temperature", ignoreCase = true)
         if (!refused) return first
         body.remove("temperature")
         beforeRequest()
-        return complete(base, apiKey, body, allowTransportRetry)
+        return complete(base, apiKey, body, allowTransportRetry, onPartial)
     }
 
     private val noRecovery by lazy { client.newBuilder().retryOnConnectionFailure(false).authenticator(okhttp3.Authenticator.NONE).build() }
 
-    private suspend fun complete(base: HttpUrl, apiKey: String?, body: JSONObject, allowTransportRetry: Boolean): ChatReply {
-        val payload = body.toString().toRequestBody(JSON).let { if (allowTransportRetry) it else with(TranslationHttp) { it.oneShot() } }
+    private suspend fun complete(
+        base: HttpUrl,
+        apiKey: String?,
+        body: JSONObject,
+        allowTransportRetry: Boolean,
+        onPartial: ((String) -> Unit)?,
+    ): ChatReply {
+        val payload = body.toString().toRequestBody(JSON).let {
+            if (allowTransportRetry) it else with(TranslationHttp) { it.oneShot() }
+        }
         val request = request(base, "chat/completions", apiKey).post(payload).build()
-        return TranslationHttp.execute(if (allowTransportRetry) client else noRecovery, request, ::reply)
+        return TranslationHttp.execute(if (allowTransportRetry) client else noRecovery, request) { response ->
+            val eventStream = response.header("Content-Type").orEmpty().startsWith("text/event-stream", ignoreCase = true)
+            if (onPartial != null && eventStream && response.isSuccessful) streamingReply(response, onPartial)
+            else reply(response)
+        }
+    }
+
+    private fun streamingReply(response: Response, onPartial: (String) -> Unit): ChatReply {
+        val text = StringBuilder()
+        var finish = ""
+        var done = false
+        TranslationHttp.events(response) { event ->
+            if (event == "[DONE]") { done = true; return@events false }
+            val root = try { JSONObject(event) } catch (_: JSONException) {
+                throw TranslationError.Protocol("invalid chat event")
+            }
+            root.optJSONObject("error")?.let { throw OpenAiChat.errorFor(it.optInt("code", 500), event) }
+            val choice = root.optJSONArray("choices")?.optJSONObject(0) ?: return@events true
+            val delta = choice.optJSONObject("delta")
+            val refusal = delta?.opt("refusal") as? String
+            if (!refusal.isNullOrBlank()) throw TranslationError.Refused()
+            (choice.opt("finish_reason") as? String)?.let { finish = it }
+            when (finish) {
+                "content_filter" -> throw TranslationError.Refused()
+                "length" -> throw TranslationError.Truncated()
+            }
+            (delta?.opt("content") as? String)?.takeIf(String::isNotEmpty)?.let {
+                text.append(it)
+                onPartial(text.toString())
+            }
+            true
+        }
+        if (!done && finish.isEmpty()) throw TranslationError.Truncated()
+        val message = JSONObject().put("content", text.toString())
+        return ChatReply.Text(JSONObject().put("choices", JSONArray().put(
+            JSONObject().put("message", message).put("finish_reason", finish),
+        )).toString())
     }
 
     /**
