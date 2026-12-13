@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -227,7 +228,11 @@ internal fun MdReaderScreen(
                         web.clearSelection()
                     }
                     val explain = stringResource(R.string.md_explain_action)
-                    val layout = remember(selectionLayout, explain) {
+                    // A phone bar is full at seven icons: the word pushes share and
+                    // copy off the edge, and the bar does not scroll. Only a screen
+                    // with room for it gets the label.
+                    val wide = LocalConfiguration.current.screenWidthDp >= 600
+                    val layout = remember(selectionLayout, explain, wide) {
                         val copy = if (selectionLayout.hidden.any { it.action == SelectionAction.COPY }) {
                             selectionLayout.withStyle(SelectionAction.COPY.id, SelectionActionStyle.ICON)
                         } else {
@@ -238,7 +243,10 @@ internal fun MdReaderScreen(
                         // different promise, so the button says what it does and
                         // carries the word beside the icon a reader would have to guess.
                         copy.withLabel(SelectionAction.COMPANION.id, explain)
-                            .withStyle(SelectionAction.COMPANION.id, SelectionActionStyle.BOTH)
+                            .withStyle(
+                                SelectionAction.COMPANION.id,
+                                if (wide) SelectionActionStyle.BOTH else SelectionActionStyle.ICON,
+                            )
                     }
                     SelectionPopup(
                         offset = IntOffset(x, y),
