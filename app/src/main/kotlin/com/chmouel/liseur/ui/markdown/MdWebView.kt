@@ -219,6 +219,10 @@ internal class MdWebView(
 
     fun clearSelection() = view.evaluateJavascript("window.getSelection()?.removeAllRanges()", null)
 
+    /** Moves the page to [fraction] of this chapter, 0..1. */
+    fun scrollToFraction(fraction: Double) =
+        view.evaluateJavascript("window.MD_SCROLL_TO?.(${fraction.coerceIn(0.0, 1.0)})", null)
+
     fun setAutoScroll(speed: Int) {
         view.evaluateJavascript("window.MD_AUTO_SPEED=$speed", null)
     }
@@ -843,6 +847,10 @@ internal class MdWebView(
                         window.MD_GO('h:' + href.slice(1));
                     }
                 });
+                window.MD_SCROLL_TO = function (fraction) {
+                    var max = document.documentElement.scrollHeight - window.innerHeight;
+                    if (max > 0) window.scrollTo(0, Math.max(0, Math.min(1, fraction)) * max);
+                };
                 var ready = false;
                 window.MD_REPORT = function () {
                     if (!ready) return;

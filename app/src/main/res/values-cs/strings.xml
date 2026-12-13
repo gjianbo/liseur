@@ -1926,6 +1926,10 @@
     <string name="md_explain_action">Vysvětlení AI</string>
     <string name="md_explain_loading">Načítání této kapitoly…</string>
     <string name="md_recap_action">Shrnutí kapitoly</string>
+    <string name="md_chapter_of">Kapitola %1$d z %2$d</string>
+    <string name="md_chapter_percent">Tato kapitola %1$d%%</string>
+    <string name="md_previous_chapter">Předchozí kapitola</string>
+    <string name="md_next_chapter">Další kapitola</string>
     <string name="md_explain_setup">Nejprve vyberte server a model pro průvodce čtením.</string>
     <string name="md_explain_plainer">Srozumitelněji</string>
     <string name="md_explain_example">Příklad</string>

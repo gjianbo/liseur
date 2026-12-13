@@ -1688,6 +1688,10 @@
     <string name="md_explain_action">AI 解释</string>
     <string name="md_explain_loading">正在读这一章…</string>
     <string name="md_recap_action">本章回顾</string>
+    <string name="md_chapter_of">第 %1$d 章，共 %2$d 章</string>
+    <string name="md_chapter_percent">本章 %1$d%%</string>
+    <string name="md_previous_chapter">上一章</string>
+    <string name="md_next_chapter">下一章</string>
     <string name="md_explain_setup">请先为阅读伴侣选择服务器和模型。</string>
     <string name="md_explain_plainer">更白话</string>
     <string name="md_explain_example">举个例子</string>

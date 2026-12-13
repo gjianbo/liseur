@@ -1894,6 +1894,10 @@
     <string name="md_explain_action">Объяснение ИИ</string>
     <string name="md_explain_loading">Читаю эту главу…</string>
     <string name="md_recap_action">Краткий пересказ главы</string>
+    <string name="md_chapter_of">Глава %1$d из %2$d</string>
+    <string name="md_chapter_percent">Эта глава %1$d%%</string>
+    <string name="md_previous_chapter">Предыдущая глава</string>
+    <string name="md_next_chapter">Следующая глава</string>
     <string name="md_explain_setup">Сначала выберите сервер и модель для помощника по чтению.</string>
     <string name="md_explain_plainer">Проще</string>
     <string name="md_explain_example">Пример</string>

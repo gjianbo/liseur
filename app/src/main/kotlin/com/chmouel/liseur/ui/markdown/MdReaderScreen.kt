@@ -73,6 +73,8 @@ internal fun MdReaderScreen(
     onOpenTypography: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenRecap: () -> Unit,
+    /** How far through the chapter on screen, 0..1. */
+    chapterProgress: Float,
     onAction: (MdSelectionAction) -> Unit,
     onPosition: (MdPagePosition) -> Unit,
     bookmarked: Boolean,
@@ -83,6 +85,8 @@ internal fun MdReaderScreen(
     // gets the whole screen the way the EPUB reader does. They start shown, so the
     // title and the way back are never something to guess at.
     var chrome by remember { mutableStateOf(true) }
+    // The footer's slider moves the page, and only the page can: it is built below.
+    val seek = remember { mutableStateOf<((Float) -> Unit)?>(null) }
     BackHandler(auto > 0) { auto = 0 }
     Scaffold(
         topBar = {
@@ -138,20 +142,22 @@ internal fun MdReaderScreen(
         },
         bottomBar = {
             AnimatedVisibility(visible = chrome) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.reader_sync_percent, (state.position * 100).roundToInt()))
-                if (auto > 0) {
-                    IconButton(onClick = { auto = (auto - 15).coerceAtLeast(15) }) {
-                        Icon(Icons.Default.Remove, stringResource(R.string.reader_auto_scroll_slower))
-                    }
-                    IconButton(onClick = { auto = (auto + 15).coerceAtMost(180) }) {
-                        Icon(Icons.Default.Add, stringResource(R.string.reader_auto_scroll_faster))
-                    }
-                    IconButton(onClick = { auto = 0 }) {
-                        Icon(Icons.Default.Stop, stringResource(R.string.reader_auto_scroll_stop))
-                    }
-                }
-            }
+                val index = state.chapters.indexOfFirst { it.chapterId == state.currentChapterId }
+                MdReaderControls(
+                    chapterTitle = state.currentTitle ?: state.title,
+                    chapterIndex = index,
+                    chapterCount = state.chapters.size,
+                    bookPercent = (state.position * 100).roundToInt(),
+                    chapterProgress = chapterProgress,
+                    onSeek = { fraction -> seek.value?.invoke(fraction) },
+                    onPreviousChapter = {
+                        state.chapters.getOrNull(index - 1)?.let { onSelectChapter(it.chapterId) }
+                    },
+                    onNextChapter = {
+                        state.chapters.getOrNull(index + 1)?.let { onSelectChapter(it.chapterId) }
+                    },
+                    onJump = onOpenContents,
+                )
             }
         },
     ) { pad ->
@@ -175,7 +181,7 @@ internal fun MdReaderScreen(
                         onPosition = { positionChanged(it) },
                         onTap = { chrome = !chrome },
                         onRenderGone = { renderer++ },
-                    )
+                    ).also { built -> seek.value = { fraction -> built.scrollToFraction(fraction.toDouble()) } }
                 }
                 val onTouch = rememberUpdatedState { if (auto > 0) auto = 0 }
                 AndroidView(

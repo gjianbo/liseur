@@ -1768,6 +1768,10 @@
     <string name="md_explain_action">KI-Erklärung</string>
     <string name="md_explain_loading">Dieses Kapitel wird gelesen…</string>
     <string name="md_recap_action">Kapitel zusammenfassen</string>
+    <string name="md_chapter_of">Kapitel %1$d von %2$d</string>
+    <string name="md_chapter_percent">Dieses Kapitel %1$d%%</string>
+    <string name="md_previous_chapter">Vorheriges Kapitel</string>
+    <string name="md_next_chapter">Nächstes Kapitel</string>
     <string name="md_explain_setup">Wähle zuerst einen Server und ein Modell für den Lesebegleiter.</string>
     <string name="md_explain_plainer">Einfacher</string>
     <string name="md_explain_example">Beispiel</string>

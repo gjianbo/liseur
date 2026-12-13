@@ -1812,6 +1812,10 @@
     <string name="md_explain_action">Explicação com IA</string>
     <string name="md_explain_loading">Lendo este capítulo…</string>
     <string name="md_recap_action">Resumo do capítulo</string>
+    <string name="md_chapter_of">Capítulo %1$d de %2$d</string>
+    <string name="md_chapter_percent">Este capítulo %1$d%%</string>
+    <string name="md_previous_chapter">Capítulo anterior</string>
+    <string name="md_next_chapter">Próximo capítulo</string>
     <string name="md_explain_setup">Escolha primeiro um servidor e um modelo para o companheiro de leitura.</string>
     <string name="md_explain_plainer">Mais simples</string>
     <string name="md_explain_example">Exemplo</string>

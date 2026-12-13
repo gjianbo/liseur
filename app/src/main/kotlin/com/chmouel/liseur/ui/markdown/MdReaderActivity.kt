@@ -278,6 +278,7 @@ class MdReaderActivity : ComponentActivity() {
             },
             bookmarked = isBookmarkedHere(bookmarks, current?.chapterId, latestPosition?.anchor),
             onOpenSearch = { showSearch = "" },
+            chapterProgress = (latestPosition?.fraction ?: 0.0).toFloat(),
             onOpenRecap = {
                 // The chapter's own Markdown, not the HTML: a summary of the
                 // prose is what the reader asked for, and tags are noise to it.
