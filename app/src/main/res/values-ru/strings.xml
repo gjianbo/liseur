@@ -1893,6 +1893,7 @@
     <string name="companion_action">Спросить помощника</string>
     <string name="md_explain_action">Объяснение ИИ</string>
     <string name="md_explain_loading">Читаю эту главу…</string>
+    <string name="md_recap_action">Краткий пересказ главы</string>
     <string name="md_explain_setup">Сначала выберите сервер и модель для помощника по чтению.</string>
     <string name="md_explain_plainer">Проще</string>
     <string name="md_explain_example">Пример</string>

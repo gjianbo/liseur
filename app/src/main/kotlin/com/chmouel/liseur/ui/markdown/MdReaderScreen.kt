@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Subject
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
@@ -69,6 +70,7 @@ internal fun MdReaderScreen(
     onOpenContents: () -> Unit,
     onOpenTypography: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenRecap: () -> Unit,
     onAction: (MdSelectionAction) -> Unit,
     onPosition: (MdPagePosition) -> Unit,
     bookmarked: Boolean,
@@ -103,6 +105,11 @@ internal fun MdReaderScreen(
                         Icon(Icons.Default.MoreVert, stringResource(R.string.more_options))
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.Subject, null) },
+                            text = { Text(stringResource(R.string.md_recap_action)) },
+                            onClick = { menuOpen = false; onOpenRecap() },
+                        )
                         DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Default.FormatSize, null) },
                             text = { Text(stringResource(R.string.reader_typography)) },

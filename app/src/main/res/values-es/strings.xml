@@ -1755,6 +1755,7 @@
     <string name="companion_action">Preguntar al compañero</string>
     <string name="md_explain_action">Explicación con IA</string>
     <string name="md_explain_loading">Leyendo este capítulo…</string>
+    <string name="md_recap_action">Resumen del capítulo</string>
     <string name="md_explain_setup">Elige primero un servidor y un modelo para el compañero de lectura.</string>
     <string name="md_explain_plainer">Más sencillo</string>
     <string name="md_explain_example">Ejemplo</string>

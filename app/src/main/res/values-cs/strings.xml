@@ -1925,6 +1925,7 @@
     <string name="companion_action">Zeptat se průvodce</string>
     <string name="md_explain_action">Vysvětlení AI</string>
     <string name="md_explain_loading">Načítání této kapitoly…</string>
+    <string name="md_recap_action">Shrnutí kapitoly</string>
     <string name="md_explain_setup">Nejprve vyberte server a model pro průvodce čtením.</string>
     <string name="md_explain_plainer">Srozumitelněji</string>
     <string name="md_explain_example">Příklad</string>

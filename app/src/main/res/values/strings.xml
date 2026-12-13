@@ -1826,6 +1826,7 @@
     <!-- Markdown reader: the floating bar and the passage explanation. -->
     <string name="md_explain_action">AI explain</string>
     <string name="md_explain_loading">Reading this chapter…</string>
+    <string name="md_recap_action">Chapter recap</string>
     <string name="md_explain_setup">Choose a server and a model for the reading companion.</string>
     <string name="md_explain_plainer">Plainer</string>
     <string name="md_explain_example">Example</string>

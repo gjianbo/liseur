@@ -1687,6 +1687,7 @@
     <string name="companion_action">询问阅读伴侣</string>
     <string name="md_explain_action">AI 解释</string>
     <string name="md_explain_loading">正在读这一章…</string>
+    <string name="md_recap_action">本章回顾</string>
     <string name="md_explain_setup">请先为阅读伴侣选择服务器和模型。</string>
     <string name="md_explain_plainer">更白话</string>
     <string name="md_explain_example">举个例子</string>

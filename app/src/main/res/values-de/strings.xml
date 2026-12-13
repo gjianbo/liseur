@@ -1767,6 +1767,7 @@
     <string name="companion_action">Lesebegleiter fragen</string>
     <string name="md_explain_action">KI-Erklärung</string>
     <string name="md_explain_loading">Dieses Kapitel wird gelesen…</string>
+    <string name="md_recap_action">Kapitel zusammenfassen</string>
     <string name="md_explain_setup">Wähle zuerst einen Server und ein Modell für den Lesebegleiter.</string>
     <string name="md_explain_plainer">Einfacher</string>
     <string name="md_explain_example">Beispiel</string>

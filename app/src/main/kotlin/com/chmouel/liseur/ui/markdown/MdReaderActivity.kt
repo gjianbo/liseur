@@ -164,6 +164,7 @@ class MdReaderActivity : ComponentActivity() {
         var noteFor by remember { mutableStateOf<NoteTarget?>(null) }
         var showTranslation by remember { mutableStateOf<String?>(null) }
         var showExplanation by remember { mutableStateOf(false) }
+        var showRecap by remember { mutableStateOf(false) }
         // The passage the explanation is about, so an answer can be kept as a note
         // on it once the selection itself is gone.
         var explainAnchor by remember { mutableStateOf("") }
@@ -184,6 +185,13 @@ class MdReaderActivity : ComponentActivity() {
         // Explains a selected passage with the chapter it sits in as context.
         val explainer = remember(bookId) {
             com.chmouel.liseur.companion.MdExplainer(
+                scope = scope,
+                server = container.companionServer,
+            )
+        }
+        // Summarises the chapter on screen, once, when the reader asks.
+        val recap = remember(bookId) {
+            com.chmouel.liseur.companion.MdRecap(
                 scope = scope,
                 server = container.companionServer,
             )
@@ -270,6 +278,14 @@ class MdReaderActivity : ComponentActivity() {
             },
             bookmarked = isBookmarkedHere(bookmarks, current?.chapterId, latestPosition?.anchor),
             onOpenSearch = { showSearch = "" },
+            onOpenRecap = {
+                // The chapter's own Markdown, not the HTML: a summary of the
+                // prose is what the reader asked for, and tags are noise to it.
+                current?.let { chapter ->
+                    recap.ask(chapter.title, chapter.markdown)
+                    showRecap = true
+                }
+            },
             onOpenContents = {
                 // A jump is a request for the passage picked next: clearing it
                 // here is what lets the reader open the same mark twice.
@@ -519,6 +535,17 @@ class MdReaderActivity : ComponentActivity() {
                             Toast.makeText(this@MdReaderActivity, noteSaved, Toast.LENGTH_SHORT).show()
                         }
                     }
+                },
+            )
+        }
+
+        if (showRecap) {
+            MdRecapSheet(
+                recap = recap,
+                onDismiss = { showRecap = false },
+                onCopy = { text ->
+                    getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText(null, text))
                 },
             )
         }

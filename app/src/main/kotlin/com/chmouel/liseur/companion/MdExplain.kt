@@ -49,6 +49,19 @@ data class MdExplainPanel(
 }
 
 /**
+ * What a partially streamed answer shows, or null when it shows nothing yet.
+ *
+ * A thinking model's opening tag can arrive several events before its closing
+ * one, and printing it would flash the reasoning before the answer.
+ */
+internal fun explainPartial(partial: String): String? {
+    val clean = partial.trimStart()
+    if (clean.isEmpty()) return null
+    if (listOf("<think>", "<thinking>").any { it.startsWith(clean, ignoreCase = true) }) return null
+    return runCatching { TranslationPrompt.withoutReasoning(clean) }.getOrNull()?.takeIf(String::isNotBlank)
+}
+
+/**
  * The turns of one explanation: the first exchange, then the follow-ups.
  *
  * Kept apart from [MdExplainer] because the shape of the messages is the part
@@ -258,12 +271,7 @@ class MdExplainer(
     }
 
     private fun stream(current: Int, partial: String) {
-        val clean = partial.trimStart()
-        if (clean.isEmpty()) return
-        // An opening reasoning tag can arrive several events before its closing tag.
-        if (listOf("<think>", "<thinking>").any { it.startsWith(clean, ignoreCase = true) }) return
-        val shown = runCatching { TranslationPrompt.withoutReasoning(clean) }.getOrNull()
-            ?.takeIf(String::isNotBlank) ?: return
+        val shown = explainPartial(partial) ?: return
         _panel.update { panel ->
             if (current != turn || panel == null) {
                 panel

@@ -2,8 +2,8 @@ package com.chmouel.liseur.ui.markdown
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chmouel.liseur.R
 import com.chmouel.liseur.companion.CompanionFailure
+import com.chmouel.liseur.companion.MdExplainPanel
 import com.chmouel.liseur.companion.MdExplainView
 import com.chmouel.liseur.companion.MdExplainer
 import com.chmouel.liseur.companion.MdFollowUp
@@ -40,17 +41,11 @@ import com.chmouel.liseur.companion.MdFollowUp
 /**
  * The explanation of a selected passage of a Markdown book.
  *
- * The selection sits on top as the reader picked it, quiet and in italics,
- * and the answer below it in the reading type — the same shape the
- * translation sheet uses, so a passage can be read, translated and
- * explained without the reader learning three layouts.
- *
  * Under the answer are the three follow-ups: the question a reader has about
  * an explanation is nearly always "plainer", "for example" or "shorter", and
  * asking it again from the passage would cost a second request. They are held
  * while an answer streams, so they cannot race the answer they refine.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MdExplainSheet(
     explainer: MdExplainer,
@@ -59,20 +54,49 @@ fun MdExplainSheet(
     onSaveNote: (String) -> Unit,
 ) {
     val panel by explainer.panel.collectAsState()
+    MdAnswerSheet(
+        panel = panel,
+        onRetry = explainer::retry,
+        onDismiss = {
+            explainer.close()
+            onDismiss()
+        },
+        onCopy = onCopy,
+        onSaveNote = onSaveNote,
+        onFollowUp = explainer::followUp,
+    )
+}
+
+/**
+ * One answer to read, and whatever can be done with it.
+ *
+ * The passage sits on top as the reader picked it, quiet and in italics, and
+ * the answer below it in the reading type — the same shape the translation
+ * sheet uses, so a passage can be read, translated, explained and recapped
+ * without the reader learning four layouts.
+ *
+ * The answer is a list of blocks: "plainer" and "shorter" replace the first,
+ * "example" appends one, and a recap is the first block on its own.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun MdAnswerSheet(
+    panel: MdExplainPanel?,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    onCopy: (String) -> Unit,
+    onSaveNote: ((String) -> Unit)? = null,
+    onFollowUp: ((MdFollowUp) -> Unit)? = null,
+) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val close = {
-        explainer.close()
-        onDismiss()
-    }
-    val state = panel
-    val blocks = state?.blocks.orEmpty().filter { it.isNotBlank() }
+    val blocks = panel?.blocks.orEmpty().filter { it.isNotBlank() }
     val answer = blocks.joinToString("\n\n")
-    val idle = state != null && !state.busy && state.view != MdExplainView.Setup
-    val canAsk = idle && blocks.isNotEmpty()
+    val idle = panel != null && !panel.busy && panel.view != MdExplainView.Setup
+    val canAsk = idle && onFollowUp != null && blocks.isNotEmpty()
     val canKeep = idle && answer.isNotBlank()
 
     ModalBottomSheet(
-        onDismissRequest = close,
+        onDismissRequest = onDismiss,
         sheetState = sheetState,
         dragHandle = { BottomSheetDefaults.DragHandle() },
     ) {
@@ -89,7 +113,7 @@ fun MdExplainSheet(
                 when (val view = panel?.view) {
                     null, MdExplainView.Working -> Loading()
                     MdExplainView.Setup -> Message(stringResource(R.string.md_explain_setup))
-                    is MdExplainView.Failed -> Failed(view, onRetry = explainer::retry)
+                    is MdExplainView.Failed -> Failed(view, onRetry = onRetry)
                     MdExplainView.Idle -> Unit
                 }
             } else {
@@ -103,7 +127,7 @@ fun MdExplainSheet(
                         )
                     }
                 }
-                (panel?.view as? MdExplainView.Failed)?.let { Failed(it, onRetry = explainer::retry) }
+                (panel?.view as? MdExplainView.Failed)?.let { Failed(it, onRetry = onRetry) }
                 if (panel?.busy == true) Loading()
             }
             if (canAsk) {
@@ -113,7 +137,7 @@ fun MdExplainSheet(
                 ) {
                     MdFollowUp.entries.forEach { kind ->
                         AssistChip(
-                            onClick = { explainer.followUp(kind) },
+                            onClick = { onFollowUp?.invoke(kind) },
                             label = { Text(stringResource(kind.label())) },
                         )
                     }
@@ -126,9 +150,11 @@ fun MdExplainSheet(
             ) {
                 if (canKeep) {
                     TextButton(onClick = { onCopy(answer) }) { Text(stringResource(R.string.md_explain_copy)) }
-                    TextButton(onClick = { onSaveNote(answer) }) { Text(stringResource(R.string.companion_save_note)) }
+                    onSaveNote?.let { save ->
+                        TextButton(onClick = { save(answer) }) { Text(stringResource(R.string.companion_save_note)) }
+                    }
                 }
-                TextButton(onClick = close) { Text(stringResource(R.string.close)) }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
             }
         }
     }
@@ -141,7 +167,7 @@ private fun MdFollowUp.label(): Int = when (this) {
     MdFollowUp.SHORTER -> R.string.md_explain_shorter
 }
 
-/** The passage as selected: quiet, in italics, held to two lines. */
+/** The passage as selected, or the chapter's title: quiet, in italics, held to two lines. */
 @Composable
 private fun Selection(text: String) {
     Text(
