@@ -29,6 +29,10 @@ import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.flow.firstOrNull
 import com.chmouel.liseur.R
 import com.chmouel.liseur.container
+import android.graphics.BitmapFactory
+import com.chmouel.liseur.data.markdown.MdImporter
+import com.chmouel.liseur.reader.chrome.ImageViewer
+import com.chmouel.liseur.reader.chrome.ViewedImage
 import com.chmouel.liseur.data.markdown.MdBook
 import com.chmouel.liseur.data.markdown.MdLanguage
 import com.chmouel.liseur.data.markdown.MdNote
@@ -141,6 +145,30 @@ class MdReaderActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The picture a page asked for, as the viewer wants it.
+     *
+     * The page serves its images from the book's own assets under their hashed
+     * name; nothing comes from outside the book, so the containment the loader
+     * uses is the one used here.
+     */
+    private fun openImage(src: String, alt: String, assets: File): ViewedImage? {
+        val name = src.substringAfterLast('/').substringBefore('?')
+        if (name.isBlank()) return null
+        val file = MdImporter.contained(assets, name) ?: return null
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return ViewedImage(
+            bytes = bytes,
+            alt = alt.takeIf { it.isNotBlank() },
+            caption = null,
+            width = bounds.outWidth.coerceAtLeast(1),
+            height = bounds.outHeight.coerceAtLeast(1),
+        )
+    }
+
+
     @Composable
     private fun MdReaderContent(
         bookId: String,
@@ -171,6 +199,8 @@ class MdReaderActivity : ComponentActivity() {
         var showExplanation by remember { mutableStateOf(false) }
         var showRecap by remember { mutableStateOf(false) }
         var showBookInfo by remember { mutableStateOf(false) }
+        // A picture the reader tapped, opened the way the EPUB reader opens one.
+        var viewedImage by remember { mutableStateOf<ViewedImage?>(null) }
         // The passage the explanation is about, so an answer can be kept as a note
         // on it once the selection itself is gone.
         var explainAnchor by remember { mutableStateOf("") }
@@ -301,6 +331,7 @@ class MdReaderActivity : ComponentActivity() {
             },
             onOpenTypography = { showTypography = true },
             onOpenBookInfo = { showBookInfo = true },
+            onOpenImage = { src, alt -> viewedImage = openImage(src, alt, assetDir) },
             onAction = { action ->
                 when (action) {
                     is MdSelectionAction.Selected -> {
@@ -544,6 +575,10 @@ class MdReaderActivity : ComponentActivity() {
                     }
                 },
             )
+        }
+
+        viewedImage?.let { image ->
+            ImageViewer(image = image, theme = theme, onDismiss = { viewedImage = null })
         }
 
         if (showBookInfo) {

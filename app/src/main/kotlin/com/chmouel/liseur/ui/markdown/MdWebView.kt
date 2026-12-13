@@ -33,6 +33,8 @@ internal class MdWebView(
     private val onPosition: (MdPagePosition) -> Unit,
     /** A tap on the text, not on a link and not clearing a selection: the reader toggles its bars. */
     private val onTap: () -> Unit,
+    /** A picture was tapped: its source in the page, and its alternative text. */
+    private val onImage: (src: String, alt: String) -> Unit,
     private val onRenderGone: () -> Unit,
 ) {
     val view = object : WebView(context) {
@@ -140,6 +142,7 @@ internal class MdWebView(
                 if (json.optString("token") != pageToken) return@addWebMessageListener
                 when (json.optString("type")) {
                     "tap" -> onTap()
+                    "image" -> onImage(json.optString("src"), json.optString("alt"))
                     "link" -> onLink(json.optString("target"))
                     "selection" -> onSelection(
                         json.optString("text"), json.optString("anchor"),
@@ -848,6 +851,14 @@ internal class MdWebView(
                     });
                 });
                 root.addEventListener('click', function (event) {
+                    // A picture opens full screen, the way the EPUB reader's do; it is
+                    // checked first because a caption often wraps the image in a link.
+                    var picture = event.target.closest('img');
+                    if (picture) {
+                        event.preventDefault();
+                        send({type:'image', src: picture.getAttribute('src') || '', alt: picture.getAttribute('alt') || ''});
+                        return;
+                    }
                     var link = event.target.closest('a[href]');
                     if (!link) {
                         // A tap on the text shows or hides the bars, the way the EPUB

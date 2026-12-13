@@ -84,6 +84,8 @@ internal fun MdReaderScreen(
     onOpenContents: () -> Unit,
     onOpenTypography: () -> Unit,
     onOpenBookInfo: () -> Unit,
+    /** A tapped picture, by its source in the page and its alternative text. */
+    onOpenImage: (String, String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenRecap: () -> Unit,
     /** How far through the chapter on screen, 0..1. */
@@ -180,6 +182,7 @@ internal fun MdReaderScreen(
                         // While the page scrolls by itself, a tap means "stop", not
                         // "show me the bars": the reader reached for the page.
                         onTap = { if (auto > 0) auto = 0 else chrome = !chrome },
+                        onImage = { src, alt -> onOpenImage(src, alt) },
                         onRenderGone = { renderer++ },
                     ).also { built -> seek.value = { fraction -> built.scrollToFraction(fraction.toDouble()) } }
                 }
