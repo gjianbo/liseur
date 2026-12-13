@@ -59,6 +59,19 @@ import com.chmouel.liseur.reader.annotations.SelectionActionStyle
 import com.chmouel.liseur.reader.annotations.SelectionActions
 import com.chmouel.liseur.reader.annotations.SelectionPopup
 import kotlin.math.roundToInt
+/** Actions the selection bar can carry that this reader has no answer for. */
+private val UNSUPPORTED = listOf(
+    SelectionAction.SAVE_VOCABULARY,
+    SelectionAction.READ_ALOUD,
+    SelectionAction.CITATION,
+    SelectionAction.OPEN_WITH,
+    SelectionAction.WEB_SEARCH,
+    SelectionAction.WIKIPEDIA,
+    SelectionAction.OPEN_LIBRARY,
+    SelectionAction.ASK_BRAVE,
+    SelectionAction.DUCK_AI,
+)
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -245,7 +258,12 @@ internal fun MdReaderScreen(
                         // reader asks its companion about a character: same action,
                         // different promise, so the button says what it does and
                         // carries the word beside the icon a reader would have to guess.
-                        copy.withLabel(SelectionAction.COMPANION.id, explain)
+                        // The layout is the EPUB reader's, and a reader may have put actions
+                        // in it that this reader does not do. A button that does nothing
+                        // when tapped is worse than one that is not there.
+                        UNSUPPORTED.fold(copy) { layout, action ->
+                            layout.withStyle(action.id, SelectionActionStyle.HIDDEN)
+                        }.withLabel(SelectionAction.COMPANION.id, explain)
                             .withStyle(
                                 SelectionAction.COMPANION.id,
                                 if (wide) SelectionActionStyle.BOTH else SelectionActionStyle.ICON,

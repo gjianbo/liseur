@@ -69,6 +69,11 @@ internal class MdWebView(
         view.settings.allowContentAccess = false
         view.settings.setSupportMultipleWindows(false)
         view.settings.useWideViewPort = true
+        // A technical book is full of diagrams and screenshots; being unable to
+        // zoom into one is the difference between reading it and squinting at it.
+        view.settings.setSupportZoom(true)
+        view.settings.builtInZoomControls = true
+        view.settings.displayZoomControls = false
         view.isLongClickable = true
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(web: WebView, request: WebResourceRequest): Boolean {
@@ -446,7 +451,10 @@ internal class MdWebView(
         ::highlight(md-orange) { background-color:#ffd4a0; color:#392210; }
         img { max-width:100%; height:auto; }
         a { color:var(--md-link); }
-        .mermaid { text-align:center; margin:1em 0; }
+        .mermaid { text-align:center; margin:1em 0; overflow-x:auto; }
+        /* A diagram is drawn at its own size and scrolled, never squeezed to the
+           width of a phone: the text inside it shrinks faster than the picture. */
+        .mermaid svg { max-width:none !important; }
         mark.md-mark {
             background:var(--md-mark-bg); color:var(--md-mark-fg);
             padding:1px 0; border-radius:2px;
@@ -509,6 +517,15 @@ internal class MdWebView(
                         var diagram = document.createElement('div');
                         diagram.className = 'mermaid';
                         diagram.innerHTML = result.svg;
+                        // Draw it at the size it was laid out for rather than the width of
+                        // a phone, and let the reader scroll a wide one sideways: text
+                        // inside a diagram shrinks faster than the picture does.
+                        var drawn = diagram.querySelector('svg');
+                        if (drawn && drawn.viewBox && drawn.viewBox.baseVal && drawn.viewBox.baseVal.width > 0) {
+                            drawn.style.width = drawn.viewBox.baseVal.width + 'px';
+                            drawn.style.height = 'auto';
+                            drawn.style.maxWidth = 'none';
+                        }
                         var original = source.matches('code') ? source.parentElement : source;
                         var sourceDetails = document.createElement('details');
                         var sourceLabel = document.createElement('summary');
