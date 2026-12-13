@@ -31,6 +31,8 @@ internal class MdWebView(
     private val onSelection: (String, String, Float, Float) -> Unit,
     private val onLink: (String) -> Unit,
     private val onPosition: (MdPagePosition) -> Unit,
+    /** A tap on the text, not on a link and not clearing a selection: the reader toggles its bars. */
+    private val onTap: () -> Unit,
     private val onRenderGone: () -> Unit,
 ) {
     val view = object : WebView(context) {
@@ -132,6 +134,7 @@ internal class MdWebView(
                 val json = runCatching { JSONObject(data) }.getOrNull() ?: return@addWebMessageListener
                 if (json.optString("token") != pageToken) return@addWebMessageListener
                 when (json.optString("type")) {
+                    "tap" -> onTap()
                     "link" -> onLink(json.optString("target"))
                     "selection" -> onSelection(
                         json.optString("text"), json.optString("anchor"),
@@ -825,7 +828,12 @@ internal class MdWebView(
                 });
                 root.addEventListener('click', function (event) {
                     var link = event.target.closest('a[href]');
-                    if (!link) return;
+                    if (!link) {
+                        // A tap on the text shows or hides the bars, the way the EPUB
+                        // reader does. A tap that only cleared a selection is not one.
+                        if (!String(window.getSelection()).trim()) send({type:'tap'});
+                        return;
+                    }
                     var href = link.getAttribute('href');
                     if (href.indexOf('md://') === 0) {
                         event.preventDefault();

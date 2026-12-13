@@ -2,6 +2,7 @@ package com.chmouel.liseur.ui.markdown
 
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,10 +79,15 @@ internal fun MdReaderScreen(
 ) {
     var auto by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
+    // The bars are the reader's to hide: a tap on the text toggles them, so the page
+    // gets the whole screen the way the EPUB reader does. They start shown, so the
+    // title and the way back are never something to guess at.
+    var chrome by remember { mutableStateOf(true) }
     BackHandler(auto > 0) { auto = 0 }
     Scaffold(
         topBar = {
-            TopAppBar(
+            AnimatedVisibility(visible = chrome) {
+                TopAppBar(
                 title = { Text(state.currentTitle ?: state.title, maxLines = 1) },
                 navigationIcon = {
                     IconButton(onBack) {
@@ -126,10 +132,12 @@ internal fun MdReaderScreen(
                             onClick = { menuOpen = false; auto = if (auto == 0) 42 else 0 },
                         )
                     }
-                },
-            )
+                    },
+                )
+            }
         },
         bottomBar = {
+            AnimatedVisibility(visible = chrome) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.reader_sync_percent, (state.position * 100).roundToInt()))
                 if (auto > 0) {
@@ -143,6 +151,7 @@ internal fun MdReaderScreen(
                         Icon(Icons.Default.Stop, stringResource(R.string.reader_auto_scroll_stop))
                     }
                 }
+            }
             }
         },
     ) { pad ->
@@ -164,6 +173,7 @@ internal fun MdReaderScreen(
                         },
                         onLink = { currentLink(it) },
                         onPosition = { positionChanged(it) },
+                        onTap = { chrome = !chrome },
                         onRenderGone = { renderer++ },
                     )
                 }
