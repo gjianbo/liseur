@@ -1685,7 +1685,6 @@
     <string name="translation_consent_title">使用%1$s？</string>
     <string name="translation_consent_agree">同意并使用</string>
     <string name="companion_action">询问阅读伴侣</string>
-    <string name="md_bookmark_action">书签</string>
     <string name="md_explain_action">AI 解释</string>
     <string name="md_explain_loading">正在读这一章…</string>
     <string name="md_explain_setup">请先为阅读伴侣选择服务器和模型。</string>

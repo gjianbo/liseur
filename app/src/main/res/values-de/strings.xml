@@ -1765,7 +1765,6 @@
     <string name="translation_consent_title">%1$s verwenden?</string>
     <string name="translation_consent_agree">Zustimmen und verwenden</string>
     <string name="companion_action">Lesebegleiter fragen</string>
-    <string name="md_bookmark_action">Lesezeichen</string>
     <string name="md_explain_action">KI-Erklärung</string>
     <string name="md_explain_loading">Dieses Kapitel wird gelesen…</string>
     <string name="md_explain_setup">Wähle zuerst einen Server und ein Modell für den Lesebegleiter.</string>

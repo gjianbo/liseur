@@ -1923,7 +1923,6 @@
     <string name="translation_consent_title">Použít %1$s?</string>
     <string name="translation_consent_agree">Souhlasit a použít</string>
     <string name="companion_action">Zeptat se průvodce</string>
-    <string name="md_bookmark_action">Záložka</string>
     <string name="md_explain_action">Vysvětlení AI</string>
     <string name="md_explain_loading">Načítání této kapitoly…</string>
     <string name="md_explain_setup">Nejprve vyberte server a model pro průvodce čtením.</string>

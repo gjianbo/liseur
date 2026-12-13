@@ -1824,7 +1824,6 @@
     <string name="translation_consent_agree">Agree and use</string>
     <string name="companion_action">Ask companion</string>
     <!-- Markdown reader: the floating bar and the passage explanation. -->
-    <string name="md_bookmark_action">Bookmark</string>
     <string name="md_explain_action">AI explain</string>
     <string name="md_explain_loading">Reading this chapter…</string>
     <string name="md_explain_setup">Choose a server and a model for the reading companion.</string>

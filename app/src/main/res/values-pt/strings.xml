@@ -1809,7 +1809,6 @@
     <string name="translation_consent_title">Usar %1$s?</string>
     <string name="translation_consent_agree">Aceitar e usar</string>
     <string name="companion_action">Perguntar ao assistente</string>
-    <string name="md_bookmark_action">Marcador</string>
     <string name="md_explain_action">Explicação com IA</string>
     <string name="md_explain_loading">Lendo este capítulo…</string>
     <string name="md_explain_setup">Escolha primeiro um servidor e um modelo para o companheiro de leitura.</string>

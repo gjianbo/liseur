@@ -1891,7 +1891,6 @@
     <string name="translation_consent_title">Использовать %1$s?</string>
     <string name="translation_consent_agree">Принять и использовать</string>
     <string name="companion_action">Спросить помощника</string>
-    <string name="md_bookmark_action">Закладка</string>
     <string name="md_explain_action">Объяснение ИИ</string>
     <string name="md_explain_loading">Читаю эту главу…</string>
     <string name="md_explain_setup">Сначала выберите сервер и модель для помощника по чтению.</string>
