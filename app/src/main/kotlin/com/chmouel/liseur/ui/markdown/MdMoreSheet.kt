@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.outlined.Subject
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -56,6 +59,9 @@ import com.chmouel.liseur.R
 internal fun MdMoreSheet(
     autoScrolling: Boolean,
     onAutoScroll: (Boolean) -> Unit,
+    /** The scroll step in milliseconds: smaller is faster. */
+    onSlower: () -> Unit,
+    onFaster: () -> Unit,
     onRecap: () -> Unit,
     onSearch: () -> Unit,
     onBookInfo: () -> Unit,
@@ -75,19 +81,31 @@ internal fun MdMoreSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OutlinedButton(
-                onClick = { onAutoScroll(!autoScrolling) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
-                shape = RoundedCornerShape(28.dp),
-            ) {
-                Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.reader_menu_auto_scroll),
-                    fontWeight = if (autoScrolling) FontWeight.SemiBold else FontWeight.Normal,
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { onAutoScroll(!autoScrolling) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp),
+                    shape = RoundedCornerShape(28.dp),
+                ) {
+                    Icon(Icons.Default.SwapVert, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.reader_menu_auto_scroll),
+                        fontWeight = if (autoScrolling) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+                // Speed lives beside the switch it belongs to: the footer is where
+                // "slower" was, and it is full now that it says where the reader is.
+                if (autoScrolling) {
+                    IconButton(onClick = onSlower) {
+                        Icon(Icons.Default.Remove, stringResource(R.string.reader_auto_scroll_slower))
+                    }
+                    IconButton(onClick = onFaster) {
+                        Icon(Icons.Default.Add, stringResource(R.string.reader_auto_scroll_faster))
+                    }
+                }
             }
             Surface(
                 shape = RoundedCornerShape(18.dp),

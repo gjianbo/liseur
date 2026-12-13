@@ -561,7 +561,10 @@ class MdReaderActivity : ComponentActivity() {
                             Text(stringResource(R.string.sort_author) + ": " + author)
                         }
                         Text(stringResource(R.string.go_to_chapters) + ": " + chapters.size.toString())
-                        Text(stringResource(R.string.reader_sync_percent, (bookProgress * 100).roundToInt()))
+                        Text(
+                            stringResource(R.string.reader_progress) + ": " +
+                                stringResource(R.string.reader_sync_percent, (bookProgress * 100).roundToInt()),
+                        )
                     }
                 },
             )

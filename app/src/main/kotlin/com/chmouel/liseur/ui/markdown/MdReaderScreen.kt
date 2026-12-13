@@ -164,7 +164,9 @@ internal fun MdReaderScreen(
                         },
                         onLink = { currentLink(it) },
                         onPosition = { positionChanged(it) },
-                        onTap = { chrome = !chrome },
+                        // While the page scrolls by itself, a tap means "stop", not
+                        // "show me the bars": the reader reached for the page.
+                        onTap = { if (auto > 0) auto = 0 else chrome = !chrome },
                         onRenderGone = { renderer++ },
                     ).also { built -> seek.value = { fraction -> built.scrollToFraction(fraction.toDouble()) } }
                 }
@@ -275,6 +277,8 @@ internal fun MdReaderScreen(
         MdMoreSheet(
             autoScrolling = auto > 0,
             onAutoScroll = { on -> auto = if (on) 42 else 0 },
+            onSlower = { auto = (auto - 15).coerceAtLeast(15) },
+            onFaster = { auto = (auto + 15).coerceAtMost(180) },
             onRecap = { menuOpen = false; onOpenRecap() },
             onSearch = { menuOpen = false; onOpenSearch() },
             onBookInfo = { menuOpen = false; onOpenBookInfo() },
