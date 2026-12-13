@@ -45,10 +45,23 @@ class MdImporter(
         private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
         private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
-        internal fun firstCoverImage(relativePaths: List<String>): String? =
-            relativePaths.filter { it.substringAfterLast('.').lowercase() in IMAGE_EXT }
-                .sortedWith(compareBy<String> { it.substringAfterLast('/').lowercase() }.thenBy { it })
-                .firstOrNull()
+        /**
+         * The image a book uses as its cover.
+         *
+         * An image the book ships at its root is the cover: that is where a
+         * GitBook puts one, and it is the only image whose position says it was
+         * meant as one. Chapter illustrations live in per-chapter folders and
+         * are ordered by filename, so picking the first of those put a diagram
+         * from chapter 3 on the shelf. Fall back to the same filename order over
+         * the whole tree for books that ship no root image.
+         */
+        internal fun firstCoverImage(relativePaths: List<String>): String? {
+            val images = relativePaths.filter { it.substringAfterLast('.').lowercase() in IMAGE_EXT }
+            val ordered = images.sortedWith(
+                compareBy<String> { it.substringAfterLast('/').lowercase() }.thenBy { it },
+            )
+            return ordered.firstOrNull { '/' !in it } ?: ordered.firstOrNull()
+        }
 
         internal fun contained(root: File, relative: String): File? {
             if (relative.isBlank() || relative.startsWith('/') || '\\' in relative || '\u0000' in relative) return null

@@ -6,17 +6,21 @@ import org.junit.Test
 
 class MdImporterCoverTest {
 
-    @Test
-    fun picksFirstImageByFilename() {
-        val paths = listOf(
-            "README.md",
-            "images/zebra.png",
-            "assets/banner.jpg",
-            "cover.jpg",
-            "notes/diagram.svg",
-        )
+    private val book = listOf(
+        "README.md",
+        "images/zebra.png",
+        "assets/banner.jpg",
+        "notes/diagram.svg",
+    )
 
-        assertEquals("assets/banner.jpg", MdImporter.firstCoverImage(paths))
+    @Test
+    fun prefersAnImageAtTheRoot() {
+        assertEquals("cover.jpg", MdImporter.firstCoverImage(book + "cover.jpg"))
+    }
+
+    @Test
+    fun fallsBackToFilenameOrderWithoutARootImage() {
+        assertEquals("assets/banner.jpg", MdImporter.firstCoverImage(book))
     }
 
     @Test
