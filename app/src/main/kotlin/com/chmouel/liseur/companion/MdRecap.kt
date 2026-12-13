@@ -35,14 +35,20 @@ class MdRecap(
     /** The chapter last asked about, so [retry] can ask again. */
     private var asked: Pair<String?, String>? = null
 
-    /** Recaps [text], titled [title], which only labels the panel. */
-    fun ask(title: String?, text: String) {
-        if (text.isBlank()) return
+    /**
+     * Recaps [text], titled [title], which only labels the panel.
+     *
+     * False when there is nothing to recap, so the reader is not shown a sheet
+     * that would wait forever: a chapter of links alone has no prose to summarise.
+     */
+    fun ask(title: String?, text: String): Boolean {
+        if (text.isBlank()) return false
         job?.cancel()
         asked = title to text
         _panel.value = MdExplainPanel(title.orEmpty(), blocks = listOf(""), view = MdExplainView.Working)
         val current = ++turn
         job = scope.launch { recap(current, title, text) }
+        return true
     }
 
     fun retry() {

@@ -91,6 +91,24 @@ class MarkdownCatalogTest {
     }
 
     @Test
+    fun aListItemThatWrapsAParagraphIsSentOnce() = runBlocking {
+        // A "loose" list writes <li><p>text</p></li>; both tags match, and taking
+        // each would send every item twice and pay for it twice.
+        val html = "<ul><li><p>One.</p></li><li>Two.</li></ul>"
+        val catalog = catalog(MarkdownChapter("ch-1", "One", html))
+
+        assertEquals(listOf("One.", "Two."), catalog.passagesOf(0).map { it.text })
+    }
+
+    @Test
+    fun aQuotedParagraphIsSentOnce() = runBlocking {
+        val html = "<blockquote><p>Quoted.</p></blockquote>"
+        val catalog = catalog(MarkdownChapter("ch-1", "One", html))
+
+        assertEquals(listOf("Quoted."), catalog.passagesOf(0).map { it.text })
+    }
+
+    @Test
     fun codeIsLeftOutOfTheCorpus() = runBlocking {
         val html = "<p>A sentence.</p><pre><code>val x = 1</code></pre>"
         val catalog = catalog(MarkdownChapter("ch-1", "One", html))

@@ -33,6 +33,8 @@ class MarkdownCatalog(chapters: List<MarkdownChapter>) : BookCatalog<MdPlace> {
         this.chapters.map { TocNode(href = it.id, title = it.title) },
     )
 
+    private val BLOCKS = listOf("p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "dd", "dt", "td")
+
     /** Passages are a pure function of the chapter's HTML, so each chapter is split once. */
     private val split: List<List<Passage<MdPlace>>> by lazy {
         this.chapters.mapIndexed { unit, chapter -> passagesIn(unit, chapter.html) }
@@ -61,8 +63,10 @@ class MarkdownCatalog(chapters: List<MarkdownChapter>) : BookCatalog<MdPlace> {
     private fun passagesIn(unit: Int, html: String): List<Passage<MdPlace>> {
         if (html.isBlank()) return emptyList()
         val body = Jsoup.parse(html).body()
-        val blocks = body.select("p, li, h1, h2, h3, h4, h5, h6, blockquote, dd, dt, td")
-            .filter { element -> element.parents().none { it.tagName() == "pre" } }
+        val blocks = body.select(BLOCKS.joinToString(", "))
+            // Only the outermost block: a loose list writes <li><p>text</p></li>,
+            // and taking both would send every such item twice.
+            .filter { element -> element.parents().none { it.tagName() in BLOCKS || it.tagName() == "pre" } }
             .map { it.text().trim() }
             .filter { it.isNotEmpty() }
         return blocks.flatMapIndexed { index, text ->

@@ -282,8 +282,7 @@ class MdReaderActivity : ComponentActivity() {
                 // The chapter's own Markdown, not the HTML: a summary of the
                 // prose is what the reader asked for, and tags are noise to it.
                 current?.let { chapter ->
-                    recap.ask(chapter.title, chapter.markdown)
-                    showRecap = true
+                    showRecap = recap.ask(chapter.title, chapter.markdown)
                 }
             },
             onOpenContents = {
