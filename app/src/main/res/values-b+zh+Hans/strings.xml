@@ -1688,6 +1688,10 @@
     <string name="md_explain_action">AI 解释</string>
     <string name="md_explain_loading">正在读这一章…</string>
     <string name="md_explain_setup">请先为阅读伴侣选择服务器和模型。</string>
+    <string name="md_explain_plainer">更白话</string>
+    <string name="md_explain_example">举个例子</string>
+    <string name="md_explain_shorter">再短点</string>
+    <string name="md_explain_copy">复制</string>
     <string name="md_highlight_saved">已高亮</string>
     <string name="md_bookmark_updated">书签已更新</string>
     <string name="md_note_saved">笔记已保存</string>

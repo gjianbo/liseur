@@ -1926,6 +1926,10 @@
     <string name="md_explain_action">Vysvětlení AI</string>
     <string name="md_explain_loading">Načítání této kapitoly…</string>
     <string name="md_explain_setup">Nejprve vyberte server a model pro průvodce čtením.</string>
+    <string name="md_explain_plainer">Srozumitelněji</string>
+    <string name="md_explain_example">Příklad</string>
+    <string name="md_explain_shorter">Kratší</string>
+    <string name="md_explain_copy">Kopírovat</string>
     <string name="md_highlight_saved">Zvýrazněno</string>
     <string name="md_bookmark_updated">Záložka aktualizována</string>
     <string name="md_note_saved">Poznámka uložena</string>

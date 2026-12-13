@@ -2,6 +2,8 @@ package com.chmouel.liseur.ui.markdown
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +35,7 @@ import com.chmouel.liseur.R
 import com.chmouel.liseur.companion.CompanionFailure
 import com.chmouel.liseur.companion.MdExplainView
 import com.chmouel.liseur.companion.MdExplainer
+import com.chmouel.liseur.companion.MdFollowUp
 
 /**
  * The explanation of a selected passage of a Markdown book.
@@ -40,16 +44,33 @@ import com.chmouel.liseur.companion.MdExplainer
  * and the answer below it in the reading type — the same shape the
  * translation sheet uses, so a passage can be read, translated and
  * explained without the reader learning three layouts.
+ *
+ * Under the answer are the three follow-ups: the question a reader has about
+ * an explanation is nearly always "plainer", "for example" or "shorter", and
+ * asking it again from the passage would cost a second request. They are held
+ * while an answer streams, so they cannot race the answer they refine.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun MdExplainSheet(explainer: MdExplainer, onDismiss: () -> Unit) {
+fun MdExplainSheet(
+    explainer: MdExplainer,
+    onDismiss: () -> Unit,
+    onCopy: (String) -> Unit,
+    onSaveNote: (String) -> Unit,
+) {
     val panel by explainer.panel.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val close = {
         explainer.close()
         onDismiss()
     }
+    val state = panel
+    val blocks = state?.blocks.orEmpty().filter { it.isNotBlank() }
+    val answer = blocks.joinToString("\n\n")
+    val idle = state != null && !state.busy && state.view != MdExplainView.Setup
+    val canAsk = idle && blocks.isNotEmpty()
+    val canKeep = idle && answer.isNotBlank()
+
     ModalBottomSheet(
         onDismissRequest = close,
         sheetState = sheetState,
@@ -58,29 +79,66 @@ fun MdExplainSheet(explainer: MdExplainer, onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 200.dp, max = 520.dp)
+                .heightIn(min = 200.dp, max = 560.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             panel?.selection?.takeIf { it.isNotBlank() }?.let { Selection(it) }
-            when (val view = panel?.view) {
-                null, MdExplainView.Loading -> Loading()
-                MdExplainView.Setup -> Message(stringResource(R.string.md_explain_setup))
-                is MdExplainView.Failed -> Failed(view, onRetry = explainer::retry)
-                is MdExplainView.Streaming -> Text(view.text, style = MaterialTheme.typography.bodyLarge)
-                is MdExplainView.Done -> SelectionContainer {
-                    Text(
-                        text = view.text,
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.2f),
-                    )
+            if (blocks.isEmpty()) {
+                when (val view = panel?.view) {
+                    null, MdExplainView.Working -> Loading()
+                    MdExplainView.Setup -> Message(stringResource(R.string.md_explain_setup))
+                    is MdExplainView.Failed -> Failed(view, onRetry = explainer::retry)
+                    MdExplainView.Idle -> Unit
+                }
+            } else {
+                blocks.forEach { block ->
+                    SelectionContainer {
+                        Text(
+                            text = block,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.2f,
+                            ),
+                        )
+                    }
+                }
+                (panel?.view as? MdExplainView.Failed)?.let { Failed(it, onRetry = explainer::retry) }
+                if (panel?.busy == true) Loading()
+            }
+            if (canAsk) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MdFollowUp.entries.forEach { kind ->
+                        AssistChip(
+                            onClick = { explainer.followUp(kind) },
+                            label = { Text(stringResource(kind.label())) },
+                        )
+                    }
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (canKeep) {
+                    TextButton(onClick = { onCopy(answer) }) { Text(stringResource(R.string.md_explain_copy)) }
+                    TextButton(onClick = { onSaveNote(answer) }) { Text(stringResource(R.string.companion_save_note)) }
+                }
                 TextButton(onClick = close) { Text(stringResource(R.string.close)) }
             }
         }
     }
+}
+
+/** The three follow-ups, as the reader sees them. */
+private fun MdFollowUp.label(): Int = when (this) {
+    MdFollowUp.PLAINER -> R.string.md_explain_plainer
+    MdFollowUp.EXAMPLE -> R.string.md_explain_example
+    MdFollowUp.SHORTER -> R.string.md_explain_shorter
 }
 
 /** The passage as selected: quiet, in italics, held to two lines. */

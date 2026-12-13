@@ -1894,6 +1894,10 @@
     <string name="md_explain_action">Объяснение ИИ</string>
     <string name="md_explain_loading">Читаю эту главу…</string>
     <string name="md_explain_setup">Сначала выберите сервер и модель для помощника по чтению.</string>
+    <string name="md_explain_plainer">Проще</string>
+    <string name="md_explain_example">Пример</string>
+    <string name="md_explain_shorter">Короче</string>
+    <string name="md_explain_copy">Копировать</string>
     <string name="md_highlight_saved">Выделено</string>
     <string name="md_bookmark_updated">Закладка обновлена</string>
     <string name="md_note_saved">Заметка сохранена</string>

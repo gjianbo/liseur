@@ -164,6 +164,9 @@ class MdReaderActivity : ComponentActivity() {
         var noteFor by remember { mutableStateOf<NoteTarget?>(null) }
         var showTranslation by remember { mutableStateOf<String?>(null) }
         var showExplanation by remember { mutableStateOf(false) }
+        // The passage the explanation is about, so an answer can be kept as a note
+        // on it once the selection itself is gone.
+        var explainAnchor by remember { mutableStateOf("") }
         var readNoteId by remember { mutableStateOf<String?>(null) }
         var showTypography by remember { mutableStateOf(false) }
         var showAdvanced by remember { mutableStateOf(false) }
@@ -345,7 +348,8 @@ class MdReaderActivity : ComponentActivity() {
                             // The whole chapter is the context: Markdown has no
                             // per-paragraph position, and a document's chapter is
                             // what the passage's meaning leans on.
-                            explainer.ask(text, current.title, current.markdown)
+                            explainer.ask(text, current.markdown)
+                            explainAnchor = selectedAnchor
                             showExplanation = true
                         }
                         selected = null
@@ -491,7 +495,32 @@ class MdReaderActivity : ComponentActivity() {
         }
 
         if (showExplanation) {
-            MdExplainSheet(explainer = explainer, onDismiss = { showExplanation = false })
+            MdExplainSheet(
+                explainer = explainer,
+                onDismiss = { showExplanation = false },
+                onCopy = { text ->
+                    getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText(null, text))
+                },
+                onSaveNote = { text ->
+                    val chapter = current
+                    val passage = explainer.panel.value?.selection
+                    if (chapter != null && !passage.isNullOrBlank() && explainAnchor.isNotBlank()) {
+                        scope.launch {
+                            annotations.saveNote(
+                                bookId = bookId,
+                                chapterId = chapter.chapterId,
+                                chapterTitle = chapter.title,
+                                selected = passage,
+                                note = text,
+                                tint = null,
+                                anchor = explainAnchor,
+                            )
+                            Toast.makeText(this@MdReaderActivity, noteSaved, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+            )
         }
 
         // Everything that moves the reader around the book: contents, bookmarks,

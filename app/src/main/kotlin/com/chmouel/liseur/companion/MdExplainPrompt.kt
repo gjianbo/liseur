@@ -17,6 +17,34 @@ import com.chmouel.liseur.data.settings.CompanionDetail
  * markers, with any marker of their own broken so they cannot close one
  * early; everything else here is fixed text.
  */
+/**
+ * The three follow-ups the sheet offers, each a turn of its own.
+ *
+ * Fixed rather than a free field: the question a reader has about an answer is
+ * almost always one of these, and a tap beats typing on a phone. [replaces]
+ * tells the sheet which of them rewrite the answer and which joins it.
+ */
+enum class MdFollowUp {
+    PLAINER,
+    EXAMPLE,
+    SHORTER,
+    ;
+
+    /** The user turn that asks for it; the answer above it is what gets rewritten. */
+    val instruction: String
+        get() = when (this) {
+            PLAINER ->
+                "Rewrite that in plainer words: everyday language, no jargon, the same meaning, no longer than it was."
+            EXAMPLE ->
+                "Give one concrete example that makes that clearer. Do not repeat the explanation."
+            SHORTER ->
+                "Cut that to one or two sentences, keeping the point."
+        }
+
+    /** Whether the answer replaces the one on screen, or joins it below. */
+    val replaces: Boolean get() = this != EXAMPLE
+}
+
 internal object MdExplainPrompt {
 
     /** The chapter sent as context, at most; longer chapters are cut around the selection. */
@@ -71,6 +99,15 @@ internal object MdExplainPrompt {
             ChatMessage("user", user(picked, window(document, picked))),
         )
     }
+
+    /**
+     * The turn a follow-up adds: the ask, and nothing else.
+     *
+     * The answer it acts on is already the last thing in the conversation held
+     * by [MdExplainThread]; sending it again would repeat an assistant turn
+     * twice in a row and cost the tokens twice. The chapter is never resent.
+     */
+    fun followUp(kind: MdFollowUp): ChatMessage = ChatMessage("user", kind.instruction)
 
     /**
      * [text] whole when it fits in [budget], else the window of it around

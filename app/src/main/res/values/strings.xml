@@ -1827,6 +1827,10 @@
     <string name="md_explain_action">AI explain</string>
     <string name="md_explain_loading">Reading this chapter…</string>
     <string name="md_explain_setup">Choose a server and a model for the reading companion.</string>
+    <string name="md_explain_plainer">Plainer</string>
+    <string name="md_explain_example">Example</string>
+    <string name="md_explain_shorter">Shorter</string>
+    <string name="md_explain_copy">Copy</string>
     <string name="md_highlight_saved">Highlighted</string>
     <string name="md_bookmark_updated">Bookmark updated</string>
     <string name="md_note_saved">Note saved</string>

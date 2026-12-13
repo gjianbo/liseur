@@ -1756,6 +1756,10 @@
     <string name="md_explain_action">Spiegazione IA</string>
     <string name="md_explain_loading">Lettura di questo capitolo…</string>
     <string name="md_explain_setup">Scegli prima un server e un modello per il compagno di lettura.</string>
+    <string name="md_explain_plainer">Più semplice</string>
+    <string name="md_explain_example">Esempio</string>
+    <string name="md_explain_shorter">Più breve</string>
+    <string name="md_explain_copy">Copia</string>
     <string name="md_highlight_saved">Evidenziato</string>
     <string name="md_bookmark_updated">Segnalibro aggiornato</string>
     <string name="md_note_saved">Nota salvata</string>

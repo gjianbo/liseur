@@ -1768,6 +1768,10 @@
     <string name="md_explain_action">KI-Erklärung</string>
     <string name="md_explain_loading">Dieses Kapitel wird gelesen…</string>
     <string name="md_explain_setup">Wähle zuerst einen Server und ein Modell für den Lesebegleiter.</string>
+    <string name="md_explain_plainer">Einfacher</string>
+    <string name="md_explain_example">Beispiel</string>
+    <string name="md_explain_shorter">Kürzer</string>
+    <string name="md_explain_copy">Kopieren</string>
     <string name="md_highlight_saved">Markiert</string>
     <string name="md_bookmark_updated">Lesezeichen aktualisiert</string>
     <string name="md_note_saved">Notiz gespeichert</string>

@@ -219,10 +219,19 @@ internal fun MdReaderScreen(
                         onAction(action)
                         web.clearSelection()
                     }
-                    val layout = remember(selectionLayout) {
-                        if (selectionLayout.hidden.any { it.action == SelectionAction.COPY }) {
+                    val explain = stringResource(R.string.md_explain_action)
+                    val layout = remember(selectionLayout, explain) {
+                        val copy = if (selectionLayout.hidden.any { it.action == SelectionAction.COPY }) {
                             selectionLayout.withStyle(SelectionAction.COPY.id, SelectionActionStyle.ICON)
-                        } else selectionLayout
+                        } else {
+                            selectionLayout
+                        }
+                        // The Markdown reader explains the passage where the EPUB
+                        // reader asks its companion about a character: same action,
+                        // different promise, so the button says what it does and
+                        // carries the word beside the icon a reader would have to guess.
+                        copy.withLabel(SelectionAction.COMPANION.id, explain)
+                            .withStyle(SelectionAction.COMPANION.id, SelectionActionStyle.BOTH)
                     }
                     SelectionPopup(
                         offset = IntOffset(x, y),

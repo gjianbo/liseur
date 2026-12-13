@@ -92,4 +92,31 @@ class MdExplainPromptTest {
         assertTrue(text.contains("never claim the document says it"))
         assertTrue(text.contains("in the language the document is written in"))
     }
+
+    @Test
+    fun aFollowUpAsksWithoutResendingTheChapter() {
+        // The chapter was sent once, and the answer it produced is already the
+        // last thing in the conversation; only the ask is new.
+        val turn = MdExplainPrompt.followUp(MdFollowUp.EXAMPLE)
+
+        assertEquals("user", turn.role)
+        assertEquals(MdFollowUp.EXAMPLE.instruction, turn.content)
+        assertFalse(turn.content.contains("<document>"))
+        assertFalse(turn.content.contains("<selection>"))
+    }
+
+    @Test
+    fun twoFollowUpsRewriteAndOneJoins() {
+        assertTrue(MdFollowUp.PLAINER.replaces)
+        assertTrue(MdFollowUp.SHORTER.replaces)
+        assertFalse(MdFollowUp.EXAMPLE.replaces)
+    }
+
+    @Test
+    fun everyFollowUpAsksForSomethingDifferent() {
+        val asked = MdFollowUp.entries.map { it.instruction }
+        assertEquals(3, asked.toSet().size)
+        // Each one refers back to what was said, never to the passage again.
+        assertTrue(asked.all { it.isNotBlank() && !it.contains("<selection>") })
+    }
 }
