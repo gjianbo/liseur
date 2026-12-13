@@ -73,3 +73,22 @@ sealed interface MdSelectionAction {
     /** The bar was dismissed without picking an action (tap outside). */
     data object Dismiss : MdSelectionAction
 }
+
+/**
+ * Whether the block on screen already carries a bookmark.
+ *
+ * A bookmark is stored against the anchor of the position it was made at, and
+ * that anchor ends in a fraction of the block ("b:21:0.375"). Comparing whole
+ * anchors would only ever match a scroll offset that has already moved on, so
+ * the comparison stops at the block: the ribbon then stays filled while the
+ * bookmarked block is on screen and empties once it scrolls away.
+ */
+internal fun isBookmarkedHere(
+    bookmarks: List<com.chmouel.liseur.data.markdown.MdBookmark>,
+    chapterId: String?,
+    anchor: String?,
+): Boolean {
+    if (chapterId == null || anchor == null) return false
+    val block = anchor.substringBeforeLast(':')
+    return bookmarks.any { it.chapterId == chapterId && it.anchor.substringBeforeLast(':') == block }
+}

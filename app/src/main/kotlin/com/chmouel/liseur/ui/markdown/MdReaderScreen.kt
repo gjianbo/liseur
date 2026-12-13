@@ -12,6 +12,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.MoreVert
@@ -70,6 +71,7 @@ internal fun MdReaderScreen(
     onOpenSearch: () -> Unit,
     onAction: (MdSelectionAction) -> Unit,
     onPosition: (MdPagePosition) -> Unit,
+    bookmarked: Boolean,
 ) {
     var auto by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -85,7 +87,14 @@ internal fun MdReaderScreen(
                 },
                 actions = {
                     IconButton(onClick = { onAction(MdSelectionAction.Bookmark) }) {
-                        Icon(Icons.Default.BookmarkBorder, stringResource(R.string.md_bookmark_action))
+                        // Filled while the block on screen is bookmarked, so the
+                        // tap shows its result here and not only in a toast.
+                        Icon(
+                            if (bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            stringResource(
+                                if (bookmarked) R.string.reader_remove_bookmark else R.string.reader_add_bookmark,
+                            ),
+                        )
                     }
                     IconButton(onClick = onOpenContents) {
                         Icon(Icons.AutoMirrored.Filled.List, stringResource(R.string.reader_contents))

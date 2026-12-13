@@ -3,6 +3,7 @@ package com.chmouel.liseur.ui.markdown
 import com.chmouel.liseur.data.markdown.MdBookmark
 import com.chmouel.liseur.data.markdown.MdNote
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -74,5 +75,18 @@ class MdContentsTest {
         val mark = note("1", "HIGHLIGHT", chapterId = "ch-2")
         val open = "ch-1"
         assertTrue(mark.chapterId != open)
+    }
+
+    @Test
+    fun theRibbonFollowsTheBlockOnScreen() {
+        // The anchor ends in a fraction of the block, which moves with every
+        // scroll: only the block may be compared, or the ribbon would flicker.
+        val ribbon = MdBookmark(bookId = "book", chapterId = "ch-1", anchor = "b:21:0.375")
+
+        assertTrue(isBookmarkedHere(listOf(ribbon), "ch-1", "b:21:0.900"))
+        assertFalse(isBookmarkedHere(listOf(ribbon), "ch-1", "b:22:0.100"))
+        assertFalse(isBookmarkedHere(listOf(ribbon), "ch-2", "b:21:0.375"))
+        assertFalse(isBookmarkedHere(listOf(ribbon), "ch-1", null))
+        assertFalse(isBookmarkedHere(emptyList(), "ch-1", "b:21:0.375"))
     }
 }

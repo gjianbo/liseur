@@ -265,6 +265,7 @@ class MdReaderActivity : ComponentActivity() {
                     }
                 }
             },
+            bookmarked = isBookmarkedHere(bookmarks, current?.chapterId, latestPosition?.anchor),
             onOpenSearch = { showSearch = "" },
             onOpenContents = {
                 // A jump is a request for the passage picked next: clearing it
