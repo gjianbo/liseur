@@ -10,6 +10,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,6 +58,7 @@ import com.chmouel.liseur.translate.BookFacts
 import com.chmouel.liseur.ui.theme.LiseurTheme
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * Reader for Markdown books. Separate from [com.chmouel.liseur.reader.ReaderActivity]
@@ -165,6 +170,7 @@ class MdReaderActivity : ComponentActivity() {
         var showTranslation by remember { mutableStateOf<String?>(null) }
         var showExplanation by remember { mutableStateOf(false) }
         var showRecap by remember { mutableStateOf(false) }
+        var showBookInfo by remember { mutableStateOf(false) }
         // The passage the explanation is about, so an answer can be kept as a note
         // on it once the selection itself is gone.
         var explainAnchor by remember { mutableStateOf("") }
@@ -294,6 +300,7 @@ class MdReaderActivity : ComponentActivity() {
                 showContents = true
             },
             onOpenTypography = { showTypography = true },
+            onOpenBookInfo = { showBookInfo = true },
             onAction = { action ->
                 when (action) {
                     is MdSelectionAction.Selected -> {
@@ -534,6 +541,27 @@ class MdReaderActivity : ComponentActivity() {
                             )
                             Toast.makeText(this@MdReaderActivity, noteSaved, Toast.LENGTH_SHORT).show()
                         }
+                    }
+                },
+            )
+        }
+
+        if (showBookInfo) {
+            // What the shelf knows about this book: a Markdown chapter is a file,
+            // so there is no page count or publisher to show here.
+            AlertDialog(
+                onDismissRequest = { showBookInfo = false },
+                confirmButton = {
+                    TextButton(onClick = { showBookInfo = false }) { Text(stringResource(R.string.close)) }
+                },
+                title = { Text(book?.title ?: current?.title.orEmpty()) },
+                text = {
+                    Column {
+                        book?.author?.takeIf { it.isNotBlank() }?.let { author ->
+                            Text(stringResource(R.string.sort_author) + ": " + author)
+                        }
+                        Text(stringResource(R.string.go_to_chapters) + ": " + chapters.size.toString())
+                        Text(stringResource(R.string.reader_sync_percent, (bookProgress * 100).roundToInt()))
                     }
                 },
             )

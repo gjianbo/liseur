@@ -1895,6 +1895,8 @@
     <string name="md_explain_loading">Читаю эту главу…</string>
     <string name="md_recap_action">Краткий пересказ главы</string>
     <string name="md_chapter_of">Глава %1$d из %2$d</string>
+    <string name="md_more_recap_detail">О чём была эта глава</string>
+    <string name="md_more_search_detail">Слова или предложение</string>
     <string name="md_chapter_percent">Эта глава %1$d%%</string>
     <string name="md_previous_chapter">Предыдущая глава</string>
     <string name="md_next_chapter">Следующая глава</string>

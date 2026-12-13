@@ -19,8 +19,6 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -71,6 +70,7 @@ internal fun MdReaderScreen(
     onSelectChapter: (String) -> Unit,
     onOpenContents: () -> Unit,
     onOpenTypography: () -> Unit,
+    onOpenBookInfo: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenRecap: () -> Unit,
     /** How far through the chapter on screen, 0..1. */
@@ -92,13 +92,22 @@ internal fun MdReaderScreen(
         topBar = {
             AnimatedVisibility(visible = chrome) {
                 TopAppBar(
-                title = { Text(state.currentTitle ?: state.title, maxLines = 1) },
+                title = { Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenSearch) {
+                        Icon(Icons.Default.Search, stringResource(R.string.reader_search))
+                    }
+                    IconButton(onClick = onOpenTypography) {
+                        Icon(Icons.Default.FormatSize, stringResource(R.string.reader_typography))
+                    }
+                    IconButton(onClick = onOpenContents) {
+                        Icon(Icons.AutoMirrored.Filled.List, stringResource(R.string.reader_contents))
+                    }
                     IconButton(onClick = { onAction(MdSelectionAction.Bookmark) }) {
                         // Filled while the block on screen is bookmarked, so the
                         // tap shows its result here and not only in a toast.
@@ -109,34 +118,10 @@ internal fun MdReaderScreen(
                             ),
                         )
                     }
-                    IconButton(onClick = onOpenContents) {
-                        Icon(Icons.AutoMirrored.Filled.List, stringResource(R.string.reader_contents))
-                    }
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(Icons.Default.MoreVert, stringResource(R.string.more_options))
                     }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.Subject, null) },
-                            text = { Text(stringResource(R.string.md_recap_action)) },
-                            onClick = { menuOpen = false; onOpenRecap() },
-                        )
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Default.FormatSize, null) },
-                            text = { Text(stringResource(R.string.reader_typography)) },
-                            onClick = { menuOpen = false; onOpenTypography() },
-                        )
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Default.Search, null) },
-                            text = { Text(stringResource(R.string.reader_search)) },
-                            onClick = { menuOpen = false; onOpenSearch() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.reader_menu_auto_scroll)) },
-                            onClick = { menuOpen = false; auto = if (auto == 0) 42 else 0 },
-                        )
                     }
-                    },
                 )
             }
         },
@@ -285,5 +270,16 @@ internal fun MdReaderScreen(
                 }
             }
         }
+    }
+    if (menuOpen) {
+        MdMoreSheet(
+            autoScrolling = auto > 0,
+            onAutoScroll = { on -> auto = if (on) 42 else 0 },
+            onRecap = { menuOpen = false; onOpenRecap() },
+            onSearch = { menuOpen = false; onOpenSearch() },
+            onBookInfo = { menuOpen = false; onOpenBookInfo() },
+            onSettings = { menuOpen = false; onOpenTypography() },
+            onDismiss = { menuOpen = false },
+        )
     }
 }

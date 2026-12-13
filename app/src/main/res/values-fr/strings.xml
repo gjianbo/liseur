@@ -1757,6 +1757,8 @@
     <string name="md_explain_loading">Lecture de ce chapitre…</string>
     <string name="md_recap_action">Résumé du chapitre</string>
     <string name="md_chapter_of">Chapitre %1$d sur %2$d</string>
+    <string name="md_more_recap_detail">Ce que disait ce chapitre</string>
+    <string name="md_more_search_detail">Des mots ou une phrase</string>
     <string name="md_chapter_percent">Ce chapitre %1$d%%</string>
     <string name="md_previous_chapter">Chapitre précédent</string>
     <string name="md_next_chapter">Chapitre suivant</string>
