@@ -3,7 +3,7 @@
 set -euo pipefail
 
 readonly GH_REPO="chmouel/liseur"
-readonly APP_ID="com.chmouel.liseur"
+readonly APP_ID="com.hnwd.liseur"
 readonly FDROID_PROJECT="fdroid%2Ffdroiddata"
 readonly FDROID_FORK_PROJECT="chmouel%2Ffdroiddata"
 # Written over the metadata's Categories on every submission, separated

@@ -54,7 +54,7 @@ make check   # tests, lint and builds, when a change spans them
 - IMPORTANT: any serial that is not `emulator-*` is a real phone holding
   someone's library. Ask before installing over, uninstalling, clearing or
   editing its database. `make dev-install` uses the separate
-  `com.chmouel.liseur.dev` package, so it is safe for the real app's data,
+  `com.hnwd.liseur.dev` package, so it is safe for the real app's data,
   but announce it.
 - To check AI translation or OpenAI-compatible read aloud, run
   `make ai-stub`, point the app at `http://10.0.2.2:8765/v1`, and read

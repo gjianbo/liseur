@@ -63,6 +63,32 @@ of a reader whose anchors are not settled yet.
 a full sync must not create a work named after it on the server, and the log
 must not show `Could not read the file to fingerprint it` for a `md:` url.
 
+### 2. The fork ships under its own application id
+
+| | |
+|---|---|
+| File | `app/build.gradle.kts` |
+| Where | `defaultConfig` |
+| Marker | `FORK(gjianbo/liseur)` above the line |
+
+`applicationId` is `com.hnwd.liseur`, not `com.chmouel.liseur`.
+
+**Why.** The fork is signed with a different key from the app already on the
+tablet, so `adb install -r` refuses it: Android only updates a package in place
+when the signature matches. A separate id lets both live side by side, each
+with its own database, DataStore and SAF grant.
+
+**What must not change with it.** `namespace` and every Kotlin package stay
+`com.chmouel.liseur` — only the id Android installs under moves. That keeps the
+R8 keep rules, `BuildConfig` imports and `adb` class names valid, and the
+`${applicationId}` placeholders in the manifests keep working on their own.
+
+**Check after a merge.** `app/src/main/res/xml/shortcuts.xml` and
+`app/src/dev/res/xml/shortcuts.xml` spell the target package out by hand
+(`android:targetPackage`); a merge that reverts either one silently points the
+launcher shortcuts at the other app. Build, then run
+`aapt2 dump badging` and confirm `package: name='com.hnwd.liseur'`.
+
 ### Additional registrations
 
 | Upstream file | Registration | Check after a merge |

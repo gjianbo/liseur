@@ -12,8 +12,12 @@ PHONE ?= $(shell $(ADB) devices 2>/dev/null | grep -v emulator | awk -F'\t' 'NR>
 LOCALE ?=
 ADB_TARGET := -s $(SERIAL)
 ADB_PHONE_TARGET := -s '$(PHONE)'
-PACKAGE := com.chmouel.liseur
-ACTIVITY := $(PACKAGE)/.MainActivity
+PACKAGE := com.hnwd.liseur
+# The fork installs under its own id, but the classes still live in upstream's
+# package. `-n pkg/.MainActivity` is expanded against the application id, so the
+# activity has to be spelled out rather than abbreviated.
+NAMESPACE := com.chmouel.liseur
+ACTIVITY := $(PACKAGE)/$(NAMESPACE).MainActivity
 # Which build the device targets install. `play` carries Gemini read-aloud
 # and is what the developer runs; FLAVOR=foss installs the F-Droid build.
 FLAVOR ?= play
@@ -26,7 +30,7 @@ DEBUG_APK := app/build/outputs/apk/$(FLAVOR)/debug/app-$(FLAVOR)-debug.apk
 # the application id and the dev build's no longer matches the namespace
 # the class lives in.
 DEV_PACKAGE := $(PACKAGE).dev
-DEV_ACTIVITY := $(DEV_PACKAGE)/$(PACKAGE).MainActivity
+DEV_ACTIVITY := $(DEV_PACKAGE)/$(NAMESPACE).MainActivity
 DEV_APK := app/build/outputs/apk/$(FLAVOR)/dev/app-$(FLAVOR)-dev.apk
 DEV_OPTIMIZED_APK := app/build/outputs/apk/$(FLAVOR)/devOptimized/app-$(FLAVOR)-devOptimized.apk
 

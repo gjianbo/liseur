@@ -12,8 +12,8 @@
 
 set -euo pipefail
 
-readonly APP_ID="com.chmouel.liseur"
-readonly MAIN_ACTIVITY="$APP_ID/.MainActivity"
+readonly APP_ID="com.hnwd.liseur"
+readonly MAIN_ACTIVITY="$APP_ID/com.chmouel.liseur.MainActivity"
 readonly DEVICE_BOOKS="/sdcard/Books"
 
 # shellcheck source=hack/lib/demo-books.sh

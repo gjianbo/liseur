@@ -6,8 +6,8 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-readonly APP_ID=com.chmouel.liseur
-readonly MAIN_ACTIVITY="$APP_ID/.MainActivity"
+readonly APP_ID=com.hnwd.liseur
+readonly MAIN_ACTIVITY="$APP_ID/com.chmouel.liseur.MainActivity"
 readonly DEVICE_VOICES="Device voices"
 # shellcheck source=hack/lib/device.sh
 source "$ROOT/hack/lib/device.sh"

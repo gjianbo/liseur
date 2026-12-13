@@ -51,7 +51,7 @@ make dev-uninstall
 make dev-logcat      # logcat filtered to its pid
 ```
 
-- `applicationId` is `com.chmouel.liseur.dev`: own Room database,
+- `applicationId` is `com.hnwd.liseur.dev`: own Room database,
   DataStore, SAF grant and server device key; cannot touch the real app.
   Launcher "Liseur (dev)" with retinted icon (all of `app/src/dev/res/`).
   APK: `app/build/outputs/apk/play/dev/app-play-dev.apk`, debug-signed.
@@ -64,7 +64,7 @@ make dev-logcat      # logcat filtered to its pid
   changed, so `make install`/`run`/`reset`, `hack/screenshots`,
   `hack/e2e-*` and `tests/` scenarios keep their hardcoded package.
 - By hand, spell the component in full:
-  `adb shell am start -n com.chmouel.liseur.dev/com.chmouel.liseur.MainActivity`
+  `adb shell am start -n com.hnwd.liseur.dev/com.chmouel.liseur.MainActivity`
   (the `.MainActivity` shorthand fails because the id no longer matches
   the namespace).
 
@@ -338,7 +338,7 @@ pass adds no duplicate row. `-r` (run with the folder closed) asserts
 refusal: no scope means never offered; scope with closed folders is
 refused on trying and must be remembered; nothing linked, removed or
 written. Start from a clean shelf: `hack/reset-books`, then
-`adb shell pm clear com.chmouel.liseur`.
+`adb shell pm clear com.hnwd.liseur`.
 
 ### Checking a folder's storage permission
 
@@ -346,7 +346,7 @@ Deleting a file needs the folder's picker grant to include write; old
 folders may be read only.
 
 ```bash
-adb shell dumpsys activity permissions | grep -A2 targetPkg=com.chmouel.liseur
+adb shell dumpsys activity permissions | grep -A2 targetPkg=com.hnwd.liseur
 ```
 
 `mode=0x1` read, `0x3` read/write, `persisted` survives reboot.
@@ -361,9 +361,9 @@ Android 17 makes LAN connections from SDK 37 apps hang until allowed
 `NEARBY_DEVICES` grant includes it.
 
 ```bash
-adb shell dumpsys package com.chmouel.liseur | grep -i local_network
-adb shell am compat enable RESTRICT_LOCAL_NETWORK com.chmouel.liseur.dev  # pre-37 image
-adb shell am compat reset RESTRICT_LOCAL_NETWORK com.chmouel.liseur.dev
+adb shell dumpsys package com.hnwd.liseur | grep -i local_network
+adb shell am compat enable RESTRICT_LOCAL_NETWORK com.hnwd.liseur.dev  # pre-37 image
+adb shell am compat reset RESTRICT_LOCAL_NETWORK com.hnwd.liseur.dev
 ```
 
 ### Why the reading stats say "this device only"
@@ -389,7 +389,7 @@ server name. Reproduce on an emulator only, never a real reader's phone;
 the total should still say "all your devices" with the local count:
 
 ```bash
-adb shell "run-as com.chmouel.liseur sqlite3 databases/liseur.db \
+adb shell "run-as com.hnwd.liseur sqlite3 databases/liseur.db \
   'UPDATE reading_sessions SET legacy_evidence_unknown = 1, uploaded_at = NULL; \
    DELETE FROM session_transmission;'"
 ```
@@ -991,7 +991,7 @@ See [`docs/TRANSLATING.md`](docs/TRANSLATING.md).
 
 Static shortcuts Continue reading, Library and Reading stats, available
 before first launch, defined in `res/xml/shortcuts.xml`. The dev overlay
-targets `com.chmouel.liseur.dev` so it cannot open the production app.
+targets `com.hnwd.liseur.dev` so it cannot open the production app.
 
 - Continue ignores automatic resume and the last-screen flag. It picks
   the latest eligible local book by the later of opening and reading time

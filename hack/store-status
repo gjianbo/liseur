@@ -28,7 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-APP_ID = "com.chmouel.liseur"
+APP_ID = "com.hnwd.liseur"
 GH_REPO = "chmouel/liseur"
 FDROID_PROJECT = "fdroid%2Ffdroiddata"
 PASS_PLAY_SERVICE_ACCOUNT = "android/google.play.service.serviceaccount"

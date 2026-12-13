@@ -51,11 +51,17 @@ android {
 
     defaultConfig {
         buildConfigField("String", "REPORTING_PROJECT_TOKEN", "\"\"")
-        applicationId = "com.chmouel.liseur"
+        // FORK(gjianbo/liseur): the fork installs beside the real app, so it
+        // cannot carry upstream's application id. See docs/UPSTREAM_EDITS.md.
+        applicationId = "com.hnwd.liseur"
         minSdk = 26
         targetSdk = 37
-        versionCode = 119
-        versionName = "0.37.0"
+        versionCode = 123
+        versionName = "0.38.0"
+        // FORK(gjianbo/liseur): this build is only ever installed on 64-bit ARM
+        // phones, so the x86, x86_64 and armeabi native libraries are dead
+        // weight — 44 MB of the APK, most of it ML Kit's translation library.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {

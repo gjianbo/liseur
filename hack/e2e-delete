@@ -27,8 +27,8 @@
 
 set -euo pipefail
 
-readonly APP_ID="com.chmouel.liseur"
-readonly MAIN_ACTIVITY="$APP_ID/.MainActivity"
+readonly APP_ID="com.hnwd.liseur"
+readonly MAIN_ACTIVITY="$APP_ID/com.chmouel.liseur.MainActivity"
 
 # shellcheck source=hack/lib/demo-books.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/demo-books.sh"
