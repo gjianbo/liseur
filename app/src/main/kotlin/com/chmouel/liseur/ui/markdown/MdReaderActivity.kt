@@ -747,7 +747,9 @@ class MdReaderActivity : ComponentActivity() {
         // the EPUB reader's contents screen.
         showSearch?.let { initial ->
             MdSearchDialog(chapters, initial, onDismiss = { showSearch = null }) { id, text, occurrence ->
-                openChapter(id, "search", text, occurrence = occurrence)
+                // No anchor: a search hit lands by its words, and the
+                // occurrence says which time. `MD_GO` has nothing to try first.
+                openChapter(id, text = text, occurrence = occurrence)
                 showSearch = null
             }
         }

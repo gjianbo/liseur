@@ -184,7 +184,7 @@ anchor this ADR is about, and it is left alone rather than repurposed.
 | Phase | Files | Work |
 |---|---|---|
 | 1 — storage and capture | `data/markdown/MdEntities.kt`, `MdDatabase.kt`, `MdAnnotationRepository.kt`, new `data/markdown/MdAnchorRef.kt`, `ui/markdown/MdWebView.kt`, `MdReaderScreen.kt`, `MdReaderUiState.kt` | Six nullable columns, `MIGRATION_2_3`, the three capture fields, `MdVisualMark` carrying them |
-| 2 — locating | `ui/markdown/MdWebView.kt`, new `ui/markdown/MdAnchors.kt` | `MD_QUOTE`, the three-step chain, `Locator` construction and the `verify` call |
+| 2 — locating | `ui/markdown/MdWebView.kt`, new `domain/MdAnchors.kt` | `quoteAt` and `rangeFor` in the page script, and `Locator` construction for the callers that speak Readium |
 | 3 — position | `data/markdown/MdReadingState.kt`, `ui/markdown/MdReaderActivity.kt`, `MdWebView.kt` | The tuple on save and on restore |
 
 No strings, so no locale work. No upstream file is touched, so

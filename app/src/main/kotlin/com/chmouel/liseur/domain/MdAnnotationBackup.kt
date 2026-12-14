@@ -37,6 +37,9 @@ import org.readium.r2.shared.util.mediatype.MediaType
  * locator lacks it is skipped rather than guessed at.
  */
 private const val MD_ANCHOR = "mdAnchor"
+
+/** A locator that says nothing, for a mark whose ids Readium will not take. */
+private const val NO_LOCATOR = "{}"
 private const val MD_CHAPTER = "mdChapter"
 
 /** A note or a highlight, as a backup entry. */
@@ -91,7 +94,9 @@ fun BookAnnotation.toMdNote(): MdNote? {
         tint = tint,
         chapter = chapter,
         createdAt = createdAt,
-        updatedAt = updatedAt / 1000,
+        // A backup written before the field existed carries 0. Falling back to
+        // the creation time is what the EPUB side of a restore does too.
+        updatedAt = updatedAt.takeIf { it > 0 }?.div(1000) ?: createdAt,
         selector = placed.ref?.cssSelector,
         quoteBefore = placed.ref?.before,
         quoteAfter = placed.ref?.after,
@@ -147,11 +152,12 @@ private fun BookAnnotation.placement(): Placement? {
  * else, which is all it knows.
  */
 private fun locatorJson(bookId: String, chapterId: String, anchor: String, ref: MdAnchorRef): String {
+    // An id Readium's Url refuses cannot be written as a locator at all.
+    // Returning nothing lets the mark be dropped on restore, which is the honest
+    // outcome; throwing here would take the whole export down with it.
+    val href = Url(MdAnchors.href(bookId, chapterId)) ?: return NO_LOCATOR
     val base = MdAnchors.locator(bookId, chapterId, ref)
-        ?: Locator(
-            href = requireNotNull(Url(MdAnchors.href(bookId, chapterId))),
-            mediaType = MediaType.XHTML,
-        )
+        ?: Locator(href = href, mediaType = MediaType.XHTML)
     val carried = base.locations.otherLocations + mapOf(
         MD_ANCHOR to anchor,
         MD_CHAPTER to chapterId,

@@ -102,14 +102,17 @@ class MdImporter(
     }
 
     /**
-     * Takes a removed book's content apart: its rows, then its files.
+     * Takes a removed book's content apart: its rows, its files, its shelf row.
      *
-     * Called once the shelf row is already gone (`BookRemoval.onBooksForgotten`),
-     * so a failure here leaves a book nobody can reach rather than one that is
-     * listed and cannot be opened — the next reconcile prunes the former.
+     * Called from the reader's own delete action, and again through
+     * `BookRemoval.onBooksForgotten` for the routes that can reach a Markdown
+     * url — clearing an account, for one. The shelf's own delete never gets
+     * here: it asks for an openable file, and a Markdown book has none.
      *
-     * Only Markdown urls are looked at, and only a directory inside our own
-     * storage is removed: `rootPath` is data, and data can be wrong.
+     * Rows go before files, so a failure leaves a book nobody can reach rather
+     * than one that is listed and cannot be opened: the next reconcile prunes
+     * the former. Only a directory inside our own storage is removed, because
+     * `rootPath` is data and data can be wrong.
      */
     suspend fun forgetBooks(urls: List<String>) {
         val ids = urls.mapNotNull { url ->

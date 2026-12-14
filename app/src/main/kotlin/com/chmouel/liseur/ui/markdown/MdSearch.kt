@@ -16,6 +16,9 @@ internal data class MdSearchHit(
 /** Characters of context kept on each side of a hit. */
 private const val SNIPPET_CONTEXT = 28
 
+/** Whitespace runs in a parsed chapter, collapsed so a snippet reads as one line. */
+private val WHITESPACE = Regex("\\s+")
+
 /** How many hits one search returns before stopping; a reader scrolls a dialog, not a database. */
 internal const val MAX_SEARCH_HITS = 100
 
@@ -59,5 +62,5 @@ private fun snippet(text: String, at: Int, length: Int): String {
     val end = (at + length + SNIPPET_CONTEXT).coerceAtMost(text.length)
     val lead = if (start > 0) "…" else ""
     val trail = if (end < text.length) "…" else ""
-    return lead + text.substring(start, end).replace(Regex("\\s+"), " ") + trail
+    return lead + text.substring(start, end).replace(WHITESPACE, " ") + trail
 }

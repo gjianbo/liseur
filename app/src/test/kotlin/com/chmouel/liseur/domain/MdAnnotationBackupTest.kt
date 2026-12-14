@@ -165,4 +165,14 @@ class MdAnnotationBackupTest {
         assertEquals(first, second)
         assertNotNull(first)
     }
+
+    @Test
+    fun aBackupWrittenBeforeTheEditStampFallsBackToCreationTime() {
+        // The EPUB side of a restore has always done this; a Markdown mark
+        // landing with updated_at = 0 would sort below everything else.
+        val stamped = note.toBackupAnnotation().copy(updatedAt = 0)
+        val roundTripped = requireNotNull(stamped.toMdNote())
+
+        assertEquals(note.createdAt, roundTripped.updatedAt)
+    }
 }

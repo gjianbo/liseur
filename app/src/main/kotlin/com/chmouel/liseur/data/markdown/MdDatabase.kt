@@ -59,7 +59,7 @@ abstract class MdDatabase : RoomDatabase() {
          * The anchor a mark carries is a character offset into the chapter as
          * it was rendered, so it moves when the chapter is rendered again. The
          * block selector and the words around the passage are what let it be
-         * found after that (ADR 83). All seven columns are nullable and
+         * found after that (ADR 83). All ten columns are nullable and
          * nothing is backfilled: a mark made before this keeps resolving on
          * its offset, and inventing a quote for it here would pin it to the
          * layout of the moment it was migrated.
