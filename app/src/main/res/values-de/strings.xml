@@ -1771,7 +1771,6 @@
     <string name="md_chapter_of">Kapitel %1$d von %2$d</string>
     <string name="md_more_recap_detail">Was dieses Kapitel sagte</string>
     <string name="md_more_search_detail">Wörter oder einen Satz</string>
-    <string name="md_chapter_percent">Dieses Kapitel %1$d%%</string>
     <string name="md_previous_chapter">Vorheriges Kapitel</string>
     <string name="md_next_chapter">Nächstes Kapitel</string>
     <string name="md_explain_setup">Wähle zuerst einen Server und ein Modell für den Lesebegleiter.</string>
@@ -2483,4 +2482,22 @@
     <string name="evaluation_review_public">Rezension</string>
     <string name="view_cover">Cover anzeigen</string>
     <string name="companion_as_of">Stand %1$s</string>
+    <string name="md_settings_appearance">Darstellung</string>
+    <string name="md_settings_size_hint">Schriftgröße, Zeilenabstand und Ränder bleiben über den Tabs, in jedem Bereich.</string>
+    <string name="reader_margin_narrow">Schmal</string>
+    <string name="reader_margin_normal">Normal</string>
+    <string name="reader_margin_wide">Breit</string>
+    <string name="md_paragraph_indent">Absatzeinzug</string>
+    <string name="md_indent_on">Einzug</string>
+    <string name="md_indent_off">Ohne Einzug</string>
+    <string name="md_code_block">Codeblöcke</string>
+    <string name="md_code_wrap">Umbrechen</string>
+    <string name="md_code_scroll">Scrollen</string>
+    <string name="md_chapter_title">Kapiteltitel</string>
+    <string name="md_title_show">Anzeigen</string>
+    <string name="md_title_hide">Ausblenden</string>
+    <string name="md_footer_count">Kapitelnummer</string>
+    <string name="md_footer_book">Buchfortschritt</string>
+    <string name="md_footer_slider">Schieberegler</string>
+    <string name="md_settings_footer_hint">Alle ausgeschaltet, und die Fußzeile verschwindet.</string>
 </resources>

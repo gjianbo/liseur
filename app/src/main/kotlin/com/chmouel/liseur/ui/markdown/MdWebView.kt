@@ -35,6 +35,8 @@ internal class MdWebView(
     private val onTap: () -> Unit,
     /** A picture was tapped: its source in the page, and its alternative text. */
     private val onImage: (src: String, alt: String) -> Unit,
+    /** A sideways drag asked for the chapter beside this one; true is forwards. */
+    private val onSwipe: (forward: Boolean) -> Unit,
     private val onRenderGone: () -> Unit,
 ) {
     val view = object : WebView(context) {
@@ -144,6 +146,7 @@ internal class MdWebView(
                     "tap" -> onTap()
                     "image" -> onImage(json.optString("src"), json.optString("alt"))
                     "link" -> onLink(json.optString("target"))
+                    "swipe" -> onSwipe(json.optBoolean("forward", true))
                     "selection" -> onSelection(
                         json.optString("text"), json.optString("anchor"),
                         json.optDouble("x", 0.0).toFloat(), json.optDouble("y", 0.0).toFloat(),
@@ -276,6 +279,9 @@ internal class MdWebView(
             t.wordSpacingEm?.let { add("\"word\":$it") }
             t.paragraphSpacingEm?.let { add("\"para\":$it") }
             t.hyphens?.let { add("\"hyphens\":\"$it\"") }
+            add("\"indent\":\"${if (t.paragraphIndent) "2em" else "0"}\"")
+            add("\"pre\":\"${if (t.wrapCode) "pre-wrap" else "pre"}\"")
+            add("\"h1\":\"${if (t.hideChapterTitle) "none" else "block"}\"")
         }
         return fields.joinToString(separator = ",", prefix = "{", postfix = "}")
     }
@@ -418,6 +424,11 @@ internal class MdWebView(
             append("--md-word:${t.wordSpacingEm ?: 0.0}em;")
             append("--md-para:${t.paragraphSpacingEm ?: 0.0}em;")
             append("--md-hyphens:${t.hyphens ?: "manual"};")
+            // 2 em is one full-width character pair: the indent Chinese prose
+            // opens with, and nothing a Western paragraph would want.
+            append("--md-indent:${if (t.paragraphIndent) "2em" else "0"};")
+            append("--md-pre-wrap:${if (t.wrapCode) "pre-wrap" else "pre"};")
+            append("--md-h1:${if (t.hideChapterTitle) "none" else "block"};")
         }
         return """
         :root { color-scheme: ${if (p.dark) "dark" else "light"}; $vars }
@@ -431,11 +442,16 @@ internal class MdWebView(
             background:var(--md-bg); color:var(--md-fg);
             word-break: break-word;
         }
+        /* Only the page's own paragraphs: a quoted block and a list item keep
+           their own shape, and indenting inside them reads as a mistake. */
+        #md-content > p { text-indent: var(--md-indent); }
+        #md-content > h1:first-child { display: var(--md-h1, block); }
         p { margin: 0 0 var(--md-para); }
         h1,h2,h3,h4 { line-height:1.3; margin:1.2em 0 .6em; }
         pre {
             background:var(--md-surface);
             padding:12px; border-radius:8px; overflow-x:auto;
+            white-space:var(--md-pre-wrap); overflow-wrap:anywhere;
             font-family: ui-monospace, monospace; font-size:calc(var(--md-font) - 2px);
         }
         code { font-family: ui-monospace, monospace; }
@@ -693,6 +709,9 @@ internal class MdWebView(
                     set('--md-word', (t.word || 0) + 'em');
                     set('--md-para', (t.para || 0) + 'em');
                     set('--md-hyphens', t.hyphens || 'manual');
+                    set('--md-indent', t.indent || '0');
+                    set('--md-pre-wrap', t.pre || 'pre');
+                    set('--md-h1', t.h1 || 'block');
                     window.scrollTo(0, y);
                 };
                 var pending = window.MD_TYPE_PENDING;
@@ -875,6 +894,50 @@ internal class MdWebView(
                         window.MD_GO('h:' + href.slice(1));
                     }
                 });
+                /*
+                 * A sideways drag asks for the chapter beside this one.
+                 *
+                 * The page is one long scrolling document, so up and down
+                 * belongs to the scroll and only a clearly sideways drag is
+                 * taken. A finger laid on a code block, a table or a diagram
+                 * is moving that thing sideways and not the book, and a drag
+                 * while a selection is up is finishing that selection. What
+                 * is sent is only the direction: the chapter it lands on, and
+                 * how it gets there, are the reader's business.
+                 */
+                // CSS pixels, and the page is drawn at width=device-width, so
+                // these are the dp the rest of the reader thinks in. The window
+                // is wide because a slow, deliberate swipe is still a swipe;
+                // what a drag that took its time usually was is a long press
+                // that started selecting, and a selection says so either end.
+                var SWIPE_MIN = 56, SWIPE_SLOP = 56, SWIPE_MS = 1500;
+                var swipeFrom = null;
+                function selecting() {
+                    var selection = window.getSelection();
+                    return !!(selection && !selection.isCollapsed);
+                }
+                document.addEventListener('touchstart', function (event) {
+                    swipeFrom = null;
+                    if (event.touches.length !== 1) return;
+                    if (selecting()) return;
+                    var target = event.target;
+                    if (target && target.closest && target.closest('pre,table,.math-block,.mermaid')) return;
+                    var touch = event.touches[0];
+                    swipeFrom = {x: touch.clientX, y: touch.clientY, at: Date.now()};
+                }, {passive: true});
+                document.addEventListener('touchcancel', function () { swipeFrom = null; }, {passive: true});
+                document.addEventListener('touchend', function (event) {
+                    var began = swipeFrom;
+                    swipeFrom = null;
+                    if (!began || event.changedTouches.length !== 1) return;
+                    if (Date.now() - began.at > SWIPE_MS) return;
+                    if (selecting()) return;
+                    var touch = event.changedTouches[0];
+                    var dx = touch.clientX - began.x, dy = touch.clientY - began.y;
+                    if (Math.abs(dx) < SWIPE_MIN || Math.abs(dy) > SWIPE_SLOP) return;
+                    if (Math.abs(dx) < Math.abs(dy) * 1.5) return;
+                    send({type: 'swipe', forward: dx < 0});
+                }, {passive: true});
                 window.MD_SCROLL_TO = function (fraction) {
                     var max = document.documentElement.scrollHeight - window.innerHeight;
                     if (max > 0) window.scrollTo(0, Math.max(0, Math.min(1, fraction)) * max);

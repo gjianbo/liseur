@@ -1830,7 +1830,6 @@
     <string name="md_chapter_of">Chapter %1$d of %2$d</string>
     <string name="md_more_recap_detail">What this chapter said</string>
     <string name="md_more_search_detail">Words or a sentence</string>
-    <string name="md_chapter_percent">This chapter %1$d%%</string>
     <string name="md_previous_chapter">Previous chapter</string>
     <string name="md_next_chapter">Next chapter</string>
     <string name="md_explain_setup">Choose a server and a model for the reading companion.</string>
@@ -2551,4 +2550,22 @@
     <string name="evaluation_review_public">Review</string>
     <string name="view_cover">View cover</string>
     <string name="companion_as_of">As of %1$s</string>
+    <string name="md_settings_appearance">Appearance</string>
+    <string name="md_settings_size_hint">Size, spacing and margins stay above the tabs, whatever section you are in.</string>
+    <string name="reader_margin_narrow">Narrow</string>
+    <string name="reader_margin_normal">Normal</string>
+    <string name="reader_margin_wide">Wide</string>
+    <string name="md_paragraph_indent">Paragraph indent</string>
+    <string name="md_indent_on">Indent</string>
+    <string name="md_indent_off">Flush</string>
+    <string name="md_code_block">Code blocks</string>
+    <string name="md_code_wrap">Wrap</string>
+    <string name="md_code_scroll">Scroll</string>
+    <string name="md_chapter_title">Chapter title</string>
+    <string name="md_title_show">Show</string>
+    <string name="md_title_hide">Hide</string>
+    <string name="md_footer_count">Chapter number</string>
+    <string name="md_footer_book">Book progress</string>
+    <string name="md_footer_slider">Slider</string>
+    <string name="md_settings_footer_hint">Turn them all off and the footer disappears.</string>
 </resources>

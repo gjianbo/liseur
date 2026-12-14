@@ -1759,7 +1759,6 @@
     <string name="md_chapter_of">Chapitre %1$d sur %2$d</string>
     <string name="md_more_recap_detail">Ce que disait ce chapitre</string>
     <string name="md_more_search_detail">Des mots ou une phrase</string>
-    <string name="md_chapter_percent">Ce chapitre %1$d%%</string>
     <string name="md_previous_chapter">Chapitre précédent</string>
     <string name="md_next_chapter">Chapitre suivant</string>
     <string name="md_explain_setup">Choisissez d’abord un serveur et un modèle pour le compagnon de lecture.</string>
@@ -2471,4 +2470,22 @@
     <string name="evaluation_review_public">Critique</string>
     <string name="view_cover">Voir la couverture</string>
     <string name="companion_as_of">État à %1$s</string>
+    <string name="md_settings_appearance">Apparence</string>
+    <string name="md_settings_size_hint">La taille, l\'interligne et les marges restent au-dessus des onglets, quelle que soit la section.</string>
+    <string name="reader_margin_narrow">Étroites</string>
+    <string name="reader_margin_normal">Normales</string>
+    <string name="reader_margin_wide">Larges</string>
+    <string name="md_paragraph_indent">Retrait de paragraphe</string>
+    <string name="md_indent_on">Retrait</string>
+    <string name="md_indent_off">Sans retrait</string>
+    <string name="md_code_block">Blocs de code</string>
+    <string name="md_code_wrap">Renvoyer</string>
+    <string name="md_code_scroll">Défiler</string>
+    <string name="md_chapter_title">Titre du chapitre</string>
+    <string name="md_title_show">Afficher</string>
+    <string name="md_title_hide">Masquer</string>
+    <string name="md_footer_count">Numéro de chapitre</string>
+    <string name="md_footer_book">Progression du livre</string>
+    <string name="md_footer_slider">Curseur</string>
+    <string name="md_settings_footer_hint">Désactivez tout et le pied de page disparaît.</string>
 </resources>

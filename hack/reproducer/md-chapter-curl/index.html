@@ -1,0 +1,382 @@
+<!doctype html>
+<!--
+  MD 阅读器 · 翻章原型（throwaway，不进构建）
+
+  验证一件事：Markdown 阅读器没有"页"，只有"章"，能不能用仿真书的
+  卷曲把一个整章翻掉，翻起来像不像一本书。
+
+  两个模式对应两条实现路线：
+    A 整页过渡  点 ⏭ 或滚到章末继续上滑，旧章截图被整体卷走
+    B 边缘跟手  从屏幕左右边缘往里拖，页面跟着手指卷，松手决定去留
+
+  卷曲几何照 reader/chrome/PageCurl.kt 的模型简化而来：折线 + 一段
+  纸卷 + 纸背 + 折痕投影。真机上是 drawBitmapMesh / AGSL，这里用
+  canvas 的镜像裁剪拼出同样的观感。
+
+  打开：直接双击本文件。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MD 阅读器 · 翻章原型</title>
+<style>
+  :root {
+    --ink-bg: #0e0f10;
+    --ink-fg: #e9e9e6;
+    --ink-dim: #8d908c;
+    --ink-line: #24262a;
+    --accent: #e7c27a;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    background: radial-gradient(1200px 700px at 70% -10%, #1b1d20 0%, var(--ink-bg) 55%) fixed;
+    color: var(--ink-fg);
+    font-family: -apple-system, "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: flex;
+    gap: 52px;
+    align-items: center;
+    justify-content: center;
+    padding: 44px 32px;
+    min-height: 100vh;
+  }
+
+  /* ---------- 设备 ---------- */
+
+  .device {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 390px;
+    height: 800px;
+    flex: 0 0 auto;
+    border-radius: 46px;
+    overflow: hidden;
+    background: var(--bg);
+    box-shadow:
+      0 0 0 11px #17181a,
+      0 0 0 12px #2b2d31,
+      0 34px 80px -18px rgba(0, 0, 0, .85);
+    transition: background .18s ease;
+  }
+  .device.nudge { animation: nudge .34s cubic-bezier(.36,.07,.19,.97); }
+  @keyframes nudge {
+    10%, 90% { transform: translateX(-2px); }
+    30%, 70% { transform: translateX(4px); }
+    50% { transform: translateX(-5px); }
+  }
+
+  .bar { flex: 0 0 auto; background: var(--surface); color: var(--fg); }
+
+  .status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 26px 3px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--dim);
+    letter-spacing: .2px;
+  }
+  .status .sig { display: flex; gap: 4px; align-items: center; }
+  .status .sig i { display: block; width: 3px; border-radius: 2px; background: currentColor; }
+  .status .sig i:nth-child(1) { height: 4px; }
+  .status .sig i:nth-child(2) { height: 6px; }
+  .status .sig i:nth-child(3) { height: 8px; }
+  .status .sig i:nth-child(4) { height: 10px; opacity: .35; }
+
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px 8px 12px;
+  }
+  .top .ttl {
+    flex: 1;
+    min-width: 0;
+    font-size: 14.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-left: 2px;
+  }
+  .top .acts { display: flex; gap: 2px; }
+
+  .ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    font-size: 15px;
+    cursor: pointer;
+    opacity: .82;
+    transition: background .15s ease, opacity .15s ease;
+  }
+  .ico:hover { opacity: 1; background: var(--wash); }
+  .ico svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+
+  .viewport { position: relative; flex: 1 1 auto; overflow: hidden; background: var(--bg); }
+  #page { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+  #page.grabbing { cursor: grabbing; }
+
+  .hint {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translate(-50%, 8px);
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: var(--fg);
+    color: var(--bg);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s ease, transform .2s ease;
+  }
+  .hint.on { opacity: .88; transform: translate(-50%, 0); }
+
+  .bottom { padding: 10px 14px 16px; }
+  .line1 { display: flex; align-items: baseline; gap: 8px; }
+  .line1 .ctitle {
+    flex: 1;
+    min-width: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .line1 .cnum { font-size: 11.5px; color: var(--dim); flex: 0 0 auto; }
+
+  .line2 { display: flex; align-items: center; gap: 2px; margin: 2px 0 0 -6px; }
+
+  #seek {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    height: 22px;
+    background: transparent;
+    cursor: pointer;
+  }
+  #seek::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 2px;
+    background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--track) var(--fill, 0%));
+  }
+  #seek::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 13px;
+    height: 13px;
+    margin-top: -5px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  #seek::-moz-range-track { height: 3px; border-radius: 2px; background: var(--track); }
+  #seek::-moz-range-thumb { width: 13px; height: 13px; border: 0; border-radius: 50%; background: var(--accent); }
+
+  .line3 { display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--dim); }
+  .line3 .spacer { flex: 1; }
+  .line3 .toc {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--wash);
+    color: var(--fg);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  /* ---------- 侧栏 ---------- */
+
+  .panel { width: 336px; flex: 0 0 auto; }
+
+  .panel h1 { margin: 0 0 6px; font-size: 19px; font-weight: 650; letter-spacing: -.2px; }
+  .panel .sub { margin: 0 0 26px; font-size: 13px; line-height: 1.62; color: var(--ink-dim); }
+
+  .group { margin-bottom: 24px; }
+  .label {
+    margin-bottom: 9px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: #6c706e;
+  }
+
+  .seg { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: #17191b; border: 1px solid var(--ink-line); }
+  .seg button {
+    flex: 1;
+    padding: 9px 6px;
+    border: 0;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--ink-dim);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background .15s ease, color .15s ease;
+  }
+  .seg button:hover { color: var(--ink-fg); }
+  .seg button.on { background: #2a2d31; color: var(--ink-fg); box-shadow: 0 1px 0 rgba(255,255,255,.05) inset; }
+
+  .note { margin: 10px 0 0; font-size: 12px; line-height: 1.68; color: var(--ink-dim); }
+  .note b { color: #b9bdb8; font-weight: 600; }
+
+  .swatches { display: flex; gap: 9px; }
+  .sw {
+    position: relative;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    cursor: pointer;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.08) inset;
+    transition: transform .12s ease;
+  }
+  .sw:hover { transform: translateY(-1px); }
+  .sw.on { box-shadow: 0 0 0 2px var(--accent), 0 0 0 3.5px #0e0f10; }
+  .sw span { position: absolute; inset: 0; display: grid; place-items: end center; padding-bottom: 4px; font-size: 9px; font-weight: 700; }
+
+  .try { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.85; color: var(--ink-dim); }
+  .try li::marker { color: #4c504d; }
+  .try b { color: #b9bdb8; font-weight: 600; }
+
+  .foot { margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--ink-line); font-size: 11.5px; line-height: 1.7; color: #5f6360; }
+
+  @media (max-width: 900px) {
+    .app { flex-direction: column; gap: 34px; padding: 26px 18px 48px; }
+    .device { width: min(390px, 100%); height: min(800px, 78vh); }
+    .panel { width: min(390px, 100%); }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <div class="device" id="device">
+    <div class="bar status">
+      <span>18:31</span>
+      <span class="sig"><i></i><i></i><i></i><i></i></span>
+    </div>
+
+    <div class="bar top">
+      <button class="ico" title="返回">←</button>
+      <div class="ttl" id="bookTitle">潮汐备忘录</div>
+      <div class="acts">
+        <button class="ico" title="搜索">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.4"/><path d="M16 16l4.6 4.6"/></svg>
+        </button>
+        <button class="ico" title="排版" style="font-size:13.5px;font-weight:600">Aa</button>
+        <button class="ico" title="目录">
+          <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="viewport" id="viewport">
+      <canvas id="page"></canvas>
+      <div class="hint" id="hint">继续上滑 · 下一章</div>
+    </div>
+
+    <div class="bar bottom">
+      <div class="line1">
+        <span class="ctitle" id="ctitle">第一章</span>
+        <span class="cnum" id="cnum">1 / 5</span>
+      </div>
+      <div class="line2">
+        <button class="ico" id="prev" title="上一章">
+          <svg viewBox="0 0 24 24"><path d="M18 6v12L8 12z" fill="currentColor" stroke="none"/><path d="M6 6v12"/></svg>
+        </button>
+        <input type="range" id="seek" min="0" max="1000" value="0">
+        <button class="ico" id="next" title="下一章">
+          <svg viewBox="0 0 24 24"><path d="M6 6v12l10-6z" fill="currentColor" stroke="none"/><path d="M18 6v12"/></svg>
+        </button>
+      </div>
+      <div class="line3">
+        <span id="cpct">本章 0%</span>
+        <span class="spacer"></span>
+        <button class="toc">
+          <svg viewBox="0 0 24 24" style="width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+          目录
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <aside class="panel">
+    <h1>MD 阅读器 · 翻章原型</h1>
+    <p class="sub">
+      Markdown 阅读器没有"页"，只有"章"。这里验证的是：把一整章用仿真书的卷曲翻掉，像不像一本书。
+    </p>
+
+    <div class="group">
+      <div class="label">模式</div>
+      <div class="seg" id="modeSeg">
+        <button data-mode="A" class="on">A · 整页过渡</button>
+        <button data-mode="B">B · 边缘跟手</button>
+      </div>
+      <p class="note" id="modeNote">
+        <b>A</b> 只做过渡：翻章时把旧章整屏卷走，手指不参与。改动最小，没有手势冲突。
+      </p>
+    </div>
+
+    <div class="group">
+      <div class="label">主题</div>
+      <div class="swatches" id="themeRow"></div>
+    </div>
+
+    <div class="group">
+      <div class="label">试这几件事</div>
+      <ol class="try">
+        <li>滚到本章<b>最底部</b>，继续往上滑 —— 翻下一章</li>
+        <li>点底部 <b>⏭</b> —— 看整页卷曲的速度和弧度</li>
+        <li>切到 <b>B</b>，从右边缘往里拖 —— 页跟手卷起</li>
+        <li>拖不到一半松手 —— 页会<b>躺回去</b>；拖远松手 —— 被掀走</li>
+        <li>换主题，看<b>纸背</b>和折痕投影的颜色跟不跟</li>
+      </ol>
+    </div>
+
+    <div class="group">
+      <div class="label">真机上还要补的</div>
+      <ul class="try">
+        <li>用 <b>PixelCopy</b> 截 WebView 代替这里的画布重绘</li>
+        <li>预渲染下一章，消掉换页那一下的白屏</li>
+        <li>代码块 / 表格的横向滚动要让位：只在页面边缘认翻章</li>
+        <li>e-ink 设备关掉卷曲，退回淡入</li>
+      </ul>
+    </div>
+
+    <div class="foot">
+      这是一个 throwaway 原型，不进构建，也不改 App 里任何代码。
+    </div>
+  </aside>
+
+</div>
+<script src="reader.js"></script>
+</body>
+</html>

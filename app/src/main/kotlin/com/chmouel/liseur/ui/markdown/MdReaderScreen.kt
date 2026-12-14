@@ -1,8 +1,20 @@
 package com.chmouel.liseur.ui.markdown
 
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.View
+import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,12 +43,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -50,7 +69,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.chmouel.liseur.R
 import com.chmouel.liseur.data.markdown.MdHtml
+import com.chmouel.liseur.data.settings.MdFooterField
+import com.chmouel.liseur.data.settings.PageTurnStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.chmouel.liseur.reader.annotations.HighlightPalette
 import com.chmouel.liseur.reader.annotations.SelectionAction
@@ -71,6 +94,56 @@ private val UNSUPPORTED = listOf(
     SelectionAction.ASK_BRAVE,
     SelectionAction.DUCK_AI,
 )
+
+/**
+ * The same unhurried glide the EPUB reader lifts a page with, so a reader
+ * who chose LIFT gets the motion they chose in both readers.
+ */
+private const val LIFT_MS = 650
+
+/** A slide is one movement of two pages, so it does not want the extra beat. */
+private const val SLIDE_MS = 420
+
+/** The least a turn waits for the page it uncovers to be drawn. */
+private const val TURN_BASE_MS = 1200L
+
+/**
+ * A diagram is drawn one at a time, and a chapter of a technical book can
+ * hold dozens of them: the wait grows with what the page still has to draw,
+ * or the turn would uncover the raw `graph TD` sources the diagrams replace.
+ */
+private const val TURN_PER_DIAGRAM_MS = 150L
+
+/** The most a turn waits, however many diagrams the page has to draw. */
+private const val TURN_MAX_MS = 6000L
+
+/**
+ * Photographs [view] as it stands on screen, for a turn to carry away.
+ *
+ * `PixelCopy` rather than `View.draw`: a WebView keeps what it has on
+ * screen in its own surface, which a canvas draw of the view does not
+ * reach, and a blank snapshot would be a turn that turns nothing.
+ */
+private fun copyPage(window: Window, view: View, onCopied: (ImageBitmap?) -> Unit) {
+    if (view.width <= 0 || view.height <= 0) { onCopied(null); return }
+    val location = IntArray(2)
+    view.getLocationInWindow(location)
+    val bounds = Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
+    val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+    // A window that has gone away refuses the copy by throwing, and a turn
+    // that never hears back would leave itself in hand forever: every one
+    // after it would be dropped. No photograph, no motion.
+    val requested = runCatching {
+        PixelCopy.request(
+            window,
+            bounds,
+            bitmap,
+            { result -> onCopied(bitmap.takeIf { result == PixelCopy.SUCCESS }?.asImageBitmap()) },
+            Handler(Looper.getMainLooper()),
+        )
+    }.isSuccess
+    if (!requested) onCopied(null)
+}
 
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -93,6 +166,10 @@ internal fun MdReaderScreen(
     onAction: (MdSelectionAction) -> Unit,
     onPosition: (MdPagePosition) -> Unit,
     bookmarked: Boolean,
+    /** How the reader asked a page to move, already settled by the screen it is on. */
+    turnStyle: PageTurnStyle,
+    /** Which of the footer's figures the reader kept; empty draws no footer. */
+    footerFields: Set<MdFooterField>,
 ) {
     var auto by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -103,6 +180,116 @@ internal fun MdReaderScreen(
     // The footer's slider moves the page, and only the page can: it is built below.
     val seek = remember { mutableStateOf<((Float) -> Unit)?>(null) }
     BackHandler(auto > 0) { auto = 0 }
+
+    // The turn: the chapter being left is photographed and carried off the
+    // one replacing it. Nothing between the two chapters is a state of its
+    // own — the reader asked for a fast turn, so what is drawn is one motion
+    // and then the next chapter, and never a page held halfway.
+    //
+    // Every value the web view's callbacks read goes through a state
+    // delegate: the view is remembered once, so a captured value would be
+    // the chapter it was built on forever (see `onSwipe` below).
+    val host = LocalContext.current
+    val turnScope = rememberCoroutineScope()
+    val latestScreen by rememberUpdatedState(state)
+    val latestTurnStyle by rememberUpdatedState(turnStyle)
+    val latestTurnTarget by rememberUpdatedState(onSelectChapter)
+    var turnWeb by remember { mutableStateOf<MdWebView?>(null) }
+    var turnShot by remember { mutableStateOf<ImageBitmap?>(null) }
+    var turnForward by remember { mutableStateOf(true) }
+    var turnMotion by remember { mutableStateOf(PageTurnStyle.NONE) }
+    var turnWaiting by remember { mutableStateOf<String?>(null) }
+    var turnBusy by remember { mutableStateOf(false) }
+    // What the page being waited on still has to draw, as a wait: a chapter
+    // of a technical book renders its diagrams one at a time, so the wait
+    // for its first report grows with them (see [TURN_PER_DIAGRAM_MS]).
+    var turnPatience by remember { mutableLongStateOf(TURN_BASE_MS) }
+    val turnProgress = remember { Animatable(0f) }
+
+    fun endTurn() {
+        turnShot = null
+        turnWaiting = null
+        turnBusy = false
+    }
+
+    /** The chapter asked for has been drawn: let the page it replaces leave. */
+    fun playTurn() {
+        if (turnWaiting == null || turnProgress.isRunning) return
+        val motion = turnMotion
+        // Off the waiting list before the motion starts, so the page's next
+        // report, or the watchdog below waking in the same frame, finds
+        // nothing to play and cannot start the motion twice.
+        turnWaiting = null
+        turnScope.launch {
+            turnProgress.snapTo(0f)
+            turnProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = if (motion == PageTurnStyle.LIFT) LIFT_MS else SLIDE_MS,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+            endTurn()
+        }
+    }
+
+    /**
+     * Turns to the chapter beside this one, or replaces it outright when the
+     * reader asked for no motion.
+     *
+     * A snapshot that cannot be taken jumps instead of borrowing another
+     * style's motion, and one taken over a selection bar would photograph it,
+     * so that jumps too — the same two rules the EPUB reader keeps (ADR 25).
+     */
+    fun beginTurn(forward: Boolean) {
+        if (turnBusy) return
+        val current = latestScreen
+        val from = current.chapters.indexOfFirst { it.chapterId == current.currentChapterId }
+        if (from < 0) return
+        val target = current.chapters.getOrNull(from + if (forward) 1 else -1) ?: return
+        val motion = latestTurnStyle
+        val window = (host as? android.app.Activity)?.window
+        val view = turnWeb?.view
+        if (motion == PageTurnStyle.NONE || window == null || view == null || current.selectedText != null) {
+            latestTurnTarget(target.chapterId)
+            return
+        }
+        turnBusy = true
+        copyPage(window, view) { copied ->
+            if (copied == null) {
+                turnBusy = false
+                latestTurnTarget(target.chapterId)
+                return@copyPage
+            }
+            turnShot = copied
+            turnForward = forward
+            turnMotion = motion
+            turnWaiting = target.chapterId
+            latestTurnTarget(target.chapterId)
+        }
+    }
+
+    // A chapter whose page never reports still has to arrive: the turn waits
+    // for the new page to be drawn so that the motion uncovers a page and not
+    // a blank, but it will not wait on it forever — and "forever" is longer
+    // for a page with diagrams to draw than for one without, because the
+    // page reports only once its last diagram is in.
+    LaunchedEffect(turnWaiting, turnPatience) {
+        if (turnWaiting == null) return@LaunchedEffect
+        delay(turnPatience)
+        playTurn()
+    }
+
+    // The same for a photograph that never comes back. A turn holds the next
+    // one off while it is in hand, so one that silently died would take every
+    // turn after it with it; nothing in hand after two seconds means nothing
+    // is coming.
+    LaunchedEffect(turnBusy, turnShot, turnWaiting) {
+        if (!turnBusy || turnShot != null || turnWaiting != null) return@LaunchedEffect
+        delay(2000)
+        if (turnBusy && turnShot == null && turnWaiting == null) turnBusy = false
+    }
+
     Scaffold(
         topBar = {
             AnimatedVisibility(visible = chrome) {
@@ -149,14 +336,10 @@ internal fun MdReaderScreen(
                     chapterCount = state.chapters.size,
                     bookPercent = (state.position * 100).roundToInt(),
                     chapterProgress = chapterProgress,
+                    fields = footerFields,
                     onSeek = { fraction -> seek.value?.invoke(fraction) },
-                    onPreviousChapter = {
-                        state.chapters.getOrNull(index - 1)?.let { onSelectChapter(it.chapterId) }
-                    },
-                    onNextChapter = {
-                        state.chapters.getOrNull(index + 1)?.let { onSelectChapter(it.chapterId) }
-                    },
-                    onJump = onOpenContents,
+                    onPreviousChapter = { beginTurn(false) },
+                    onNextChapter = { beginTurn(true) },
                 )
             }
         },
@@ -178,27 +361,81 @@ internal fun MdReaderScreen(
                             else currentAction(MdSelectionAction.Selected(text, anchor, x, y))
                         },
                         onLink = { currentLink(it) },
-                        onPosition = { positionChanged(it) },
+                        onPosition = { position ->
+                            positionChanged(position)
+                            // The first report from a freshly loaded page is
+                            // what a turn waits for: the motion has to uncover
+                            // a chapter, not a blank. Every later report (a
+                            // scroll settling) finds nothing waiting on it.
+                            if (position.chapterId == turnWaiting) playTurn()
+                        },
                         // While the page scrolls by itself, a tap means "stop", not
                         // "show me the bars": the reader reached for the page.
                         onTap = { if (auto > 0) auto = 0 else chrome = !chrome },
                         onImage = { src, alt -> onOpenImage(src, alt) },
+                        // A chapter is the unit this reader turns: a sideways
+                        // drag goes to the one beside it, the way the two
+                        // arrows in the footer do, and lands where they land.
+                        onSwipe = { forward -> beginTurn(forward) },
                         onRenderGone = { renderer++ },
-                    ).also { built -> seek.value = { fraction -> built.scrollToFraction(fraction.toDouble()) } }
+                    ).also { built ->
+                        turnWeb = built
+                        seek.value = { fraction -> built.scrollToFraction(fraction.toDouble()) }
+                    }
                 }
                 val onTouch = rememberUpdatedState { if (auto > 0) auto = 0 }
-                AndroidView(
-                    factory = {
-                        web.view.apply {
-                            setOnTouchListener { _, event ->
-                                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) onTouch.value()
-                                false
+                // A turn holds the page it is turning: while the frozen
+                // photograph of the chapter being left covers the one
+                // arriving, the page beneath it takes no input — a tap would
+                // toggle bars nobody can see yet, and a drag would move a
+                // page that is on its way out.
+                val turnHoldsPage = rememberUpdatedState(turnBusy)
+                // Only a slide moves the chapter coming in, and only while it
+                // does: the lifted one uncovers it where it already is. The
+                // layer is added for the turn rather than carried by the page,
+                // so a WebView that is not turning is drawn the plain way.
+                val sliding = turnShot != null && turnMotion == PageTurnStyle.SLIDE
+                Box(Modifier.fillMaxSize().clipToBounds()) {
+                    AndroidView(
+                        factory = {
+                            web.view.apply {
+                                setOnTouchListener { _, event ->
+                                    if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) onTouch.value()
+                                    turnHoldsPage.value
+                                }
                             }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    onRelease = { it.destroy() },
-                )
+                        },
+                        modifier = if (sliding) {
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val side = if (turnForward) 1f else -1f
+                                    translationX = side * (1f - turnProgress.value) * size.width
+                                }
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
+                        onRelease = { it.destroy() },
+                    )
+                    // The chapter being left, on its way out over the one
+                    // replacing it. Drawn last so it covers the page, and
+                    // clipped so its own shadow falls on that page alone.
+                    turnShot?.let { shot ->
+                        Image(
+                            bitmap = shot,
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                                .graphicsLayer {
+                                    val side = if (turnForward) -1f else 1f
+                                    translationX = side * turnProgress.value * size.width
+                                    if (turnMotion == PageTurnStyle.LIFT) shadowElevation = 24.dp.toPx()
+                                },
+                        )
+                    }
+                }
                 DisposableEffect(web, lifecycle) {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_PAUSE) web.checkpoint()
@@ -216,6 +453,12 @@ internal fun MdReaderScreen(
                 LaunchedEffect(state.pageKey, state.assetDir) {
                     val chapterHtml = state.currentHtml ?: return@LaunchedEffect
                     val html = withContext(Dispatchers.Default) { MdHtml.sanitize(chapterHtml) }
+                    // How long a turn may wait for this page's first report
+                    // grows with the diagrams it has to draw: the page
+                    // reports once its last diagram is in, and a turn that
+                    // stops waiting early uncovers their raw sources.
+                    turnPatience = (TURN_BASE_MS + MdHtml.mermaidCount(html) * TURN_PER_DIAGRAM_MS)
+                        .coerceAtMost(TURN_MAX_MS)
                     val current = latestState
                     initialJump = current.jumpAnchor to current.jumpToText
                     web.load(current.currentChapterId, html, current.assetDir, current.theme, current.typography,

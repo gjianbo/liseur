@@ -73,6 +73,28 @@ class MdHtmlTest {
     }
 
     @Test
+    fun countsDiagramsThePageWillDraw() {
+        val source = buildString {
+            repeat(3) {
+                appendLine("\n```mermaid")
+                appendLine("graph TD")
+                appendLine("A --> B")
+                appendLine("```")
+            }
+            appendLine("\n```text")
+            appendLine("not a diagram")
+            appendLine("```")
+        }
+        val html = MdHtml.render(source, link = { null }, image = { null })
+        assertEquals(3, MdHtml.mermaidCount(html))
+        // A diagram the reader was given as HTML rather than a fence, and
+        // plain prose, so a turn waits on neither more nor less than the page
+        // will draw.
+        assertEquals(1, MdHtml.mermaidCount(MdHtml.sanitize("""<div class="mermaid">graph TD</div>""")))
+        assertEquals(0, MdHtml.mermaidCount(MdHtml.sanitize("<p>plain</p>")))
+    }
+
+    @Test
     fun bookPathsCannotEscapeTheImportRoot() {
         val root = files.newFolder("book")
         val nested = File(root, "nested").apply { mkdir() }

@@ -1897,7 +1897,6 @@
     <string name="md_chapter_of">Глава %1$d из %2$d</string>
     <string name="md_more_recap_detail">О чём была эта глава</string>
     <string name="md_more_search_detail">Слова или предложение</string>
-    <string name="md_chapter_percent">Эта глава %1$d%%</string>
     <string name="md_previous_chapter">Предыдущая глава</string>
     <string name="md_next_chapter">Следующая глава</string>
     <string name="md_explain_setup">Сначала выберите сервер и модель для помощника по чтению.</string>
@@ -2639,4 +2638,22 @@
     <string name="evaluation_review_public">Отзыв</string>
     <string name="view_cover">Показать обложку</string>
     <string name="companion_as_of">На момент %1$s</string>
+    <string name="md_settings_appearance">Оформление</string>
+    <string name="md_settings_size_hint">Размер, межстрочный интервал и поля остаются над вкладками в любом разделе.</string>
+    <string name="reader_margin_narrow">Узкие</string>
+    <string name="reader_margin_normal">Обычные</string>
+    <string name="reader_margin_wide">Широкие</string>
+    <string name="md_paragraph_indent">Отступ абзаца</string>
+    <string name="md_indent_on">С отступом</string>
+    <string name="md_indent_off">Без отступа</string>
+    <string name="md_code_block">Блоки кода</string>
+    <string name="md_code_wrap">Переносить</string>
+    <string name="md_code_scroll">Прокручивать</string>
+    <string name="md_chapter_title">Название главы</string>
+    <string name="md_title_show">Показывать</string>
+    <string name="md_title_hide">Скрывать</string>
+    <string name="md_footer_count">Номер главы</string>
+    <string name="md_footer_book">Прогресс книги</string>
+    <string name="md_footer_slider">Ползунок</string>
+    <string name="md_settings_footer_hint">Выключите все — нижняя панель исчезнет.</string>
 </resources>

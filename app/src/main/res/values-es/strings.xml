@@ -1759,7 +1759,6 @@
     <string name="md_chapter_of">Capítulo %1$d de %2$d</string>
     <string name="md_more_recap_detail">Qué dijo este capítulo</string>
     <string name="md_more_search_detail">Palabras o una frase</string>
-    <string name="md_chapter_percent">Este capítulo %1$d%%</string>
     <string name="md_previous_chapter">Capítulo anterior</string>
     <string name="md_next_chapter">Capítulo siguiente</string>
     <string name="md_explain_setup">Elige primero un servidor y un modelo para el compañero de lectura.</string>
@@ -2471,4 +2470,22 @@
     <string name="evaluation_review_public">Reseña</string>
     <string name="view_cover">Ver portada</string>
     <string name="companion_as_of">Hasta %1$s</string>
+    <string name="md_settings_appearance">Apariencia</string>
+    <string name="md_settings_size_hint">El tamaño, el interlineado y los márgenes siguen sobre las pestañas, sea cual sea la sección.</string>
+    <string name="reader_margin_narrow">Estrechos</string>
+    <string name="reader_margin_normal">Normales</string>
+    <string name="reader_margin_wide">Amplios</string>
+    <string name="md_paragraph_indent">Sangría de párrafo</string>
+    <string name="md_indent_on">Con sangría</string>
+    <string name="md_indent_off">Sin sangría</string>
+    <string name="md_code_block">Bloques de código</string>
+    <string name="md_code_wrap">Ajustar</string>
+    <string name="md_code_scroll">Desplazar</string>
+    <string name="md_chapter_title">Título del capítulo</string>
+    <string name="md_title_show">Mostrar</string>
+    <string name="md_title_hide">Ocultar</string>
+    <string name="md_footer_count">Número de capítulo</string>
+    <string name="md_footer_book">Progreso del libro</string>
+    <string name="md_footer_slider">Control deslizante</string>
+    <string name="md_settings_footer_hint">Si los desactivas todos, el pie de página desaparece.</string>
 </resources>

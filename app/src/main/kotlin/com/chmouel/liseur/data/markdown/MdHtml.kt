@@ -123,6 +123,19 @@ internal object MdHtml {
         return result.body().html()
     }
 
+    /**
+     * How many diagrams the page's Mermaid renderer will be asked to draw in
+     * `html`, counted by the same selector the page counts them with, so a
+     * page turn can wait on what is slow to draw rather than a fixed time.
+     *
+     * [sanitize] is what keeps the classes this counts by, so `html` must be
+     * the chapter as the page loads it, not the source it was rendered from.
+     */
+    fun mermaidCount(html: String): Int =
+        runCatching {
+            Jsoup.parseBodyFragment(html).select(".mermaid, pre > code.language-mermaid").size
+        }.getOrDefault(0)
+
     fun isExternal(url: String): Boolean =
         runCatching {
             val parsed = java.net.URI(url)

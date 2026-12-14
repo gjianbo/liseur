@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -38,6 +39,10 @@ internal val READER_BACKUP_TYPES = mapOf(
     "font_weight" to BackupValueType.STRING, "hyphens" to BackupValueType.BOOLEAN,
     "letter_spacing" to BackupValueType.DOUBLE, "word_spacing" to BackupValueType.DOUBLE,
     "paragraph_spacing" to BackupValueType.DOUBLE,
+    "md_paragraph_indent" to BackupValueType.BOOLEAN,
+    "md_wrap_code" to BackupValueType.BOOLEAN,
+    "md_hide_chapter_title" to BackupValueType.BOOLEAN,
+    "md_footer_fields" to BackupValueType.STRING_SET,
 )
 
 /**
@@ -110,6 +115,14 @@ class ReaderPreferencesRepository(private val store: DataStore<Preferences>) {
         val LETTER_SPACING = doublePreferencesKey("letter_spacing")
         val WORD_SPACING = doublePreferencesKey("word_spacing")
         val PARAGRAPH_SPACING = doublePreferencesKey("paragraph_spacing")
+
+        // FORK(gjianbo/liseur): the Markdown reader's own four. Stored beside
+        // the rest because it reads the same store, and namespaced so an EPUB
+        // book never sees them.
+        val MD_PARAGRAPH_INDENT = booleanPreferencesKey("md_paragraph_indent")
+        val MD_WRAP_CODE = booleanPreferencesKey("md_wrap_code")
+        val MD_HIDE_CHAPTER_TITLE = booleanPreferencesKey("md_hide_chapter_title")
+        val MD_FOOTER_FIELDS = stringSetPreferencesKey("md_footer_fields")
     }
 
     /**
@@ -161,6 +174,10 @@ class ReaderPreferencesRepository(private val store: DataStore<Preferences>) {
             letterSpacing = p[Keys.LETTER_SPACING],
             wordSpacing = p[Keys.WORD_SPACING],
             paragraphSpacing = p[Keys.PARAGRAPH_SPACING],
+            mdParagraphIndent = p[Keys.MD_PARAGRAPH_INDENT] ?: true,
+            mdWrapCode = p[Keys.MD_WRAP_CODE] ?: false,
+            mdHideChapterTitle = p[Keys.MD_HIDE_CHAPTER_TITLE] ?: false,
+            mdFooterFields = MdFooterField.fromIds(p[Keys.MD_FOOTER_FIELDS]),
         ).sanitized()
     }
 
@@ -409,6 +426,24 @@ class ReaderPreferencesRepository(private val store: DataStore<Preferences>) {
 
     suspend fun setParagraphSpacing(value: Double?) {
         setNullableDouble(Keys.PARAGRAPH_SPACING, TypographyRange.PARAGRAPH_SPACING.sanitize(value))
+    }
+
+    // FORK(gjianbo/liseur): the Markdown reader's own settings.
+
+    suspend fun setMdParagraphIndent(enabled: Boolean) {
+        store.edit { it[Keys.MD_PARAGRAPH_INDENT] = enabled }
+    }
+
+    suspend fun setMdWrapCode(enabled: Boolean) {
+        store.edit { it[Keys.MD_WRAP_CODE] = enabled }
+    }
+
+    suspend fun setMdHideChapterTitle(hidden: Boolean) {
+        store.edit { it[Keys.MD_HIDE_CHAPTER_TITLE] = hidden }
+    }
+
+    suspend fun setMdFooterFields(fields: Set<MdFooterField>) {
+        store.edit { it[Keys.MD_FOOTER_FIELDS] = fields.map { field -> field.id }.toSet() }
     }
 
     /**

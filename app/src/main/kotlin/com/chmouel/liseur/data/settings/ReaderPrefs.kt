@@ -1121,6 +1121,41 @@ private fun isRtlLanguage(language: String?): Boolean {
 }
 
 /**
+ * What the Markdown reader's footer may show.
+ *
+ * A Markdown chapter is one column of our own HTML, so there are no pages to
+ * count and no publisher's footer to defer to: the reader says which few
+ * figures are worth the strip at the bottom. Stored as ids rather than as a
+ * bit mask so a build that drops a field still reads the rest.
+ */
+enum class MdFooterField(val id: String) {
+    /** The chapter's own name. */
+    TITLE("title"),
+
+    /** `Chapter 3 of 12` under the name. */
+    COUNT("count"),
+
+    /** `43%` of the book, which the chapter number does not say. */
+    BOOK_PERCENT("book"),
+
+    /** The seek bar, and the two chapter buttons around it. */
+    SLIDER("slider"),
+    ;
+
+    companion object {
+        /**
+         * All four. The chapter's percentage of itself is not among them: the
+         * slider's thumb already sits where it would say, and two figures for
+         * one position was most of what made the old footer feel cluttered.
+         */
+        val Default: Set<MdFooterField> = setOf(TITLE, COUNT, BOOK_PERCENT, SLIDER)
+
+        fun fromIds(ids: Collection<String>?): Set<MdFooterField> =
+            ids?.mapNotNull { id -> entries.firstOrNull { it.id == id } }?.toSet() ?: Default
+    }
+}
+
+/**
  * User reading preferences.
  *
  * @param fontSize Text zoom multiplier where 1.0 is the publisher's own
@@ -1149,6 +1184,11 @@ private fun isRtlLanguage(language: String?): Boolean {
  *   halves it on the way to CSS.
  * @param wordSpacing Extra space between words, in rem.
  * @param paragraphSpacing Space between paragraphs, in rem.
+ * @param mdParagraphIndent Whether a Markdown paragraph opens with an indent.
+ * @param mdWrapCode Whether a Markdown code block wraps instead of scrolling.
+ * @param mdHideChapterTitle Whether the chapter's own heading is drawn, given
+ *   the footer names the chapter too.
+ * @param mdFooterFields Which figures the Markdown reader's footer shows.
  */
 data class ReaderPrefs(
     val font: ReadingFont = ReadingFont.Default,
@@ -1179,6 +1219,13 @@ data class ReaderPrefs(
     val letterSpacing: Double? = null,
     val wordSpacing: Double? = null,
     val paragraphSpacing: Double? = null,
+    // FORK(gjianbo/liseur): the Markdown reader's own three. A chapter is our
+    // own HTML, so these are the things an EPUB leaves to the book's
+    // stylesheet; EPUB ignores them.
+    val mdParagraphIndent: Boolean = true,
+    val mdWrapCode: Boolean = false,
+    val mdHideChapterTitle: Boolean = false,
+    val mdFooterFields: Set<MdFooterField> = MdFooterField.Default,
 ) {
     val customAccent: Color?
         get() = customAccentRgb?.let { Color((it and RGB_MASK) or OPAQUE_ALPHA) }

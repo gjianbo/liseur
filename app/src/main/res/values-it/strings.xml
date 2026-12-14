@@ -1759,7 +1759,6 @@
     <string name="md_chapter_of">Capitolo %1$d di %2$d</string>
     <string name="md_more_recap_detail">Che cosa ha detto questo capitolo</string>
     <string name="md_more_search_detail">Parole o una frase</string>
-    <string name="md_chapter_percent">Questo capitolo %1$d%%</string>
     <string name="md_previous_chapter">Capitolo precedente</string>
     <string name="md_next_chapter">Capitolo successivo</string>
     <string name="md_explain_setup">Scegli prima un server e un modello per il compagno di lettura.</string>
@@ -2471,4 +2470,22 @@
     <string name="evaluation_review_public">Recensione</string>
     <string name="view_cover">Vedi copertina</string>
     <string name="companion_as_of">Situazione a %1$s</string>
+    <string name="md_settings_appearance">Aspetto</string>
+    <string name="md_settings_size_hint">Dimensione, interlinea e margini restano sopra le schede, in qualsiasi sezione.</string>
+    <string name="reader_margin_narrow">Strette</string>
+    <string name="reader_margin_normal">Normali</string>
+    <string name="reader_margin_wide">Ampie</string>
+    <string name="md_paragraph_indent">Rientro del paragrafo</string>
+    <string name="md_indent_on">Rientro</string>
+    <string name="md_indent_off">Senza rientro</string>
+    <string name="md_code_block">Blocchi di codice</string>
+    <string name="md_code_wrap">Adatta</string>
+    <string name="md_code_scroll">Scorrere</string>
+    <string name="md_chapter_title">Titolo del capitolo</string>
+    <string name="md_title_show">Mostra</string>
+    <string name="md_title_hide">Nascondi</string>
+    <string name="md_footer_count">Numero di capitolo</string>
+    <string name="md_footer_book">Avanzamento del libro</string>
+    <string name="md_footer_slider">Cursore</string>
+    <string name="md_settings_footer_hint">Disattivali tutti e il piè di pagina scompare.</string>
 </resources>

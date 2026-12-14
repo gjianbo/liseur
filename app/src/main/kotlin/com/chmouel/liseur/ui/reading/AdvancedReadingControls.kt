@@ -612,6 +612,13 @@ internal fun AdvancedTypographySection(
     fineTypography: FineTypographyActions,
     onLineHeightChanged: (Double?) -> Unit,
     showPreview: Boolean = true,
+    /**
+     * Whether the preview may say "publisher default" when nothing is
+     * customised. True for a book, where the publisher really did set the
+     * type; false for a page whose HTML this app writes itself, where there
+     * is no publisher to appeal to.
+     */
+    showsPublisherDefault: Boolean = true,
     fineSpacingExpanded: Boolean? = null,
     onFineSpacingExpandedChange: ((Boolean) -> Unit)? = null,
     anchors: AdvancedReadingAnchors = AdvancedReadingAnchors(),
@@ -628,6 +635,7 @@ internal fun AdvancedTypographySection(
             prefs = prefs,
             readingCss = readingCss,
             palette = palette,
+            showsPublisherDefault = showsPublisherDefault,
         )
     }
 
@@ -854,6 +862,7 @@ private fun TypographyLivePreview(
     prefs: ReaderPrefs,
     readingCss: ReadingCss,
     palette: AdvancedPalette,
+    showsPublisherDefault: Boolean = true,
 ) {
     val context = LocalContext.current
     val imported by remember(context) { context.container.userFonts.fonts }
@@ -899,19 +908,21 @@ private fun TypographyLivePreview(
                                 .background(palette.accent, CircleShape),
                         )
                     }
-                    Text(
-                        text = stringResource(
-                            if (customised) {
-                                R.string.reader_advanced_customised
-                            } else {
-                                R.string.reader_advanced_publisher_default
-                            },
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontStyle = if (customised) FontStyle.Normal else FontStyle.Italic,
-                        fontWeight = if (customised) FontWeight.Medium else FontWeight.Normal,
-                        color = if (customised) palette.accent else palette.mutedText,
-                    )
+                    if (customised || showsPublisherDefault) {
+                        Text(
+                            text = stringResource(
+                                if (customised) {
+                                    R.string.reader_advanced_customised
+                                } else {
+                                    R.string.reader_advanced_publisher_default
+                                },
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontStyle = if (customised) FontStyle.Normal else FontStyle.Italic,
+                            fontWeight = if (customised) FontWeight.Medium else FontWeight.Normal,
+                            color = if (customised) palette.accent else palette.mutedText,
+                        )
+                    }
                 }
             }
             HorizontalDivider(

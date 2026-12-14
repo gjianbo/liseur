@@ -34,6 +34,18 @@ data class MdTypography(
     val paragraphSpacingEm: Double?,
     /** A CSS `hyphens` value, or null to leave it to the text's own justification. */
     val hyphens: String?,
+    /**
+     * Whether a body paragraph opens with an indent.
+     *
+     * The EPUB reader leaves this to the book's stylesheet, which is why there
+     * is no such setting there; a Markdown chapter has no stylesheet but ours,
+     * so the reader has to be able to ask.
+     */
+    val paragraphIndent: Boolean,
+    /** Whether a code block wraps instead of scrolling sideways. */
+    val wrapCode: Boolean,
+    /** Whether the chapter's own first heading is drawn, given the footer names it too. */
+    val hideChapterTitle: Boolean,
 ) {
     companion object {
         /** What a font size of 1.0 is worth in pixels. */
@@ -69,6 +81,9 @@ data class MdTypography(
             wordSpacingEm = prefs.wordSpacing,
             paragraphSpacingEm = prefs.paragraphSpacing,
             hyphens = prefs.hyphens?.let { if (it) "auto" else "manual" },
+            paragraphIndent = prefs.mdParagraphIndent,
+            wrapCode = prefs.mdWrapCode,
+            hideChapterTitle = prefs.mdHideChapterTitle,
         )
     }
 }

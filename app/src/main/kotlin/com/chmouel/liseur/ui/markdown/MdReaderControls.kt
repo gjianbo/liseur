@@ -9,11 +9,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -32,16 +30,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chmouel.liseur.R
-import kotlin.math.roundToInt
+import com.chmouel.liseur.data.settings.MdFooterField
 
 /**
  * Where the reader is, and the two ways to move: the chapter, and the place in it.
  *
- * The same three lines the EPUB reader's footer has — the chapter and its number,
- * a slider with a chapter either side of it, and a way to jump — because a reader
- * who has learned one book's footer should not have to learn another's. Markdown
- * has no pages to count, so the last line says how far through the chapter the
- * reader is instead of inventing one.
+ * The chapters and a slider, and whichever of the two figures the reader kept.
+ *
+ * The EPUB reader's third line — how far through the chapter, and a button to
+ * the contents — is gone: a single scrolling column has no pages, so the
+ * percentage only repeated where the slider's thumb already was, and the
+ * contents already have their own button in the bar above.
  */
 @Composable
 internal fun MdReaderControls(
@@ -52,15 +51,18 @@ internal fun MdReaderControls(
     bookPercent: Int,
     /** How far through the chapter, 0..1. */
     chapterProgress: Float,
+    /** Which of the footer's figures the reader wants; empty draws no footer. */
+    fields: Set<MdFooterField>,
     onSeek: (Float) -> Unit,
     onPreviousChapter: () -> Unit,
     onNextChapter: () -> Unit,
-    onJump: () -> Unit,
 ) {
     // The slider follows the finger while it is dragged, and the page only moves
     // when it is let go: scrolling on every event would fight the reader's own.
     var dragging by remember { mutableStateOf<Float?>(null) }
     val shown = (dragging ?: chapterProgress).coerceIn(0f, 1f)
+
+    if (fields.isEmpty()) return
 
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
         Column(
@@ -69,37 +71,46 @@ internal fun MdReaderControls(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = chapterTitle.orEmpty(),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (chapterIndex >= 0 && chapterCount > 0) {
+            val showTitle = MdFooterField.TITLE in fields
+            val showCount = MdFooterField.COUNT in fields && chapterIndex >= 0 && chapterCount > 0
+            val showBook = MdFooterField.BOOK_PERCENT in fields
+            if (showTitle || showCount || showBook) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        if (showTitle) {
+                            Text(
+                                text = chapterTitle.orEmpty(),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (showCount) {
+                            Text(
+                                text = stringResource(R.string.md_chapter_of, chapterIndex + 1, chapterCount),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (showBook) {
+                        Icon(
+                            imageVector = Icons.Outlined.MenuBook,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.md_chapter_of, chapterIndex + 1, chapterCount),
-                            style = MaterialTheme.typography.bodySmall,
+                            text = stringResource(R.string.reader_sync_percent, bookPercent),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                Icon(
-                    imageVector = Icons.Outlined.MenuBook,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.reader_sync_percent, bookPercent),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (MdFooterField.SLIDER in fields) Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onPreviousChapter, enabled = chapterIndex > 0) {
                     Icon(
                         imageVector = Icons.Default.SkipPrevious,
@@ -123,23 +134,6 @@ internal fun MdReaderControls(
                         imageVector = Icons.Default.SkipNext,
                         contentDescription = stringResource(R.string.md_next_chapter),
                     )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = stringResource(R.string.md_chapter_percent, (shown * 100).roundToInt()),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.weight(1f))
-                FilledTonalButton(onClick = onJump) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.List,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.go_to_title))
                 }
             }
         }

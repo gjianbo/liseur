@@ -40,8 +40,14 @@ import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdReadingState
 import com.chmouel.liseur.data.markdown.MdChapter
 import com.chmouel.liseur.data.library.ReadingSessionRecorder
+import com.chmouel.liseur.data.settings.EInkMode
+import com.chmouel.liseur.data.settings.MdFooterField
+import com.chmouel.liseur.data.settings.PageTurnStyle
 import com.chmouel.liseur.data.settings.ReaderPrefs
 import com.chmouel.liseur.data.settings.ReaderTheme
+import com.chmouel.liseur.data.settings.pageTurnStyleOnScreen
+import com.chmouel.liseur.ui.isEInkDevice
+import com.chmouel.liseur.ui.rememberMotionRemoved
 import com.chmouel.liseur.domain.DictionaryUrl
 import com.chmouel.liseur.reader.annotations.HighlightPalette
 import com.chmouel.liseur.reader.annotations.HighlightTint
@@ -128,6 +134,20 @@ class MdReaderActivity : ComponentActivity() {
             // drawer, selection bar and the companion sheet) use the paper's
             // colours — same rule as ReaderActivity, so the sheet matches the
             // page instead of floating in the app's own theme.
+            //
+            // The page turn is settled the same way the EPUB reader settles
+            // it: the reader's choice, unless the screen is electronic paper
+            // or the system has animations off, where the answer is no motion
+            // at all. What the device is made of is read here, beside the
+            // setting that describes it, rather than inside the reader.
+            val eInk = remember(settings?.eInkMode) {
+                (settings?.eInkMode ?: EInkMode.Default).resolve(isEInkDevice(packageManager))
+            }
+            val turnStyle = pageTurnStyleOnScreen(
+                chosen = readerPrefs?.pageTurnStyle ?: PageTurnStyle.Default,
+                eInk = eInk,
+                motionRemoved = rememberMotionRemoved(),
+            )
             LiseurTheme(
                 darkTheme = appIsDark,
                 dynamicColor = settings?.dynamicColor ?: true,
@@ -140,6 +160,8 @@ class MdReaderActivity : ComponentActivity() {
                     theme = theme,
                     typography = typography,
                     prefs = readerPrefs,
+                    turnStyle = turnStyle,
+                    footerFields = readerPrefs?.mdFooterFields ?: MdFooterField.Default,
                 )
             }
         }
@@ -176,6 +198,8 @@ class MdReaderActivity : ComponentActivity() {
         theme: ReaderTheme,
         typography: MdTypography,
         prefs: ReaderPrefs?,
+        turnStyle: PageTurnStyle,
+        footerFields: Set<MdFooterField>,
     ) {
         val scope = rememberCoroutineScope()
         val annotations = container.mdAnnotations
@@ -205,8 +229,7 @@ class MdReaderActivity : ComponentActivity() {
         // on it once the selection itself is gone.
         var explainAnchor by remember { mutableStateOf("") }
         var readNoteId by remember { mutableStateOf<String?>(null) }
-        var showTypography by remember { mutableStateOf(false) }
-        var showAdvanced by remember { mutableStateOf(false) }
+        var showSettings by remember { mutableStateOf(false) }
         var showContents by remember { mutableStateOf(false) }
         // A passage the page should scroll to, from the notebook. Cleared as
         // soon as the reader has acted on it, so the same mark can be opened
@@ -315,6 +338,8 @@ class MdReaderActivity : ComponentActivity() {
             bookmarked = isBookmarkedHere(bookmarks, current?.chapterId, latestPosition?.anchor),
             onOpenSearch = { showSearch = "" },
             chapterProgress = (latestPosition?.fraction ?: 0.0).toFloat(),
+            turnStyle = turnStyle,
+            footerFields = footerFields,
             onOpenRecap = {
                 // The chapter's own Markdown, not the HTML: a summary of the
                 // prose is what the reader asked for, and tags are noise to it.
@@ -329,7 +354,7 @@ class MdReaderActivity : ComponentActivity() {
                 jumpAnchor = null
                 showContents = true
             },
-            onOpenTypography = { showTypography = true },
+            onOpenTypography = { showSettings = true },
             onOpenBookInfo = { showBookInfo = true },
             onOpenImage = { src, alt -> viewedImage = openImage(src, alt, assetDir) },
             onAction = { action ->
@@ -658,31 +683,16 @@ class MdReaderActivity : ComponentActivity() {
             )
         }
 
-        // The EPUB reader's own appearance sheet, and the typography half of its
-        // advanced one. Both write to the shared preferences, so the two readers
-        // cannot end up with different ideas of what a font size means.
-        if (showTypography && prefs != null) {
-            MdTypographySheet(
+        // One sheet, not the EPUB reader's pair: the appearance sheet and the
+        // advanced sections behind it are the same four things here, and two
+        // sheets to reach a line height was the wrong shape for a single
+        // scrolling column. See MdSettingsSheet.
+        if (showSettings && prefs != null) {
+            MdSettingsSheet(
                 prefs = prefs,
                 theme = theme,
                 repository = container.readerPreferences,
-                onOpenAdvanced = {
-                    showTypography = false
-                    showAdvanced = true
-                },
-                onDismiss = { showTypography = false },
-            )
-        }
-        if (showAdvanced && prefs != null) {
-            MdAdvancedTypographySheet(
-                prefs = prefs,
-                repository = container.readerPreferences,
-                // Back to the sheet the reader came from, not out to the page:
-                // the two are one screen with a tab between them.
-                onDismiss = {
-                    showAdvanced = false
-                    showTypography = true
-                },
+                onDismiss = { showSettings = false },
             )
         }
     }
