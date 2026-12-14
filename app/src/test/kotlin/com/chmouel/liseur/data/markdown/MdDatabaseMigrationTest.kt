@@ -1,0 +1,121 @@
+package com.chmouel.liseur.data.markdown
+
+import androidx.room.testing.MigrationTestHelper
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * What happens to a library already on the phone when the anchors arrive.
+ *
+ * The new columns are nullable and nothing is backfilled (ADR 83): a mark made
+ * before them keeps its offset and resolves on it, and the reader falls back to
+ * a text search when that offset has moved. So the only thing this must prove
+ * is that the old rows are still there and still readable.
+ */
+@Config(sdk = [35], application = android.app.Application::class)
+@RunWith(RobolectricTestRunner::class)
+class MdDatabaseMigrationTest {
+
+    @get:Rule
+    val helper = MigrationTestHelper(
+        InstrumentationRegistry.getInstrumentation(),
+        MdDatabase::class.java,
+    )
+
+    private fun book(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "INSERT INTO md_book (book_id, title, author, source, root_path, chapter_count, imported_at) " +
+                "VALUES ('b1', 'A book', '', 'ZIP', '/tmp/b1', 1, 1000)",
+        )
+    }
+
+    @Test
+    fun `a mark written before the anchors keeps its passage and gains empty ones`() {
+        helper.createDatabase(TEST_DB, 2).use { old ->
+            book(old)
+            old.execSQL(
+                "INSERT INTO md_note (note_id, book_id, chapter_id, anchor, kind, selected_text, note, tint, chapter, created_at, updated_at) " +
+                    "VALUES ('n1', 'b1', 'c1', 'r:10:20', 'HIGHLIGHT', 'the passage', NULL, 'YELLOW', 'One', 1000, 1000)",
+            )
+            old.execSQL(
+                "INSERT INTO md_bookmark (book_id, chapter_id, anchor, created_at, text, chapter) " +
+                    "VALUES ('b1', 'c1', 'r:40:44', 2000, 'a ribbon', 'One')",
+            )
+            old.execSQL(
+                "INSERT INTO md_progress (book_id, chapter_id, anchor, updated_at) " +
+                    "VALUES ('b1', 'c1', 'b:2:0.5', 3000)",
+            )
+        }
+
+        helper.runMigrationsAndValidate(TEST_DB, 3, true, *MdDatabase.MIGRATIONS).use { db ->
+            db.query(
+                "SELECT anchor, selected_text, selector, quote_before, quote_after FROM md_note WHERE note_id = 'n1'",
+            ).use {
+                assertTrue(it.moveToFirst())
+                assertEquals("r:10:20", it.getString(0))
+                assertEquals("the passage", it.getString(1))
+                assertNull(it.getString(2))
+                assertNull(it.getString(3))
+                assertNull(it.getString(4))
+            }
+            db.query("SELECT text, selector, quote_before, quote_after FROM md_bookmark").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("a ribbon", it.getString(0))
+                assertNull(it.getString(1))
+            }
+            db.query("SELECT anchor, selector, quote_highlight FROM md_progress").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("b:2:0.5", it.getString(0))
+                assertNull(it.getString(1))
+                assertNull(it.getString(2))
+            }
+        }
+    }
+
+    @Test
+    fun `a mark written after the anchors keeps all four`() {
+        helper.createDatabase(TEST_DB, 2).use { old -> book(old) }
+
+        helper.runMigrationsAndValidate(TEST_DB, 3, true, *MdDatabase.MIGRATIONS).use { db ->
+            db.execSQL(
+                "INSERT INTO md_note (note_id, book_id, chapter_id, anchor, kind, selected_text, note, tint, chapter, created_at, updated_at, selector, quote_before, quote_after) " +
+                    "VALUES ('n2', 'b1', 'c1', 'r:10:20', 'NOTE', 'the passage', 'a thought', 'YELLOW', 'One', 1000, 1000, 'body > p:nth-of-type(3)', 'before it', 'after it')",
+            )
+            db.query("SELECT selector, quote_before, quote_after FROM md_note WHERE note_id = 'n2'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("body > p:nth-of-type(3)", it.getString(0))
+                assertEquals("before it", it.getString(1))
+                assertEquals("after it", it.getString(2))
+            }
+        }
+    }
+
+    @Test
+    fun `a position written after the anchors carries the word it sits on`() {
+        helper.createDatabase(TEST_DB, 2).use { old -> book(old) }
+
+        helper.runMigrationsAndValidate(TEST_DB, 3, true, *MdDatabase.MIGRATIONS).use { db ->
+            db.execSQL(
+                "INSERT INTO md_progress (book_id, chapter_id, anchor, updated_at, selector, quote_before, quote_highlight, quote_after) " +
+                    "VALUES ('b1', 'c1', 'b:2:0.5', 3000, 'body > p:nth-of-type(7)', 'before', 'word', 'after')",
+            )
+            db.query("SELECT quote_highlight, quote_before, quote_after FROM md_progress").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("word", it.getString(0))
+                assertEquals("before", it.getString(1))
+                assertEquals("after", it.getString(2))
+            }
+        }
+    }
+
+    private companion object {
+        const val TEST_DB = "mdbooks-migration-test.db"
+    }
+}

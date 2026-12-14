@@ -19,7 +19,14 @@ internal class MdReadingState(
     private val session: ReadingSessionRecorder,
     scope: CoroutineScope,
 ) {
-    private data class Checkpoint(val chapter: String, val anchor: String?, val progress: Double, val at: Long)
+    private data class Checkpoint(
+        val chapter: String,
+        val anchor: String?,
+        val progress: Double,
+        val at: Long,
+        /** The words at that place, so a re-rendered chapter still opens here. */
+        val ref: MdAnchorRef,
+    )
     private val checkpoints = Channel<Checkpoint>(Channel.CONFLATED)
 
     init {
@@ -28,8 +35,13 @@ internal class MdReadingState(
         }
     }
 
-    fun record(chapter: String, anchor: String?, progression: Double) {
-        checkpoints.trySend(Checkpoint(chapter, anchor, progression, System.currentTimeMillis()))
+    fun record(
+        chapter: String,
+        anchor: String?,
+        progression: Double,
+        ref: MdAnchorRef = MdAnchorRef(),
+    ) {
+        checkpoints.trySend(Checkpoint(chapter, anchor, progression, System.currentTimeMillis(), ref))
         session.onPageTurned(progression)
     }
 
@@ -39,7 +51,15 @@ internal class MdReadingState(
     }
 
     private suspend fun save(event: Checkpoint) {
-        md.progress().upsert(MdProgress(bookId, event.chapter, event.anchor, event.at))
+        md.progress().upsert(
+            MdProgress(
+                bookId, event.chapter, event.anchor, event.at,
+                selector = event.ref.selector,
+                quoteBefore = event.ref.before,
+                quoteHighlight = event.ref.highlight,
+                quoteAfter = event.ref.after,
+            ),
+        )
         library.withTransaction {
             val url = MdShelfBridge.urlFor(bookId)
             val bookDao = library.bookDao()

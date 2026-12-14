@@ -9,6 +9,11 @@ import java.io.OutputStream
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.chmouel.liseur.data.db.BookAnnotationDao
+import com.chmouel.liseur.data.markdown.MdDatabase
+import com.chmouel.liseur.data.markdown.MdShelfBridge
+import com.chmouel.liseur.domain.toBackupAnnotation
+import com.chmouel.liseur.domain.toMdBookmark
+import com.chmouel.liseur.domain.toMdNote
 import com.chmouel.liseur.data.db.BookDao
 import com.chmouel.liseur.domain.BackedUpBook
 import com.chmouel.liseur.domain.BackupContents
@@ -83,6 +88,15 @@ class AnnotationBackupRepository(
     private val bookDao: BookDao,
     private val requestBookSync: (String) -> Unit = {},
 ) {
+    /**
+     * The Markdown database, when there is one.
+     *
+     * A property rather than a constructor argument: this class is built in
+     * tests and in a container that predates the Markdown reader, and a
+     * trailing lambda would bind to a new last parameter. Null simply means
+     * no Markdown marks to export, which is a real case, not a test fiction.
+     */
+    var markdown: MdDatabase? = null
     /** Writes bounded pages so the archive limit also bounds export memory. */
     suspend fun writeContents(file: File, maxBytes: Long): Int = withContext(Dispatchers.IO) {
         var written = 0L
@@ -208,11 +222,28 @@ class AnnotationBackupRepository(
 
     internal suspend fun exportContents(): BackupContents.Readable = withContext(Dispatchers.IO) {
         val titles = bookDao.allOnce().associateBy { it.url }
-        BackupContents.Readable(
-            annotationDao.all().groupBy { it.bookId }.map { (bookId, marks) ->
-                BackedUpBook(bookId, titles[bookId]?.title, titles[bookId]?.author, marks)
-            },
-        )
+        val fromEpub = annotationDao.all().groupBy { it.bookId }.map { (bookId, marks) ->
+            BackedUpBook(bookId, titles[bookId]?.title, titles[bookId]?.author, marks)
+        }
+        BackupContents.Readable(fromEpub + markdownContents())
+    }
+
+    /**
+     * Every Markdown book's marks, written the way the EPUB ones are.
+     *
+     * A Markdown book lives in its own database, so `annotationDao.all()` never
+     * sees it; without this its highlights would be the one thing a backup
+     * quietly left behind.
+     */
+    private suspend fun markdownContents(): List<BackedUpBook> {
+        val md = markdown ?: return emptyList()
+        return md.books().list().mapNotNull { book ->
+            val marks = md.notes().list(book.bookId).map { it.toBackupAnnotation() } +
+                md.bookmarks().list(book.bookId).map { it.toBackupAnnotation() }
+            marks.takeIf { it.isNotEmpty() }?.let {
+                BackedUpBook(MdShelfBridge.urlFor(book.bookId), book.title, book.author, it)
+            }
+        }
     }
 
     internal suspend fun previewContents(
@@ -230,7 +261,12 @@ class AnnotationBackupRepository(
     ): BackupResult.Imported =
         withContext(Dispatchers.IO) {
             val known = bookDao.allOnce().map { KnownBook(it.url, it.title, it.author) }
-            val incoming = contents.books.flatMap { book ->
+            // A Markdown mark goes back to md_note, never to `annotations`:
+            // restoring it there would file it where the Markdown reader cannot
+            // see it and where an EPUB of the same name might claim it.
+            val (markdown, epub) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
+            val restored = importMarkdown(markdown)
+            val incoming = epub.flatMap { book ->
                 val bookId = aliases[book.bookId] ?: matchBackedUpBook(book, known)
                 book.annotations.map { mark ->
                     // Older backups omit the edit timestamp. Use the creation
@@ -241,7 +277,12 @@ class AnnotationBackupRepository(
                     )
                 }
             }
-            if (incoming.isEmpty()) return@withContext BackupResult.Imported(added = 0, alreadyHere = 0)
+            if (incoming.isEmpty()) {
+                return@withContext BackupResult.Imported(
+                    added = restored.added,
+                    alreadyHere = restored.alreadyHere,
+                )
+            }
 
             val inserted = annotationDao.insertMissing(incoming)
             val added = inserted.count { it != -1L }
@@ -250,6 +291,60 @@ class AnnotationBackupRepository(
                 .map { (mark, _) -> mark.bookId }
                 .distinct()
                 .forEach(requestBookSync)
-            BackupResult.Imported(added = added, alreadyHere = incoming.size - added)
+            BackupResult.Imported(
+                added = added + restored.added,
+                alreadyHere = incoming.size - added + restored.alreadyHere,
+            )
         }
+
+    private data class Restored(val added: Int, val alreadyHere: Int)
+
+    /**
+     * Puts a backup's Markdown marks back into `md_note` and `md_bookmark`.
+     *
+     * Only for books that are here: those tables have a foreign key to
+     * `md_book`, so a mark for a book nobody imported has nowhere to live and is
+     * counted as already here rather than inserted and lost to a constraint.
+     * Importing the book afterwards and restoring again is the way to bring
+     * those back, and a second restore is harmless because every mark is
+     * skipped when it is already present.
+     */
+    private suspend fun importMarkdown(books: List<BackedUpBook>): Restored {
+        val md = markdown ?: return Restored(0, books.sumOf { it.annotations.size })
+        var added = 0
+        var alreadyHere = 0
+        for (book in books) {
+            val bookId = book.bookId.removePrefix(MdShelfBridge.URL_PREFIX)
+            if (md.books().get(bookId) == null) {
+                alreadyHere += book.annotations.size
+                continue
+            }
+            for (mark in book.annotations) {
+                if (mark.kind == MARKDOWN_BOOKMARK) {
+                    val ribbon = mark.toMdBookmark()
+                    if (ribbon == null ||
+                        md.bookmarks().exists(bookId, ribbon.chapterId, ribbon.anchor) > 0
+                    ) {
+                        alreadyHere++
+                    } else {
+                        md.bookmarks().upsert(ribbon)
+                        added++
+                    }
+                } else {
+                    val note = mark.toMdNote()
+                    if (note == null || md.notes().forChapter(bookId, note.chapterId).any { it.noteId == note.noteId }) {
+                        alreadyHere++
+                    } else {
+                        md.notes().upsert(note)
+                        added++
+                    }
+                }
+            }
+        }
+        return Restored(added, alreadyHere)
+    }
+
+    private companion object {
+        const val MARKDOWN_BOOKMARK = "BOOKMARK"
+    }
 }

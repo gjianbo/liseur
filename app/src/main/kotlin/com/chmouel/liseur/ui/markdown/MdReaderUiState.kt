@@ -1,5 +1,6 @@
 package com.chmouel.liseur.ui.markdown
 
+import com.chmouel.liseur.data.markdown.MdAnchorRef
 import com.chmouel.liseur.data.markdown.MdChapter
 import com.chmouel.liseur.data.settings.ReaderPrefs
 import com.chmouel.liseur.data.settings.ReaderTheme
@@ -35,6 +36,16 @@ data class MdReaderUiState(
      * once it has scrolled, so returning to the same passage later still works.
      */
     val jumpToText: String? = null,
+    /**
+     * The words [jumpAnchor] sits on, when the mark knows them.
+     *
+     * Carried beside the anchor rather than inside it because the anchor is
+     * what the page has always taken; this is the second chance for when the
+     * chapter has been rendered again and the offset no longer lands.
+     */
+    val jumpRef: MdAnchorRef = MdAnchorRef(),
+    /** Which time [jumpToText] appears in the chapter, so a repeated word opens the right one. */
+    val jumpOccurrence: Int = 0,
 ) {
     /** What the WebView has to be reloaded for: the chapter, and nothing else. */
     val pageKey: MdPageKey get() = MdPageKey(currentChapterId, currentHtml)
@@ -60,7 +71,14 @@ data class MdPageKey(
 
 /** Actions from the floating selection bar, handled by MdReaderActivity. */
 sealed interface MdSelectionAction {
-    data class Selected(val text: String, val anchor: String, val x: Float, val y: Float) : MdSelectionAction
+    data class Selected(
+        val text: String,
+        val anchor: String,
+        val x: Float,
+        val y: Float,
+        /** The block and the words around the passage, for the re-render case. */
+        val ref: MdAnchorRef = MdAnchorRef(),
+    ) : MdSelectionAction
     data object Note : MdSelectionAction
     data object Copy : MdSelectionAction
     data object Search : MdSelectionAction

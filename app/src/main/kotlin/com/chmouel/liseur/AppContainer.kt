@@ -237,7 +237,13 @@ class AppContainer(
             metadataDao = database.bookMetadataDao(),
             glossaryDao = database.glossaryDao(),
             onBooksForgetting = { readingTracker.forgettingBooks(it) },
-            onBooksForgotten = { urls, committed -> readingTracker.forgotBooks(urls, committed) },
+            onBooksForgotten = { urls, committed ->
+                readingTracker.forgotBooks(urls, committed)
+                // A Markdown book's content lives in another database and in a
+                // directory, neither of which BookRemoval knows about. Only on
+                // commit: a rolled-back delete must leave the book readable.
+                if (committed) applicationScope.launch { mdImporter.forgetBooks(urls) }
+            },
             trackerKeeps = { readingTracker.keeps(it) },
         )
 
@@ -506,7 +512,7 @@ class AppContainer(
             annotationDao = database.annotationDao(),
             bookDao = database.bookDao(),
             requestBookSync = ::requestBookSync,
-        )
+        ).apply { markdown = mdDatabase }
 
     /** The one answer to whether a book is read, shared by everything that asks. */
     val finishedState: FinishedState =

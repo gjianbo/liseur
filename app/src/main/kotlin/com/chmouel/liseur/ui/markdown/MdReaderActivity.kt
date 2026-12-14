@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,7 +39,10 @@ import com.chmouel.liseur.data.markdown.MdLanguage
 import com.chmouel.liseur.data.markdown.MdNote
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdReadingState
+import com.chmouel.liseur.data.markdown.MdAnchorRef
+import com.chmouel.liseur.data.markdown.exportMdNotebookMarkdown
 import com.chmouel.liseur.data.markdown.MdChapter
+import com.chmouel.liseur.data.markdown.anchorRef
 import com.chmouel.liseur.data.library.ReadingSessionRecorder
 import com.chmouel.liseur.data.settings.EInkMode
 import com.chmouel.liseur.data.settings.MdFooterField
@@ -48,6 +52,13 @@ import com.chmouel.liseur.data.settings.ReaderTheme
 import com.chmouel.liseur.data.settings.pageTurnStyleOnScreen
 import com.chmouel.liseur.ui.isEInkDevice
 import com.chmouel.liseur.ui.rememberMotionRemoved
+import com.chmouel.liseur.domain.MdAnchors
+import com.chmouel.liseur.vocabulary.VocabularyLookup
+import com.chmouel.liseur.vocabulary.VocabularyLookupAction
+import com.chmouel.liseur.vocabulary.VocabularyOccurrence
+import com.chmouel.liseur.vocabulary.vocabularyLanguage
+import com.chmouel.liseur.vocabulary.vocabularyLocationKey
+import com.chmouel.liseur.vocabulary.vocabularySentence
 import com.chmouel.liseur.domain.DictionaryUrl
 import com.chmouel.liseur.reader.annotations.HighlightPalette
 import com.chmouel.liseur.reader.annotations.HighlightTint
@@ -58,6 +69,7 @@ import com.chmouel.liseur.reader.annotations.NoteSheetData
 import com.chmouel.liseur.reader.annotations.SelectionActionLayout
 import com.chmouel.liseur.reader.annotations.lookUpExternally
 import com.chmouel.liseur.reader.annotations.openDictionaryEntry
+import com.chmouel.liseur.reader.annotations.shareText
 import com.chmouel.liseur.reader.chrome.resolveScreenBrightness
 import com.chmouel.liseur.reader.dictionary.DefinitionQuery
 import com.chmouel.liseur.reader.dictionary.DefinitionSheet
@@ -211,13 +223,25 @@ class MdReaderActivity : ComponentActivity() {
         var latestPosition by remember { mutableStateOf<MdPagePosition?>(null) }
         var bookProgress by remember { mutableStateOf(0.0) }
         var jumpAnchor by remember { mutableStateOf<String?>(null) }
+        // The words that anchor sits on, when the mark knows them.
+        var jumpRef by remember { mutableStateOf(MdAnchorRef()) }
         var showSearch by remember { mutableStateOf<String?>(null) }
         var selected by remember { mutableStateOf<String?>(null) }
         var selectedAnchor by remember { mutableStateOf("") }
+        // The block and the words around the selection, so a mark made here can
+        // still be found after the chapter is rendered again.
+        var selectedRef by remember { mutableStateOf(MdAnchorRef()) }
         var selectionX by remember { mutableStateOf(0f) }
         var selectionY by remember { mutableStateOf(0f) }
         // Note editor state: the passage being annotated + its existing note.
-        data class NoteTarget(val chapter: MdChapter, val text: String, val anchor: String, val existing: MdNote?)
+        data class NoteTarget(
+            val chapter: MdChapter,
+            val text: String,
+            val anchor: String,
+            val existing: MdNote?,
+            /** The words the passage sits on; carried through so saving keeps them. */
+            val ref: MdAnchorRef = MdAnchorRef(),
+        )
         var noteFor by remember { mutableStateOf<NoteTarget?>(null) }
         var showTranslation by remember { mutableStateOf<String?>(null) }
         var showExplanation by remember { mutableStateOf(false) }
@@ -228,13 +252,21 @@ class MdReaderActivity : ComponentActivity() {
         // The passage the explanation is about, so an answer can be kept as a note
         // on it once the selection itself is gone.
         var explainAnchor by remember { mutableStateOf("") }
+        // The words the explained passage sits on, so keeping the answer as a
+        // note does not make a mark that cannot be found after a re-render.
+        var explainRef by remember { mutableStateOf(MdAnchorRef()) }
         var readNoteId by remember { mutableStateOf<String?>(null) }
         var showSettings by remember { mutableStateOf(false) }
         var showContents by remember { mutableStateOf(false) }
+        // The one action here that cannot be undone, so it asks first.
+        var deleteConfirm by remember { mutableStateOf(false) }
         // A passage the page should scroll to, from the notebook. Cleared as
         // soon as the reader has acted on it, so the same mark can be opened
         // twice.
         var jumpToText by remember { mutableStateOf<String?>(null) }
+        // Which time the passage appears, so a search result opens the one that
+        // was tapped rather than the first.
+        var jumpOccurrence by remember { mutableIntStateOf(0) }
         val bookmarks by annotations.bookmarks(bookId).collectAsState(initial = emptyList())
         // The word the dictionary sheet is open on, with the language the
         // chapter is written in, as far as its script tells.
@@ -264,6 +296,7 @@ class MdReaderActivity : ComponentActivity() {
                 val progress = db.progress().observe(bookId).firstOrNull()
                 currentId = progress?.chapterId
                 jumpAnchor = progress?.anchor
+                jumpRef = progress?.anchorRef() ?: MdAnchorRef()
                 session?.onReaderReady()
             }
             loaded = true
@@ -283,13 +316,21 @@ class MdReaderActivity : ComponentActivity() {
         }
 
         val current = chapters.firstOrNull { it.chapterId == currentId } ?: chapters.firstOrNull()
-        fun openChapter(target: String, anchor: String? = null, text: String? = null) {
+        fun openChapter(
+            target: String,
+            anchor: String? = null,
+            text: String? = null,
+            ref: MdAnchorRef = MdAnchorRef(),
+            occurrence: Int = 0,
+        ) {
             val id = target.substringBefore('#')
             if (chapters.none { it.chapterId == id }) return
             val fragment = target.substringAfter('#', "")
             currentId = id
             jumpAnchor = anchor ?: fragment.takeIf(String::isNotBlank)?.let { "h:$it" }
             jumpToText = text
+            jumpOccurrence = occurrence
+            jumpRef = ref
             selected = null
             latestPosition = null
         }
@@ -300,6 +341,32 @@ class MdReaderActivity : ComponentActivity() {
         val bookmarkUpdated = stringResource(R.string.md_bookmark_updated)
         val noteSaved = stringResource(R.string.md_note_saved)
 
+        if (deleteConfirm) {
+            AlertDialog(
+                onDismissRequest = { deleteConfirm = false },
+                title = { Text(stringResource(R.string.md_more_delete)) },
+                text = { Text(stringResource(R.string.md_more_delete_detail)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            deleteConfirm = false
+                            scope.launch {
+                                // Rows, files and the shelf row: `forgetBooks` takes
+                                // all three apart, so nothing is left behind for the
+                                // next reconcile to find.
+                                container.mdImporter.forgetBooks(listOf(MdShelfBridge.urlFor(bookId)))
+                                finish()
+                            }
+                        },
+                    ) { Text(stringResource(android.R.string.ok)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteConfirm = false }) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                },
+            )
+        }
         MdReaderScreen(
             state = MdReaderUiState(
                 title = book?.title ?: "",
@@ -315,10 +382,12 @@ class MdReaderActivity : ComponentActivity() {
                 selectionY = selectionY,
                 marks = emptyList(),
                 anchoredMarks = allNotes.filter { it.chapterId == current?.chapterId }.mapNotNull { note ->
-                    note.selectedText?.let { MdVisualMark(note.anchor, it, note.tint) }
+                    note.selectedText?.let { MdVisualMark(note.anchor, it, note.tint, note.anchorRef()) }
                 },
                 jumpToText = jumpToText,
                 jumpAnchor = jumpAnchor,
+                jumpRef = jumpRef,
+                jumpOccurrence = jumpOccurrence,
                 position = bookProgress,
             ),
             selectionLayout = appSettings?.selectionActionLayout ?: SelectionActionLayout.default,
@@ -331,7 +400,7 @@ class MdReaderActivity : ComponentActivity() {
                     val index = chapters.indexOfFirst { it.chapterId == position.chapterId }
                     if (index >= 0) {
                         bookProgress = (index + position.fraction) / chapters.size
-                        reading?.record(position.chapterId, position.anchor, bookProgress)
+                        reading?.record(position.chapterId, position.anchor, bookProgress, position.ref)
                     }
                 }
             },
@@ -356,12 +425,14 @@ class MdReaderActivity : ComponentActivity() {
             },
             onOpenTypography = { showSettings = true },
             onOpenBookInfo = { showBookInfo = true },
+            onDeleteBook = { deleteConfirm = true },
             onOpenImage = { src, alt -> viewedImage = openImage(src, alt, assetDir) },
             onAction = { action ->
                 when (action) {
                     is MdSelectionAction.Selected -> {
                         selected = action.text
                         selectedAnchor = action.anchor
+                        selectedRef = action.ref
                         selectionX = action.x
                         selectionY = action.y
                     }
@@ -369,9 +440,10 @@ class MdReaderActivity : ComponentActivity() {
                         val text = selected
                         if (text != null && current != null) {
                             val anchor = selectedAnchor
+                            val ref = selectedRef
                             scope.launch {
                                 val existing = annotations.existing(bookId, current.chapterId, anchor, "NOTE")
-                                noteFor = NoteTarget(current, text, anchor, existing)
+                                noteFor = NoteTarget(current, text, anchor, existing, ref)
                             }
                         }
                         selected = null
@@ -379,9 +451,12 @@ class MdReaderActivity : ComponentActivity() {
                     is MdSelectionAction.Highlight -> {
                         val text = selected
                         val anchor = selectedAnchor
+                        val ref = selectedRef
                         if (text != null && current != null) {
                             scope.launch {
-                                annotations.saveHighlight(bookId, current.chapterId, current.title, text, action.tint.name, anchor)
+                                annotations.saveHighlight(
+                                    bookId, current.chapterId, current.title, text, action.tint.name, anchor, ref,
+                                )
                                 Toast.makeText(this@MdReaderActivity, highlighted, Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -390,9 +465,10 @@ class MdReaderActivity : ComponentActivity() {
                     MdSelectionAction.Bookmark -> {
                         val text = selected
                         val anchor = if (text != null) selectedAnchor else latestPosition?.anchor
+                        val ref = if (text != null) selectedRef else latestPosition?.ref ?: MdAnchorRef()
                         if (anchor != null && current != null) {
                             scope.launch {
-                                annotations.toggleBookmark(bookId, current.chapterId, current.title, text, anchor)
+                                annotations.toggleBookmark(bookId, current.chapterId, current.title, text, anchor, ref)
                                 Toast.makeText(this@MdReaderActivity, bookmarkUpdated, Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -429,6 +505,7 @@ class MdReaderActivity : ComponentActivity() {
                             // what the passage's meaning leans on.
                             explainer.ask(text, current.markdown)
                             explainAnchor = selectedAnchor
+                            explainRef = selectedRef
                             showExplanation = true
                         }
                         selected = null
@@ -459,7 +536,7 @@ class MdReaderActivity : ComponentActivity() {
                 actions = NoteSheetActions(
                     onEdit = {
                         chapters.firstOrNull { it.chapterId == note.chapterId }?.let { chapter ->
-                            noteFor = NoteTarget(chapter, passage, note.anchor, note)
+                            noteFor = NoteTarget(chapter, passage, note.anchor, note, note.anchorRef())
                         }
                         readNoteId = null
                     },
@@ -484,7 +561,7 @@ class MdReaderActivity : ComponentActivity() {
         }
 
         // Reuse upstream's NoteEditor (pure UI: only takes text/tint/theme, no locator).
-        noteFor?.let { (chapter, passage, anchor, existing) ->
+        noteFor?.let { (chapter, passage, anchor, existing, ref) ->
             NoteEditor(
                 passage = passage,
                 initialNote = existing?.note.orEmpty(),
@@ -496,7 +573,7 @@ class MdReaderActivity : ComponentActivity() {
                 clearRes = R.string.annotation_note_remove,
                 onSave = { note, tint ->
                     scope.launch {
-                        annotations.saveNote(bookId, chapter.chapterId, chapter.title, passage, note, tint?.name, anchor)
+                        annotations.saveNote(bookId, chapter.chapterId, chapter.title, passage, note, tint?.name, anchor, ref)
                         Toast.makeText(this@MdReaderActivity, noteSaved, Toast.LENGTH_SHORT).show()
                     }
                     noteFor = null
@@ -542,6 +619,29 @@ class MdReaderActivity : ComponentActivity() {
                 val baseUrl = appSettings?.dictionaryBaseUrl ?: DictionaryUrl.DEFAULT_BASE_URL
                 DefinitionSheet(
                     word = query.word,
+                    vocabularyAction = { definition, translationLanguage ->
+                        val chapter = current
+                        if (chapter != null) {
+                            val language = vocabularyLanguage(query.language)
+                            val place = MdAnchors.locator(bookId, chapter.chapterId, selectedRef)
+                                ?.toJSON()?.toString()
+                            val occurrence = VocabularyOccurrence(
+                                bookUrl = MdShelfBridge.urlFor(bookId),
+                                bookTitle = book?.title.orEmpty(),
+                                locationKey = vocabularyLocationKey(place ?: "${chapter.chapterId}#$selectedAnchor"),
+                                locator = place,
+                                sentence = vocabularySentence(selectedRef.before, query.word, selectedRef.after, language),
+                                lastSeenAt = 0,
+                            )
+                            VocabularyLookupAction(
+                                repository = container.vocabulary,
+                                lookup = VocabularyLookup(query.word, language, occurrence),
+                                autoSave = appSettings?.vocabularyAutoSave ?: false,
+                                definition = definition,
+                                translationLanguage = translationLanguage,
+                            )
+                        }
+                    },
                     fallbackWords = DefinitionQuery(query.word, language).fallbackWords(),
                     languages = remember(language, pickedLanguage != null) {
                         definitionLookupLanguages(language, pickedLanguage != null)
@@ -594,6 +694,7 @@ class MdReaderActivity : ComponentActivity() {
                                 note = text,
                                 tint = null,
                                 anchor = explainAnchor,
+                                ref = explainRef,
                             )
                             Toast.makeText(this@MdReaderActivity, noteSaved, Toast.LENGTH_SHORT).show()
                         }
@@ -645,8 +746,8 @@ class MdReaderActivity : ComponentActivity() {
         // highlights and notes, in one screen with four tabs — the same shape as
         // the EPUB reader's contents screen.
         showSearch?.let { initial ->
-            MdSearchDialog(chapters, initial, onDismiss = { showSearch = null }) { id, text ->
-                openChapter(id, "search", text)
+            MdSearchDialog(chapters, initial, onDismiss = { showSearch = null }) { id, text, occurrence ->
+                openChapter(id, "search", text, occurrence = occurrence)
                 showSearch = null
             }
         }
@@ -665,11 +766,11 @@ class MdReaderActivity : ComponentActivity() {
                     showContents = false
                 },
                 onBookmarkSelected = { bookmark ->
-                    openChapter(bookmark.chapterId, bookmark.anchor, bookmark.text)
+                    openChapter(bookmark.chapterId, bookmark.anchor, bookmark.text, bookmark.anchorRef())
                     showContents = false
                 },
                 onNoteSelected = { mark ->
-                    openChapter(mark.chapterId, mark.anchor, mark.selectedText)
+                    openChapter(mark.chapterId, mark.anchor, mark.selectedText, mark.anchorRef())
                     if (mark.kind == "NOTE") readNoteId = mark.noteId
                     showContents = false
                 },
@@ -678,6 +779,18 @@ class MdReaderActivity : ComponentActivity() {
                 },
                 onNoteDeleted = { mark ->
                     scope.launch { annotations.deleteNote(mark.noteId) }
+                },
+                onExport = {
+                    shareText(
+                        exportMdNotebookMarkdown(
+                            title = book?.title.orEmpty(),
+                            author = book?.author,
+                            chapters = chapters,
+                            notes = allNotes,
+                            bookmarks = bookmarks,
+                        ),
+                        book?.title,
+                    )
                 },
                 onClose = { showContents = false },
             )

@@ -1758,6 +1758,8 @@
     <string name="md_recap_action">Resumen del capítulo</string>
     <string name="md_chapter_of">Capítulo %1$d de %2$d</string>
     <string name="md_more_recap_detail">Qué dijo este capítulo</string>
+    <string name="md_more_delete">Eliminar este libro</string>
+    <string name="md_more_delete_detail">Elimina el libro y sus anotaciones de este dispositivo</string>
     <string name="md_more_search_detail">Palabras o una frase</string>
     <string name="md_previous_chapter">Capítulo anterior</string>
     <string name="md_next_chapter">Capítulo siguiente</string>

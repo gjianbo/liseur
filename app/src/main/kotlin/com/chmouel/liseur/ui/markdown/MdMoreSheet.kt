@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Subject
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +68,8 @@ internal fun MdMoreSheet(
     onSearch: () -> Unit,
     onBookInfo: () -> Unit,
     onSettings: () -> Unit,
+    /** Takes the book and its marks off this device; there is no undo. */
+    onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -126,6 +130,18 @@ internal fun MdMoreSheet(
                     )
                 }
             }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                MdMoreRow(
+                    icon = Icons.Outlined.DeleteForever,
+                    title = stringResource(R.string.md_more_delete),
+                    subtitle = stringResource(R.string.md_more_delete_detail),
+                    onClick = onDelete,
+                    danger = true,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
                     onClick = onBookInfo,
@@ -161,6 +177,8 @@ private fun MdMoreRow(
     title: String,
     subtitle: String?,
     onClick: () -> Unit,
+    /** Drawn in the error colour: the one row that takes something away. */
+    danger: Boolean = false,
 ) {
     Row(
         modifier = Modifier
@@ -180,7 +198,7 @@ private fun MdMoreRow(
                 imageVector = icon,
                 contentDescription = null,
                 modifier = Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Spacer(Modifier.width(14.dp))
@@ -188,6 +206,7 @@ private fun MdMoreRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
+                color = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

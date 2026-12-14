@@ -1690,6 +1690,8 @@
     <string name="md_recap_action">本章回顾</string>
     <string name="md_chapter_of">第 %1$d 章，共 %2$d 章</string>
     <string name="md_more_recap_detail">这一章讲了什么</string>
+    <string name="md_more_delete">删除这本书</string>
+    <string name="md_more_delete_detail">从设备上删除这本书及其标注</string>
     <string name="md_more_search_detail">找字词或句子</string>
     <string name="md_previous_chapter">上一章</string>
     <string name="md_next_chapter">下一章</string>

@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.chmouel.liseur.data.markdown.MdAnchorRef
 import com.chmouel.liseur.data.markdown.MdHtml
 import com.chmouel.liseur.data.settings.ReaderTheme
 import org.json.JSONArray
@@ -23,12 +24,25 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-internal data class MdPagePosition(val chapterId: String, val anchor: String, val fraction: Double)
-data class MdVisualMark(val anchor: String, val text: String, val tint: String?)
+internal data class MdPagePosition(
+    val chapterId: String,
+    val anchor: String,
+    val fraction: Double,
+    /** The words the position sits on, so it can be found after a re-render. */
+    val ref: MdAnchorRef = MdAnchorRef(),
+)
+
+data class MdVisualMark(
+    val anchor: String,
+    val text: String,
+    val tint: String?,
+    /** The words the mark sits on; empty on marks made before it was stored. */
+    val ref: MdAnchorRef = MdAnchorRef(),
+)
 
 internal class MdWebView(
     private val context: Context,
-    private val onSelection: (String, String, Float, Float) -> Unit,
+    private val onSelection: (text: String, anchor: String, ref: MdAnchorRef, x: Float, y: Float) -> Unit,
     private val onLink: (String) -> Unit,
     private val onPosition: (MdPagePosition) -> Unit,
     /** A tap on the text, not on a link and not clearing a selection: the reader toggles its bars. */
@@ -149,13 +163,17 @@ internal class MdWebView(
                     "swipe" -> onSwipe(json.optBoolean("forward", true))
                     "selection" -> onSelection(
                         json.optString("text"), json.optString("anchor"),
+                        json.toAnchorRef(),
                         json.optDouble("x", 0.0).toFloat(), json.optDouble("y", 0.0).toFloat(),
                     )
                     "position" -> {
                         val chapter = activeChapter ?: return@addWebMessageListener
                         val fraction = json.optDouble("fraction", 0.0)
                         if (fraction.isFinite()) onPosition(
-                            MdPagePosition(chapter, json.optString("anchor"), fraction.coerceIn(0.0, 1.0)),
+                            MdPagePosition(
+                                chapter, json.optString("anchor"), fraction.coerceIn(0.0, 1.0),
+                                json.toAnchorRef(),
+                            ),
                         )
                     }
                 }
@@ -178,6 +196,9 @@ internal class MdWebView(
         jumpTo: String? = null,
         jumpAnchor: String? = null,
         autoSpeed: Int = 0,
+        jumpRef: MdAnchorRef = MdAnchorRef(),
+        /** Which occurrence of [jumpTo] to land on, 0 being the first. */
+        jumpOccurrence: Int = 0,
     ) {
         activeChapter = chapterId
         val nonce = UUID.randomUUID().toString()
@@ -203,8 +224,10 @@ internal class MdWebView(
             append("window.MD_AUTO_SPEED=").append(autoSpeed).append(';')
             append("window.MD_SOURCE_LABEL=").append(quoted(context.getString(com.chmouel.liseur.R.string.about_source))).append(';')
             append("window.MD_TOKEN=").append(quoted(nonce)).append(';')
-            if (!jumpTo.isNullOrBlank()) append("window.MD_SCROLL_PENDING=").append(quoted(jumpTo)).append(';')
+            if (!jumpTo.isNullOrBlank()) append("window.MD_SCROLL_PENDING=").append(quoted(jumpTo))
+                .append(";window.MD_SCROLL_PENDING_AT=").append(jumpOccurrence).append(';')
             if (!jumpAnchor.isNullOrBlank()) append("window.MD_JUMP=").append(quoted(jumpAnchor)).append(';')
+            append("window.MD_JUMP_REF=").append(refJson(jumpRef)).append(';')
             append("</script>")
             for (script in listOf(RENDER_JS, MARKS_JS, TYPOGRAPHY_JS, THEME_JS, LOCATION_JS)) {
                 append(script.replace("<script>", "<script nonce=\"$nonce\">"))
@@ -219,14 +242,15 @@ internal class MdWebView(
         view.evaluateJavascript("window.MD_RANGES=${rangesJson(marks)}; window.MD_APPLY_RANGES?.()", null)
     }
 
-    fun jump(anchor: String, fallbackText: String? = null) {
+    fun jump(anchor: String, fallbackText: String? = null, ref: MdAnchorRef = MdAnchorRef()) {
         view.evaluateJavascript(
-            "window.MD_GO?.(${quoted(anchor)}) || window.MD_FIND?.(${quoted(fallbackText.orEmpty())})",
+            "window.MD_GO?.(${quoted(anchor)}, ${refJson(ref)}) || window.MD_FIND?.(${quoted(fallbackText.orEmpty())})",
             null,
         )
     }
 
-    fun findText(text: String) = view.evaluateJavascript("window.MD_FIND?.(${quoted(text)})", null)
+    fun findText(text: String, occurrence: Int = 0) =
+        view.evaluateJavascript("window.MD_FIND?.(${quoted(text)}, $occurrence)", null)
 
     fun clearSelection() = view.evaluateJavascript("window.getSelection()?.removeAllRanges()", null)
 
@@ -242,9 +266,34 @@ internal class MdWebView(
 
     private fun rangesJson(marks: List<MdVisualMark>): String = JSONArray().apply {
         marks.forEach { mark ->
-            put(JSONObject().put("anchor", mark.anchor).put("text", mark.text).put("tint", mark.tint ?: "YELLOW"))
+            val entry = JSONObject()
+                .put("anchor", mark.anchor)
+                .put("text", mark.text)
+                .put("tint", mark.tint ?: "YELLOW")
+            // Sent only when the mark knows them: a row written before the
+            // anchors existed must not be handed empty strings, or the page
+            // would search for a quote that is not there instead of using the
+            // offset it does have.
+            mark.ref.selector?.let { entry.put("selector", it) }
+            mark.ref.before?.let { entry.put("before", it) }
+            mark.ref.after?.let { entry.put("after", it) }
+            put(entry)
         }
     }.toString().escapeScript()
+
+    /**
+     * The words a page message carries, if it carries any.
+     *
+     * Absent keys and empty strings both mean "none": the page omits them when
+     * the selection had no block around it, and a caller has no use for a
+     * selector of `""`.
+     */
+    private fun JSONObject.toAnchorRef(): MdAnchorRef = MdAnchorRef(
+        selector = optString("selector").takeIf { it.isNotBlank() },
+        before = optString("before").takeIf { it.isNotEmpty() },
+        highlight = optString("highlight").takeIf { it.isNotBlank() },
+        after = optString("after").takeIf { it.isNotEmpty() },
+    )
 
     /**
      * Applies [typography] to the chapter already on screen.
@@ -335,6 +384,22 @@ internal class MdWebView(
         marks.joinToString(separator = ",", prefix = "[", postfix = "]") { quoted(it) }
 
     private fun quoted(text: String): String = JSONObject.quote(text).escapeScript()
+
+    /**
+     * A stored anchor as the page wants it, or the literal `null`.
+     *
+     * `null` rather than `{}`: the page tests it for truthiness, and an empty
+     * object would send it looking for a quote of nothing.
+     */
+    private fun refJson(ref: MdAnchorRef): String {
+        if (ref.isBlank) return "null"
+        val json = JSONObject()
+        ref.selector?.let { json.put("selector", it) }
+        json.put("before", ref.before.orEmpty())
+        json.put("highlight", ref.highlight.orEmpty())
+        json.put("after", ref.after.orEmpty())
+        return json.toString().escapeScript()
+    }
 
     private fun String.escapeScript(): String =
         replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
@@ -779,6 +844,88 @@ internal class MdWebView(
                     return Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,pre,table,details,.mermaid,.math-block'))
                         .filter(function (el) { return !el.closest('svg'); });
                 }
+                /*
+                 * Where a mark sits, in words.
+                 *
+                 * The anchor is a character offset into this rendered chapter,
+                 * and a re-render moves it. The block plus the words on either
+                 * side of the passage is what finds it again afterwards, and it
+                 * is the same four things the EPUB reader keeps
+                 * (ExactLocatorAnchor, reader/progress). See ADR 83.
+                 */
+                var BLOCK_TAGS = {h1:1,h2:1,h3:1,h4:1,h5:1,h6:1,p:1,li:1,pre:1,table:1,details:1};
+                function isBlock(el) {
+                    if (!el || el.nodeType !== 1) return false;
+                    return BLOCK_TAGS[el.localName] === 1 ||
+                        el.classList.contains('mermaid') || el.classList.contains('math-block');
+                }
+                function escapeSelector(value) {
+                    return window.CSS && CSS.escape
+                        ? CSS.escape(value)
+                        : value.replace(/[^a-zA-Z0-9_-]/g, function (ch) { return '\\' + ch; });
+                }
+                // A block's address, built the way the EPUB reader builds one:
+                // an id when it is unique, otherwise a positional chain. The
+                // chain survives a re-render because the Markdown renderer emits
+                // the same elements in the same order for the same source.
+                function selectorOf(element) {
+                    if (element.id) {
+                        var byId = '#' + escapeSelector(element.id);
+                        if (document.querySelectorAll(byId).length === 1) return byId;
+                    }
+                    var parts = [], current = element;
+                    while (current && current !== document.body) {
+                        var part = current.localName;
+                        if (!part) break;
+                        var index = 1, sibling = current;
+                        while ((sibling = sibling.previousElementSibling)) {
+                            if (sibling.localName === current.localName) index++;
+                        }
+                        parts.unshift(part + ':nth-of-type(' + index + ')');
+                        current = current.parentElement;
+                    }
+                    return 'body' + (parts.length ? ' > ' + parts.join(' > ') : '');
+                }
+                function blockOf(node) {
+                    var element = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+                    while (element && element !== root && !isBlock(element)) element = element.parentElement;
+                    return element && element !== root ? element : null;
+                }
+                // The block a selection starts in, and the words around it. A
+                // selection that runs across blocks keeps only the start block's
+                // context; the offset then misses and the quote is not found, so
+                // the reader falls back to searching for the passage itself.
+                function contextOf(range) {
+                    var block = blockOf(range.startContainer);
+                    if (!block) return null;
+                    var before = document.createRange();
+                    before.selectNodeContents(block);
+                    before.setEnd(range.startContainer, range.startOffset);
+                    var after = document.createRange();
+                    after.selectNodeContents(block);
+                    after.setStart(range.endContainer, range.endOffset);
+                    return {
+                        selector: selectorOf(block),
+                        before: Array.from(before.toString()).slice(-32).join(''),
+                        highlight: Array.from(range.toString()).slice(0, 64).join(''),
+                        after: Array.from(after.toString()).slice(0, 32).join('')
+                    };
+                }
+                // The same for a place in a block, at [fraction] down it. A
+                // position has no selection to quote, so it quotes the words
+                // that sit there.
+                function contextAt(block, fraction) {
+                    var cps = Array.from(block.textContent || '');
+                    if (!cps.length) return null;
+                    var at = Math.max(0, Math.min(cps.length - 1, Math.round(cps.length * fraction)));
+                    var start = Math.max(0, at - 16), end = Math.min(cps.length, start + 64);
+                    return {
+                        selector: selectorOf(block),
+                        before: cps.slice(Math.max(0, start - 32), start).join(''),
+                        highlight: cps.slice(start, end).join(''),
+                        after: cps.slice(end, end + 32).join('')
+                    };
+                }
                 function rangeAt(anchor) {
                     var match = /^r:(\d+):(\d+)$/.exec(anchor);
                     if (!match) return null;
@@ -798,36 +945,142 @@ internal class MdWebView(
                     }
                     return null;
                 }
-                function nearby(text) {
+                function nearby(text) { return nearbyAt(text, 0); }
+                /*
+                 * The nth time [text] appears in the chapter, 0 being the first.
+                 *
+                 * A word usually appears more than once, and a search result list
+                 * that names the second one has to arrive at the second one.
+                 * Stepping by one character rather than by the word's length keeps
+                 * this counting the same way the search itself counts, overlaps
+                 * and all.
+                 */
+                function nearbyAt(text, occurrence) {
                     if (!text) return null;
                     var raw = '', nodes = textNodes();
                     for (var node of nodes) raw += node.nodeValue;
-                    var index = raw.toLocaleLowerCase().indexOf(text.toLocaleLowerCase());
-                    return index < 0 ? null : rangeAt('r:' + index + ':' + (index + text.length));
+                    var haystack = raw.toLocaleLowerCase(), needle = text.toLocaleLowerCase();
+                    var index = -1, from = 0;
+                    for (var i = 0; i <= (occurrence || 0); i++) {
+                        index = haystack.indexOf(needle, from);
+                        if (index < 0) return null;
+                        from = index + 1;
+                    }
+                    return rangeAt('r:' + index + ':' + (index + text.length));
+                }
+                /*
+                 * Finds a passage by the words around it, inside its block.
+                 *
+                 * The same three steps the EPUB reader takes
+                 * (ExactLocatorAnchor.verificationScript): query the block,
+                 * indexOf the quote, then map the character offset back onto
+                 * text nodes. It returns a Range rather than a yes/no because a
+                 * highlight has to be painted and a position scrolled to, which
+                 * a boolean cannot do — that is why this is written here instead
+                 * of calling upstream's verify(). See ADR 83.
+                 */
+                function rangeIn(block, startOffset, endOffset) {
+                    var walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+                    var node, consumed = 0, startNode = null, endNode = null;
+                    var startIn = 0, endIn = 0;
+                    while ((node = walker.nextNode())) {
+                        var next = consumed + node.data.length;
+                        if (!startNode && startOffset >= consumed && startOffset <= next) {
+                            startNode = node;
+                            startIn = startOffset - consumed;
+                        }
+                        if (startNode && endOffset >= consumed && endOffset <= next) {
+                            endNode = node;
+                            endIn = endOffset - consumed;
+                            break;
+                        }
+                        consumed = next;
+                    }
+                    if (!startNode || !endNode) return null;
+                    var range = document.createRange();
+                    range.setStart(startNode, startIn);
+                    range.setEnd(endNode, endIn);
+                    return range;
+                }
+                function quoteAt(selector, before, highlight, after) {
+                    if (!selector || !highlight) return null;
+                    var block = null;
+                    try { block = document.querySelector(selector); } catch (e) { return null; }
+                    if (!block) return null;
+                    var text = block.textContent || '';
+                    var start = -1, length = highlight.length;
+                    // The context first: a passage that appears twice in one
+                    // block is only told apart by the words beside it.
+                    var at = text.indexOf((before || '') + highlight + (after || ''));
+                    if (at >= 0) {
+                        start = at + (before || '').length;
+                    } else {
+                        // The block's own text may have changed slightly, so the
+                        // words before and after no longer join up. The passage
+                        // alone is still worth a try; `nearby` is the last resort.
+                        start = text.indexOf(highlight);
+                        if (start < 0) return null;
+                    }
+                    return rangeIn(block, start, start + length);
+                }
+                /*
+                 * The range a mark stands for, in order of how sure each answer is.
+                 *
+                 * The offset is tried first but has to prove itself: after a
+                 * re-render it still resolves — to whatever text now happens to
+                 * sit there — so a range that does not read as the stored passage
+                 * is a miss, not an answer. That check is the whole reason the
+                 * quote is worth storing.
+                 */
+                function rangeFor(anchor, selector, before, highlight, after) {
+                    var range = rangeAt(anchor);
+                    if (range) {
+                        var seen = range.toString().trim();
+                        if (!highlight || seen === highlight.trim()) return range;
+                    }
+                    if (selector && highlight) {
+                        var quoted = quoteAt(selector, before, highlight, after);
+                        if (quoted) return quoted;
+                    }
+                    return nearby(highlight);
                 }
                 function reveal(rect) {
                     if (!rect || (!rect.height && !rect.width)) return false;
                     window.scrollTo(0, window.scrollY + rect.top - 20);
                     return true;
                 }
-                window.MD_FIND = function (text) {
-                    var range = nearby(text);
+                window.MD_FIND = function (text, occurrence) {
+                    var range = nearbyAt(text, occurrence);
                     return range ? reveal(range.getBoundingClientRect()) : false;
                 };
-                window.MD_GO = function (anchor) {
+                window.MD_GO = function (anchor, ref) {
+                    // The words first when there are any: they survive the
+                    // re-render that moves every offset in the chapter. A mark
+                    // made before they were stored has none, and falls through
+                    // to exactly the old behaviour.
+                    function byQuote() {
+                        return ref && ref.selector && ref.highlight
+                            ? quoteAt(ref.selector, ref.before, ref.highlight, ref.after)
+                            : null;
+                    }
                     if (anchor.indexOf('h:') === 0) {
                         var heading;
                         try { heading = document.getElementById(decodeURIComponent(anchor.slice(2))); } catch (e) {}
                         return heading ? reveal(heading.getBoundingClientRect()) : false;
                     }
                     if (anchor.indexOf('b:') === 0) {
+                        var quoted = byQuote();
+                        if (quoted) return reveal(quoted.getBoundingClientRect());
                         var parts = anchor.split(':'), block = blocks()[Number(parts[1])];
                         if (!block) return false;
                         var rect = block.getBoundingClientRect();
                         window.scrollTo(0, window.scrollY + rect.top + rect.height * Number(parts[2]));
                         return true;
                     }
-                    var range = rangeAt(anchor);
+                    var range = rangeFor(
+                        anchor,
+                        ref && ref.selector, ref && ref.before, ref && ref.highlight, ref && ref.after
+                    );
                     if (!range) return false;
                     var element = range.startContainer.parentElement;
                     while (element) {
@@ -842,7 +1095,11 @@ internal class MdWebView(
                     var highlights = {};
                     colors.forEach(function (color) { highlights[color] = new Highlight(); });
                     (window.MD_RANGES || []).forEach(function (mark) {
-                        var range = rangeAt(mark.anchor) || nearby(mark.text);
+                        // Offset, then the words, then a search of the whole
+                        // chapter. A mark made before the words were stored has
+                        // no selector and starts at the last one, as it always
+                        // did.
+                        var range = rangeFor(mark.anchor, mark.selector, mark.before, mark.text, mark.after);
                         if (range) (highlights[mark.tint.toLowerCase()] || highlights.yellow).add(range);
                     });
                     colors.forEach(function (color) { CSS.highlights.set('md-' + color, highlights[color]); });
@@ -864,10 +1121,21 @@ internal class MdWebView(
                         offset += node.length;
                     }
                     var rect = range.getBoundingClientRect();
-                    if (start !== undefined) send({
-                        type:'selection',text:selection.toString().slice(0, 20000),anchor:'r:' + start + ':' + end,
-                        x:rect.left + rect.width / 2,y:rect.bottom
-                    });
+                    if (start !== undefined) {
+                        var message = {
+                            type:'selection',text:selection.toString().slice(0, 20000),
+                            anchor:'r:' + start + ':' + end,
+                            x:rect.left + rect.width / 2,y:rect.bottom
+                        };
+                        var context = contextOf(range);
+                        if (context) {
+                            message.selector = context.selector;
+                            message.before = context.before;
+                            message.highlight = context.highlight;
+                            message.after = context.after;
+                        }
+                        send(message);
+                    }
                 });
                 root.addEventListener('click', function (event) {
                     // A picture opens full screen, the way the EPUB reader's do; it is
@@ -948,11 +1216,25 @@ internal class MdWebView(
                     var candidates = blocks(), index = candidates.findIndex(function (el) {
                         return el.getBoundingClientRect().bottom > 1;
                     });
-                    var rect = (candidates[index] || root).getBoundingClientRect();
+                    var block = candidates[index] || root;
+                    var rect = block.getBoundingClientRect();
                     var offset = rect.height > 0 ? Math.max(0, Math.min(1, -rect.top / rect.height)) : 0;
                     var max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-                    send({type:'position',anchor:'b:' + Math.max(index,0) + ':' + offset.toFixed(6),
-                        fraction: max > 0 ? Math.min(1, window.scrollY / max) : 0});
+                    var message = {
+                        type:'position',anchor:'b:' + Math.max(index,0) + ':' + offset.toFixed(6),
+                        fraction: max > 0 ? Math.min(1, window.scrollY / max) : 0
+                    };
+                    // Where the reader is, in words, so a re-rendered chapter
+                    // still opens here. No block means the position is the top
+                    // of the chapter, which the offset already says.
+                    var context = block === root ? null : contextAt(block, offset);
+                    if (context) {
+                        message.selector = context.selector;
+                        message.before = context.before;
+                        message.highlight = context.highlight;
+                        message.after = context.after;
+                    }
+                    send(message);
                 };
                 var scrollTimer = 0;
                 window.addEventListener('scroll', function () {
@@ -977,7 +1259,7 @@ internal class MdWebView(
                 Promise.resolve(window.MD_RENDERED).catch(function () {}).then(function () {
                     window.MD_APPLY_RANGES();
                     requestAnimationFrame(function () {
-                        if (window.MD_JUMP) window.MD_GO(window.MD_JUMP) || window.MD_FIND(window.MD_SCROLL_PENDING);
+                        if (window.MD_JUMP) window.MD_GO(window.MD_JUMP, window.MD_JUMP_REF) || window.MD_FIND(window.MD_SCROLL_PENDING, window.MD_SCROLL_PENDING_AT);
                         ready = true;
                         window.MD_REPORT();
                     });

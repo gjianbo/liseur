@@ -44,12 +44,14 @@ class MdAnnotationRepository(private val db: MdDatabase) {
         note: String,
         tint: String?,
         anchor: String,
+        /** The block and the words around the passage; empty when the page could not say. */
+        ref: MdAnchorRef = MdAnchorRef(),
     ) {
         val existing = existing(bookId, chapterId, anchor, "NOTE")
         if (note.isBlank()) {
             if (existing != null) {
                 db.notes().delete(existing.noteId)
-                saveHighlight(bookId, chapterId, chapterTitle, selected, tint ?: existing.tint, anchor)
+                saveHighlight(bookId, chapterId, chapterTitle, selected, tint ?: existing.tint, anchor, ref)
             }
             return
         }
@@ -66,6 +68,12 @@ class MdAnnotationRepository(private val db: MdDatabase) {
                 chapter = chapterTitle,
                 createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                 updatedAt = System.currentTimeMillis(),
+                // An edit made from the notebook has no page behind it, so it
+                // arrives with no words; keeping the stored ones is what stops
+                // rewriting a note from making it un-findable after a re-render.
+                selector = ref.selector ?: existing?.selector,
+                quoteBefore = ref.before ?: existing?.quoteBefore,
+                quoteAfter = ref.after ?: existing?.quoteAfter,
             ),
         )
     }
@@ -77,6 +85,7 @@ class MdAnnotationRepository(private val db: MdDatabase) {
         selected: String,
         tint: String?,
         anchor: String,
+        ref: MdAnchorRef = MdAnchorRef(),
     ) {
         val existing = existing(bookId, chapterId, anchor, "HIGHLIGHT")
         db.notes().upsert(
@@ -92,6 +101,9 @@ class MdAnnotationRepository(private val db: MdDatabase) {
                 chapter = chapterTitle,
                 createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                 updatedAt = System.currentTimeMillis(),
+                selector = ref.selector ?: existing?.selector,
+                quoteBefore = ref.before ?: existing?.quoteBefore,
+                quoteAfter = ref.after ?: existing?.quoteAfter,
             ),
         )
     }
@@ -102,6 +114,7 @@ class MdAnnotationRepository(private val db: MdDatabase) {
         chapterTitle: String?,
         selected: String?,
         anchor: String,
+        ref: MdAnchorRef = MdAnchorRef(),
     ) {
         // Bookmark upsert is idempotent on (book, chapter, anchor); a second
         // tap clears it, so the ribbon behaves like a toggle.
@@ -117,6 +130,9 @@ class MdAnnotationRepository(private val db: MdDatabase) {
                     // and a list of hashes cannot be read or scrolled back to.
                     text = selected,
                     chapter = chapterTitle,
+                    selector = ref.selector,
+                    quoteBefore = ref.before,
+                    quoteAfter = ref.after,
                 ),
             )
         }

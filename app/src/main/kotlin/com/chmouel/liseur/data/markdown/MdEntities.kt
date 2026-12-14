@@ -115,6 +115,20 @@ data class MdProgress(
     @ColumnInfo(name = "chapter_id") val chapterId: String,
     val anchor: String?,
     @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis(),
+    /**
+     * Where the passage was, in words.
+     *
+     * [anchor] is a character offset into the rendered chapter, which is right
+     * until the chapter is rendered again — a renderer change or a repair
+     * re-import moves it. These four are the block and the words around the
+     * position, so it can be found again after the offsets have moved. Null on
+     * rows written before they were stored, and those still restore on the
+     * offset alone.
+     */
+    val selector: String? = null,
+    @ColumnInfo(name = "quote_before") val quoteBefore: String? = null,
+    @ColumnInfo(name = "quote_highlight") val quoteHighlight: String? = null,
+    @ColumnInfo(name = "quote_after") val quoteAfter: String? = null,
 )
 
 /** A bookmark: a chapter plus a stable anchor. */
@@ -146,6 +160,10 @@ data class MdBookmark(
     val text: String? = null,
     /** The chapter's title when the ribbon was placed, so the list needs no join. */
     val chapter: String? = null,
+    /** The block and the words around it; see [MdProgress.selector]. */
+    val selector: String? = null,
+    @ColumnInfo(name = "quote_before") val quoteBefore: String? = null,
+    @ColumnInfo(name = "quote_after") val quoteAfter: String? = null,
 )
 
 /** What the reader marked: a paragraph note or a highlight. */
@@ -175,6 +193,14 @@ data class MdNote(
     val chapter: String? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis(),
+    /**
+     * The block and the words around the passage; see [MdProgress.selector].
+     *
+     * The highlight itself is [selectedText], so it is not repeated here.
+     */
+    val selector: String? = null,
+    @ColumnInfo(name = "quote_before") val quoteBefore: String? = null,
+    @ColumnInfo(name = "quote_after") val quoteAfter: String? = null,
 )
 
 @Dao

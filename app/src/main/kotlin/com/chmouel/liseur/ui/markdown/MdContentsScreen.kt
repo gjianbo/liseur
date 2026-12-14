@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -68,6 +69,7 @@ fun MdContentsScreen(
     onNoteSelected: (MdNote) -> Unit,
     onBookmarkDeleted: (MdBookmark) -> Unit,
     onNoteDeleted: (MdNote) -> Unit,
+    onExport: () -> Unit,
     onClose: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -87,6 +89,17 @@ fun MdContentsScreen(
                 navigationIcon = {
                     IconButton(onClose) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+                    }
+                },
+                actions = {
+                    // The same rule the EPUB contents screen uses: nothing to
+                    // export from the table of contents, and nothing to export
+                    // when nothing has been marked.
+                    val marked = bookmarks.isNotEmpty() || highlights.isNotEmpty() || notes.isNotEmpty()
+                    if (marked && tab != 0) {
+                        IconButton(onClick = onExport) {
+                            Icon(Icons.Outlined.Share, stringResource(R.string.annotation_export))
+                        }
                     }
                 },
             )

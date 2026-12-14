@@ -157,6 +157,8 @@ internal fun MdReaderScreen(
     onOpenContents: () -> Unit,
     onOpenTypography: () -> Unit,
     onOpenBookInfo: () -> Unit,
+    /** Deletes the book and its marks from this device. */
+    onDeleteBook: () -> Unit,
     /** A tapped picture, by its source in the page and its alternative text. */
     onOpenImage: (String, String) -> Unit,
     onOpenSearch: () -> Unit,
@@ -356,9 +358,9 @@ internal fun MdReaderScreen(
                 val web = remember(context) {
                     MdWebView(
                         context,
-                        onSelection = { text, anchor, x, y ->
+                        onSelection = { text, anchor, ref, x, y ->
                             if (text.isBlank()) currentAction(MdSelectionAction.Dismiss)
-                            else currentAction(MdSelectionAction.Selected(text, anchor, x, y))
+                            else currentAction(MdSelectionAction.Selected(text, anchor, x, y, ref))
                         },
                         onLink = { currentLink(it) },
                         onPosition = { position ->
@@ -462,7 +464,8 @@ internal fun MdReaderScreen(
                     val current = latestState
                     initialJump = current.jumpAnchor to current.jumpToText
                     web.load(current.currentChapterId, html, current.assetDir, current.theme, current.typography,
-                        current.marks, current.anchoredMarks, current.jumpToText, current.jumpAnchor, auto)
+                        current.marks, current.anchoredMarks, current.jumpToText, current.jumpAnchor, auto,
+                        current.jumpRef, current.jumpOccurrence)
                     loaded = current.pageKey
                     web.setAutoScroll(auto)
                 }
@@ -470,11 +473,11 @@ internal fun MdReaderScreen(
                 LaunchedEffect(state.typography) { web.applyTypography(state.typography) }
                 LaunchedEffect(state.marks) { web.applyMarks(state.marks) }
                 LaunchedEffect(state.anchoredMarks) { web.applyRanges(state.anchoredMarks) }
-                LaunchedEffect(state.jumpAnchor, state.jumpToText) {
+                LaunchedEffect(state.jumpAnchor, state.jumpToText, state.jumpOccurrence) {
                     val target = state.jumpAnchor to state.jumpToText
                     if (loaded == state.pageKey && target != initialJump) {
-                        if (target.first != null) web.jump(target.first!!, target.second)
-                        else target.second?.let(web::findText)
+                        if (target.first != null) web.jump(target.first!!, target.second, state.jumpRef)
+                        else target.second?.let { web.findText(it, state.jumpOccurrence) }
                     }
                     initialJump = null
                 }
@@ -546,6 +549,7 @@ internal fun MdReaderScreen(
             onRecap = { menuOpen = false; onOpenRecap() },
             onSearch = { menuOpen = false; onOpenSearch() },
             onBookInfo = { menuOpen = false; onOpenBookInfo() },
+            onDelete = { menuOpen = false; onDeleteBook() },
             onSettings = { menuOpen = false; onOpenTypography() },
             onDismiss = { menuOpen = false },
         )

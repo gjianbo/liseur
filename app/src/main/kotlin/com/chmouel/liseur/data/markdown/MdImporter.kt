@@ -101,6 +101,36 @@ class MdImporter(
         data class Fail(val reason: String) : Result()
     }
 
+    /**
+     * Takes a removed book's content apart: its rows, then its files.
+     *
+     * Called once the shelf row is already gone (`BookRemoval.onBooksForgotten`),
+     * so a failure here leaves a book nobody can reach rather than one that is
+     * listed and cannot be opened — the next reconcile prunes the former.
+     *
+     * Only Markdown urls are looked at, and only a directory inside our own
+     * storage is removed: `rootPath` is data, and data can be wrong.
+     */
+    suspend fun forgetBooks(urls: List<String>) {
+        val ids = urls.mapNotNull { url ->
+            url.takeIf { MdShelfBridge.isMarkdownUrl(it) }?.removePrefix(MdShelfBridge.URL_PREFIX)
+        }
+        if (ids.isEmpty()) return
+        importLock.withLock {
+            val root = storage.canonicalFile
+            for (id in ids) {
+                db.books().get(id)?.rootPath?.let { path ->
+                    val directory = File(path).canonicalFile
+                    if (directory.path.startsWith(root.path + File.separator)) directory.deleteRecursively()
+                }
+                db.books().delete(id)
+                // The shelf row too, so the book leaves the library in the same
+                // breath. Idempotent: BookRemoval may already have deleted it.
+                bridge.unregister(id)
+            }
+        }
+    }
+
     suspend fun reconcileShelf() = importLock.withLock {
         repairLocked()
         val books = db.books().list()
