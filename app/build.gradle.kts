@@ -74,6 +74,14 @@ android {
                 // v3 records the signing lineage, which is what makes
                 // rotating this key possible later without breaking updates.
                 enableV3Signing = true
+                // Android 7+ installs from v2/v3 alone, so AGP leaves the JAR
+                // signature out when minSdk is 24 or higher. Some Chinese
+                // installers still read the certificate with the legacy
+                // GET_SIGNATURES API, which only sees a v1 (JAR) signature —
+                // an APK without one shows up there as "签名来源不明". It
+                // costs a few hundred KB and no device needs it, but the
+                // installer on a Honor phone does.
+                enableV1Signing = true
             }
         }
     }
