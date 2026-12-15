@@ -1,9 +1,13 @@
 package com.chmouel.liseur.ui.markdown
 
 import com.chmouel.liseur.data.markdown.MdChapter
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * What a search result says, and where tapping it lands.
@@ -12,6 +16,8 @@ import org.junit.Test
  * a chapter open the second hit rather than the first, and it only works if this
  * counting matches the page's own `MD_FIND`.
  */
+@Config(sdk = [35], application = android.app.Application::class)
+@RunWith(RobolectricTestRunner::class)
 class MdSearchTest {
 
     private fun chapter(id: String, title: String, html: String, order: Int = 0) = MdChapter(
@@ -31,7 +37,7 @@ class MdSearchTest {
             chapter("c1", "One", "<p>开头一段。这里有原来的句子，后面还有话。</p>"),
         )
 
-        val hits = searchChapters(chapters, "原来的句子")
+        val hits = runBlocking { searchChapters(chapters, "原来的句子") }
 
         assertEquals(1, hits.size)
         assertEquals("c1", hits.single().chapterId)
@@ -51,7 +57,7 @@ class MdSearchTest {
             ),
         )
 
-        val hits = searchChapters(chapters, "原来的句子")
+        val hits = runBlocking { searchChapters(chapters, "原来的句子") }
 
         assertEquals(2, hits.size)
         assertEquals(listOf(0, 1), hits.map { it.occurrence })
@@ -63,7 +69,7 @@ class MdSearchTest {
     fun `case is ignored`() {
         val chapters = listOf(chapter("c1", "One", "<p>The Anchor and the anchor</p>"))
 
-        val hits = searchChapters(chapters, "ANCHOR")
+        val hits = runBlocking { searchChapters(chapters, "ANCHOR") }
 
         assertEquals(2, hits.size)
     }
@@ -75,7 +81,7 @@ class MdSearchTest {
             chapter("c2", "Two", "<p>needle</p>", order = 1),
         )
 
-        val hits = searchChapters(chapters, "needle")
+        val hits = runBlocking { searchChapters(chapters, "needle") }
 
         assertEquals(listOf("c1", "c2"), hits.map { it.chapterId })
         assertEquals(listOf(0, 0), hits.map { it.occurrence })
@@ -85,8 +91,8 @@ class MdSearchTest {
     fun `a blank query finds nothing`() {
         val chapters = listOf(chapter("c1", "One", "<p>anything</p>"))
 
-        assertTrue(searchChapters(chapters, "").isEmpty())
-        assertTrue(searchChapters(chapters, "   ").isEmpty())
+        assertTrue(runBlocking { searchChapters(chapters, "") }.isEmpty())
+        assertTrue(runBlocking { searchChapters(chapters, "   ") }.isEmpty())
     }
 
     @Test
@@ -94,7 +100,7 @@ class MdSearchTest {
         val body = (1..20).joinToString(" ") { "hit$it" }
         val chapters = listOf(chapter("c1", "One", "<p>$body</p>"))
 
-        val hits = searchChapters(chapters, "hit", limit = 5)
+        val hits = runBlocking { searchChapters(chapters, "hit", limit = 5) }
 
         assertEquals(5, hits.size)
     }
@@ -103,7 +109,7 @@ class MdSearchTest {
     fun `a snippet at the very start has no leading ellipsis`() {
         val chapters = listOf(chapter("c1", "One", "<p>needle then a lot of words follow it here</p>"))
 
-        val snippet = searchChapters(chapters, "needle").single().snippet
+        val snippet = runBlocking { searchChapters(chapters, "needle") }.single().snippet
 
         assertTrue(snippet.startsWith("needle"))
         assertTrue(snippet.endsWith("…"))
@@ -117,9 +123,22 @@ class MdSearchTest {
             chapter("c1", "One", "<p>重复的句子。</p><p>别的。</p><p>重复的句子。</p>"),
         )
 
-        val hits = searchChapters(chapters, "重复的句子")
+        val hits = runBlocking { searchChapters(chapters, "重复的句子") }
 
         assertEquals(2, hits.size)
         assertEquals(listOf(0, 1), hits.map { it.occurrence })
+    }
+
+    @Test
+    fun `an overlapping match keeps the occurrence the page counts`() {
+        // Readium's search returns non-overlapping matches; MD_FIND steps one
+        // character at a time. In "aaaa" the second match starts at index 2,
+        // which the page calls occurrence 2 — not 1.
+        val chapters = listOf(chapter("c1", "One", "<p>aaaa</p>"))
+
+        val hits = runBlocking { searchChapters(chapters, "aa") }
+
+        assertEquals(2, hits.size)
+        assertEquals(listOf(0, 2), hits.map { it.occurrence })
     }
 }
