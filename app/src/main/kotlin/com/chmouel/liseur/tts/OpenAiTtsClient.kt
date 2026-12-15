@@ -230,6 +230,7 @@ class OpenAiTtsClient(
         instructions: String? = null,
     ): SpeechAudio {
         if (GradiumTts.isGradium(base)) return gradiumSpeak(base, apiKey, text, voice)
+        if (XiaomiTts.isXiaomi(base)) return xiaomiSpeak(base, apiKey, text, voice, model)
         val key = base to model
         if (key in mp3Models) return decode(speak(base, apiKey, text, voice, model, instructions, MP3).orThrow(), MP3)
         return when (val reply = speak(base, apiKey, text, voice, model, instructions, WAV)) {
@@ -282,6 +283,8 @@ class OpenAiTtsClient(
     suspend fun listVoices(base: HttpUrl, apiKey: String?, model: String?): List<SpeechVoice> {
         val named = model?.takeIf { it.isNotBlank() }
         if (GradiumTts.isGradium(base)) return gradiumVoices(base, apiKey)
+        // Xiaomi has no voice list: its preset voices are the ones its documentation names.
+        if (XiaomiTts.isXiaomi(base)) return XiaomiTts.VOICES
         if (OpenAiTts.isOpenAi(base)) return OpenAiTts.openAiVoices(named).map(::SpeechVoice)
         voiceList(base, apiKey)?.let { return it.map(::SpeechVoice) }
         val description = named?.let { OpenAiTts.modelDescription(base, it) }
@@ -305,6 +308,19 @@ class OpenAiTtsClient(
      */
     suspend fun models(base: HttpUrl, apiKey: String?): List<SpeechModel> {
         if (GradiumTts.isGradium(base)) return GRADIUM_MODELS
+        if (!XiaomiTts.isXiaomi(base)) return listedModels(base, apiKey)
+        // Xiaomi knows its speech models; a server that lists none, or has no
+        // list at all, still offers them, so a saved setup reads with only a key.
+        val listed = try {
+            listedModels(base, apiKey)
+        } catch (e: SpeechError.Service) {
+            if (e.code == 404 || e.code == 405) return XiaomiTts.models() else throw e
+        }
+        return listed.ifEmpty { XiaomiTts.models() }
+    }
+
+    /** The models a server lists, asked for speech ones first. Throws [SpeechError]. */
+    private suspend fun listedModels(base: HttpUrl, apiKey: String?): List<SpeechModel> {
         val speech = base.newBuilder().addPathSegment("models").addQueryParameter("output_modalities", "speech").build()
         return try {
             execute(request(speech, apiKey).get().build()) { modelList(it, base) }
@@ -324,6 +340,9 @@ class OpenAiTtsClient(
             gradiumVoices(base, apiKey)
             return GRADIUM_MODELS
         }
+        // Checked by its model list, which it may not have: a 404 there is a
+        // server that answered, and one it refuses still fails on the key.
+        if (XiaomiTts.isXiaomi(base)) return models(base, apiKey)
         return execute(request(base, "models", apiKey).get().build()) {
             if (!it.isSuccessful) throw errorFor(it)
             modelList(it, base)
@@ -384,6 +403,40 @@ class OpenAiTtsClient(
             source.buffer.readByteArray()
         }
         return withContext(Dispatchers.Default) {
+            if (!WavPcm.isWav(bytes)) throw SpeechError.InvalidResponse("unexpected format")
+            try {
+                SpeechAudio(WavPcm.toSpeechPcm(bytes))
+            } catch (e: SpeechError) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw SpeechError.InvalidResponse("undecodable audio")
+            }
+        }
+    }
+
+    /**
+     * Xiaomi's speech: its chat route, answered with a WAV inside the JSON,
+     * base64 under `choices[0].message.audio.data` (see [XiaomiTts]).
+     * One request per sentence, as every server here, and no format
+     * fallback: what it answers is read, not asked twice.
+     */
+    private suspend fun xiaomiSpeak(
+        base: HttpUrl,
+        apiKey: String?,
+        text: String,
+        voice: String,
+        model: String,
+    ): SpeechAudio {
+        val body = XiaomiTts.body(text, voice, model).toString()
+        val request = request(XiaomiTts.chatUrl(base), apiKey, xiaomi = true).post(body.toRequestBody(JSON)).build()
+        val envelope = execute(request) { response ->
+            if (!response.isSuccessful) throw errorFor(response)
+            boundedText(response, MAX_ENVELOPE_BYTES) ?: throw SpeechError.InvalidResponse("response too large")
+        }
+        return withContext(Dispatchers.Default) {
+            val bytes = XiaomiTts.audio(envelope)
             if (!WavPcm.isWav(bytes)) throw SpeechError.InvalidResponse("unexpected format")
             try {
                 SpeechAudio(WavPcm.toSpeechPcm(bytes))
@@ -489,13 +542,18 @@ class OpenAiTtsClient(
     private fun request(base: HttpUrl, path: String, apiKey: String?, gradium: Boolean = false): Request.Builder =
         request(base.newBuilder().addPathSegments(path).build(), apiKey, gradium)
 
-    private fun request(url: HttpUrl, apiKey: String?, gradium: Boolean = false): Request.Builder {
+    private fun request(url: HttpUrl, apiKey: String?, gradium: Boolean = false, xiaomi: Boolean = false): Request.Builder {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
         if (apiKey.isNullOrBlank()) return builder
         try {
-            if (gradium) builder.header("x-api-key", apiKey) else builder.header("Authorization", "Bearer $apiKey")
+            when {
+                gradium -> builder.header("x-api-key", apiKey)
+                // Xiaomi names the key in its own header; OpenAI's form is sent beside it, as it takes both.
+                xiaomi -> builder.header("api-key", apiKey).header("Authorization", "Bearer $apiKey")
+                else -> builder.header("Authorization", "Bearer $apiKey")
+            }
         } catch (_: IllegalArgumentException) {
             // A pasted line break or non-ASCII character; OkHttp's message
             // would repeat the key, so it is not kept as the cause.

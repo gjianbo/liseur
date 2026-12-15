@@ -39,6 +39,8 @@ internal object SpeechServerPresets {
         SpeechServerPreset(R.string.speech_preset_mistral, "https://api.mistral.ai/v1", keyUrl = "https://console.mistral.ai/api-keys"),
         SpeechServerPreset(R.string.speech_preset_groq, "https://api.groq.com/openai/v1", keyUrl = "https://console.groq.com/keys"),
         SpeechServerPreset(R.string.speech_preset_together, "https://api.together.ai/v1", keyUrl = "https://api.together.xyz/settings/api-keys"),
+        // Xiaomi's own route: its address, models, voices and wording are in XiaomiTts.
+        SpeechServerPreset(R.string.speech_preset_xiaomi, XiaomiTts.BASE_URL, keyUrl = XiaomiTts.KEY_URL),
         SpeechServerPreset(R.string.speech_preset_gradium, "https://api.gradium.ai/api", keyUrl = GRADIUM_KEYS, group = R.string.speech_preset_gradium),
         SpeechServerPreset(R.string.speech_preset_gradium_eu, "https://eu.api.gradium.ai/api", keyUrl = GRADIUM_KEYS, group = R.string.speech_preset_gradium),
         SpeechServerPreset(R.string.speech_preset_gradium_us, "https://us.api.gradium.ai/api", keyUrl = GRADIUM_KEYS, group = R.string.speech_preset_gradium),

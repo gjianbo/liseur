@@ -1555,6 +1555,7 @@
     <string name="speech_preset_mistral" translatable="false">Mistral</string>
     <string name="speech_preset_groq" translatable="false">Groq</string>
     <string name="speech_preset_together" translatable="false">Together AI</string>
+    <string name="speech_preset_xiaomi" translatable="false">Xiaomi MiMo</string>
     <string name="speech_preset_gradium" translatable="false">Gradium</string>
     <string name="speech_preset_gradium_eu" translatable="false">Gradium (EU)</string>
     <string name="speech_preset_gradium_us" translatable="false">Gradium (US)</string>

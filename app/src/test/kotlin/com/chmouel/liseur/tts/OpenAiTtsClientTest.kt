@@ -1,6 +1,7 @@
 package com.chmouel.liseur.tts
 
 import java.net.InetAddress
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -930,4 +931,79 @@ class OpenAiTtsClientTest {
         // No MP3 fallback: one request per sentence.
         assertEquals(5, server.requestCount)
     }
+
+    private val xiaomi: HttpUrl get() = OpenAiTts.baseUrl(XiaomiTts.BASE_URL)!!
+
+    /** Xiaomi's answer to a chat completion: the speech as a WAV, base64 under `choices[0].message.audio.data`. */
+    private fun xiaomiAnswer(wav: ByteArray) =
+        """{"id":"1","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"",""" +
+            """"audio":{"id":"a","data":"${Base64.getEncoder().encodeToString(wav)}","transcript":null}}}]}"""
+
+    private val json = okhttp3.Headers.headersOf("Content-Type", "application/json")
+
+    @Test
+    fun `xiaomi speaks a chat completion, with the style in the user turn and the sentence in the assistant's`(): Unit = runBlocking {
+        val wav = WavPcmTest.wav(rate = 24_000, channels = 1, data = byteArrayOf(1, 0, 2, 0))
+        server.enqueue(MockResponse(body = xiaomiAnswer(wav), headers = json))
+
+        val audio = clientFor("api.xiaomimimo.com")
+            .synthesize(xiaomi, "sk-key", "Bonjour le monde.", "冰糖", XiaomiTts.MODEL)
+
+        assertArrayEquals(byteArrayOf(1, 0, 2, 0), audio.pcm)
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/v1/chat/completions", request.url.encodedPath)
+        assertEquals("sk-key", request.headers["api-key"])
+        assertEquals("Bearer sk-key", request.headers["Authorization"])
+        val body = JSONObject(request.body!!.utf8())
+        assertEquals(XiaomiTts.MODEL, body.getString("model"))
+        val messages = body.getJSONArray("messages")
+        assertEquals("user", messages.getJSONObject(0).getString("role"))
+        assertEquals(XiaomiTts.STYLE, messages.getJSONObject(0).getString("content"))
+        assertEquals("assistant", messages.getJSONObject(1).getString("role"))
+        assertEquals("Bonjour le monde.", messages.getJSONObject(1).getString("content"))
+        assertEquals("wav", body.getJSONObject("audio").getString("format"))
+        assertEquals("冰糖", body.getJSONObject("audio").getString("voice"))
+    }
+
+    @Test
+    fun `xiaomi is read with only a key, its own models and voices standing in for a list it may not have`(): Unit = runBlocking {
+        val client = clientFor("api.xiaomimimo.com")
+        server.enqueue(MockResponse(code = 404, body = """{"detail":"Not Found"}"""))
+
+        assertEquals(XiaomiTts.MODELS.map { SpeechModel(it, speech = true) }, client.models(xiaomi, "k"))
+        assertEquals("/v1/models", server.takeRequest().url.encodedPath)
+
+        // No voice list is asked: the voices its documentation names are the ones offered.
+        assertEquals(XiaomiTts.VOICES, client.listVoices(xiaomi, "k", XiaomiTts.MODEL))
+        assertEquals(1, server.requestCount)
+
+        // A model list it does not serve is a server that answered; a key it refuses is still a refusal.
+        server.enqueue(MockResponse(code = 404, body = """{"detail":"Not Found"}"""))
+        assertEquals(XiaomiTts.MODELS.map { SpeechModel(it, speech = true) }, client.allModels(xiaomi, "k"))
+        server.enqueue(MockResponse(code = 401))
+        expect<SpeechError.InvalidKey> { client.allModels(xiaomi, "k") }
+    }
+
+    @Test
+    fun `a xiaomi setup with no model or voice speaks with its defaults, and a text-only answer is not speech`(): Unit = runBlocking {
+        val client = clientFor("api.xiaomimimo.com")
+        server.enqueue(MockResponse(body = xiaomiAnswer(WavPcmTest.wav(24_000, 1, byteArrayOf(1, 0))), headers = json))
+
+        client.synthesize(xiaomi, "k", "t", "", "")
+
+        val body = JSONObject(server.takeRequest().body!!.utf8())
+        assertEquals(XiaomiTts.MODEL, body.getString("model"))
+        assertEquals(XiaomiTts.DEFAULT_VOICE, body.getJSONObject("audio").getString("voice"))
+
+        server.enqueue(MockResponse(body = """{"choices":[{"message":{"role":"assistant","content":"hello"}}]}""", headers = json))
+        expect<SpeechError.InvalidResponse> { client.synthesize(xiaomi, "k", "t", "v", XiaomiTts.MODEL) }
+        server.enqueue(MockResponse(code = 400, body = """{"error":{"message":"voice not found"}}"""))
+        expect<SpeechError.InvalidVoice> { client.synthesize(xiaomi, "k", "t", "v", XiaomiTts.MODEL) }
+        server.enqueue(MockResponse(code = 401))
+        expect<SpeechError.InvalidKey> { client.synthesize(xiaomi, "k", "t", "v", XiaomiTts.MODEL) }
+        server.enqueue(MockResponse(code = 429))
+        expect<SpeechError.RateLimited> { client.synthesize(xiaomi, "k", "t", "v", XiaomiTts.MODEL) }
+    }
 }
+

@@ -1496,6 +1496,15 @@ changing reader behavior.
     500 body matching `error from server 1008` is a refused key. Nothing
     outside the client branches on the host; see
     `docs/adr/0062-gradium-through-the-speech-server.md`.
+  - Xiaomi MiMo is one preset (`api.xiaomimimo.com/v1`) and host branches
+    in `OpenAiTtsClient` (`XiaomiTts`): its speech is a chat completion,
+    the style in the user turn and the sentence in the assistant's, the WAV
+    base64 under `choices[0].message.audio.data`, the key in an `api-key`
+    header, its models and preset voices standing in for lists it does not
+    serve, no MP3 fallback. Its setup is its address and key: a blank model
+    or voice is `mimo-v2.5-tts` / `mimo_default`, and the provider counts
+    as configured without them. See
+    `docs/adr/0087-xiaomi-read-aloud.md`.
   - api.openai.com voices are the static `OpenAiTts.openAiVoices`; its
     `audio/voices` lists only custom voices and is never asked. The
     monthly `openai-voices` workflow (`hack/openai-voices`) opens a PR

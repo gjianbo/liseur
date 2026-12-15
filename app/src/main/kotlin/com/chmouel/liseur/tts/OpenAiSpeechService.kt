@@ -111,7 +111,10 @@ internal class OpenAiSpeechService(
     override fun owner(s: AppSettings): String? = ServerConnections.originOf(s.speechServerUrl.orEmpty())
 
     override val configured: Flow<Boolean> = settings.settings.map { s ->
-        OpenAiTts.baseUrl(s.speechServerUrl.orEmpty()) != null &&
+        val base = OpenAiTts.baseUrl(s.speechServerUrl.orEmpty()) ?: return@map false
+        // Xiaomi speaks with its own model and voice when the reader saved none, so
+        // its address and key are the whole setup (see [XiaomiTts]).
+        XiaomiTts.isXiaomi(base) ||
             !s.speechServerModel.isNullOrBlank() && !s.speechServerVoice.isNullOrBlank()
     }.distinctUntilChanged()
 
@@ -147,8 +150,13 @@ internal class OpenAiSpeechService(
 
     override suspend fun voice(s: AppSettings, voice: String?): SessionVoice? {
         val base = OpenAiTts.baseUrl(s.speechServerUrl.orEmpty()) ?: return null
-        val model = s.speechServerModel?.takeIf { it.isNotBlank() } ?: return null
-        val name = (voice ?: s.speechServerVoice)?.takeIf { it.isNotBlank() } ?: return null
+        // Xiaomi's own model and voice stand in for ones not saved, so a
+        // setup that has only its key still reads.
+        val xiaomi = XiaomiTts.isXiaomi(base)
+        val model = s.speechServerModel?.takeIf { it.isNotBlank() }
+            ?: if (xiaomi) XiaomiTts.MODEL else return null
+        val name = (voice ?: s.speechServerVoice)?.takeIf { it.isNotBlank() }
+            ?: if (xiaomi) XiaomiTts.DEFAULT_VOICE else return null
         val key = connections.key(ServerKeys.origin(base))
         val contextSupported = OpenAiTts.supportsContext(base, model)
         // One sentence at a time: a small self-hosted server only slows down with more.

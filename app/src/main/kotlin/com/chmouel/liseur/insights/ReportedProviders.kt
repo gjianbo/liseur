@@ -13,6 +13,7 @@ internal object ReportedProviders {
         "api.groq.com" to "groq",
         "api.together.ai" to "together",
         "api.together.xyz" to "together",
+        "api.xiaomimimo.com" to "xiaomi",
         "api.gradium.ai" to "gradium",
         "eu.api.gradium.ai" to "gradium",
         "us.api.gradium.ai" to "gradium",
