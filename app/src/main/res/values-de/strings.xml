@@ -1771,6 +1771,8 @@
     <string name="md_chapter_of">Kapitel %1$d von %2$d</string>
     <string name="md_more_recap_detail">Was dieses Kapitel sagte</string>
     <string name="md_more_delete">Dieses Buch entfernen</string>
+    <string name="md_more_read_aloud_detail">Liest von hier bis zum Ende des Buches</string>
+    <string name="md_read_aloud_unavailable">Dieses Buch kann noch nicht vorgelesen werden</string>
     <string name="md_more_delete_detail">Löscht das Buch und seine Markierungen von diesem Gerät</string>
     <string name="md_more_search_detail">Wörter oder einen Satz</string>
     <string name="md_previous_chapter">Vorheriges Kapitel</string>

@@ -46,6 +46,14 @@ data class MdReaderUiState(
     val jumpRef: MdAnchorRef = MdAnchorRef(),
     /** Which time [jumpToText] appears in the chapter, so a repeated word opens the right one. */
     val jumpOccurrence: Int = 0,
+    /**
+     * The sentence being read aloud, when the voice is on this page.
+     *
+     * Held apart from [jumpRef] because it outlives one jump: the page keeps
+     * the tint until the voice moves on, while [jumpRef] belongs to a scroll
+     * that has already happened.
+     */
+    val spokenRef: MdAnchorRef? = null,
 ) {
     /** What the WebView has to be reloaded for: the chapter, and nothing else. */
     val pageKey: MdPageKey get() = MdPageKey(currentChapterId, currentHtml)

@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -29,6 +30,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.flow.firstOrNull
 import com.chmouel.liseur.R
+import com.chmouel.liseur.tts.SpeechTranslation
+import com.chmouel.liseur.tts.ReadAloudVoiceSheet
+import com.chmouel.liseur.tts.SpeechReadAloud
 import com.chmouel.liseur.container
 import android.graphics.BitmapFactory
 import com.chmouel.liseur.data.markdown.MdImporter
@@ -69,6 +73,8 @@ import com.chmouel.liseur.reader.annotations.NoteSheetData
 import com.chmouel.liseur.reader.annotations.SelectionActionLayout
 import com.chmouel.liseur.reader.annotations.lookUpExternally
 import com.chmouel.liseur.reader.annotations.openDictionaryEntry
+import com.chmouel.liseur.reader.OpenBookHandle
+import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
 import com.chmouel.liseur.reader.annotations.shareText
 import com.chmouel.liseur.reader.chrome.resolveScreenBrightness
 import com.chmouel.liseur.reader.dictionary.DefinitionQuery
@@ -79,8 +85,13 @@ import com.chmouel.liseur.reader.dictionary.resolveSelectedDefinitionLanguage
 import com.chmouel.liseur.translate.BookFacts
 import com.chmouel.liseur.ui.theme.LiseurTheme
 import kotlinx.coroutines.launch
+import org.readium.r2.shared.publication.Locator
+import org.readium.r2.shared.util.toUrl
 import java.io.File
 import kotlin.math.roundToInt
+
+/** Which step gave up when a book could not be narrated. */
+private const val READ_ALOUD = "md-read-aloud"
 
 /**
  * Reader for Markdown books. Separate from [com.chmouel.liseur.reader.ReaderActivity]
@@ -110,6 +121,10 @@ class MdReaderActivity : ComponentActivity() {
 
     override fun onDestroy() {
         reading?.close()
+        // A problem this page was showing goes with it, as the EPUB reader's
+        // does. Reading aloud itself is not this page's: it carries on in its
+        // service, which is the point of listening while walking away.
+        container.readAloud.readerClosed(intent.getStringExtra(EXTRA_BOOK_ID).orEmpty())
         super.onDestroy()
     }
 
@@ -264,6 +279,10 @@ class MdReaderActivity : ComponentActivity() {
         // soon as the reader has acted on it, so the same mark can be opened
         // twice.
         var jumpToText by remember { mutableStateOf<String?>(null) }
+        // Each spoken sentence gets a fresh anchor, so a line repeated later in
+        // the chapter still moves the page: the screen keys its jump on this.
+        var speechTicks by remember { mutableIntStateOf(0) }
+        var spokenRef by remember { mutableStateOf<MdAnchorRef?>(null) }
         // Which time the passage appears, so a search result opens the one that
         // was tapped rather than the first.
         var jumpOccurrence by remember { mutableIntStateOf(0) }
@@ -316,6 +335,48 @@ class MdReaderActivity : ComponentActivity() {
         }
 
         val current = chapters.firstOrNull { it.chapterId == currentId } ?: chapters.firstOrNull()
+        /**
+         * Says that the narration could not take this book, and why in the log:
+         * the reader is told it did not work, and only the log can tell which
+         * step gave up.
+         */
+        fun sayReadAloudUnavailable(why: String) {
+            Log.w(READ_ALOUD, "nothing to narrate: $why")
+            Toast.makeText(
+                this@MdReaderActivity,
+                R.string.md_read_aloud_unavailable,
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+
+        /**
+         * Hands the book to the shared narration: packaged as a publication,
+         * opened and held, then started at [place] — or at the head of the
+         * chapter on screen when the caller has no place in mind.
+         */
+        suspend fun narrateFrom(place: Locator?, translation: SpeechTranslation?) {
+            val currentBook = book ?: return sayReadAloudUnavailable("no book open")
+            val packageFile = container.mdPublication.packageOf(currentBook, chapters)
+                ?: return sayReadAloudUnavailable("packaging ${chapters.size} chapters")
+            val asset = container.assetRetriever
+                .retrieve(packageFile.toUrl(isDirectory = false))
+                .getOrNull() ?: return sayReadAloudUnavailable("no asset for ${packageFile.name}")
+            val publication = container.publicationOpener
+                .open(asset, allowUserInteraction = false)
+                .getOrNull() ?: return sayReadAloudUnavailable("Readium refused ${packageFile.name}")
+            val from = place ?: run {
+                val here = currentId
+                val link = publication.readingOrder
+                    .firstOrNull { it.href.toString().endsWith("/$here.xhtml") }
+                    ?: publication.readingOrder.firstOrNull()
+                link?.let { publication.locatorFromLink(it) }
+            } ?: return sayReadAloudUnavailable("no place for chapter $currentId")
+            // The handle may outlive this call: the narration takes its own
+            // hold, and a start that cannot proceed reports through
+            // `readAloud.problem` rather than being guessed at here.
+            container.readAloud.start(OpenBookHandle(bookId, publication, onClosed = {}), from, intent, translation)
+        }
+
         fun openChapter(
             target: String,
             anchor: String? = null,
@@ -334,6 +395,45 @@ class MdReaderActivity : ComponentActivity() {
             selected = null
             latestPosition = null
         }
+        // Where the voice is, in the page's words: the locator names a chapter
+        // and a block, and the reader's own quote anchor already knows how to
+        // land on that.
+        LaunchedEffect(bookId) {
+            // The session emits for every change of state, not only for a new
+            // sentence: pausing, resuming and the wait before the first word all
+            // repeat the sentence that is already on screen. Following those
+            // again would scroll a reader who paused and moved on back to the
+            // voice, so only a sentence that differs is followed.
+            var lastHeard: Locator? = null
+            container.readAloud.session.collect { spoken ->
+                // Another book may be the one being read, or this one's voice
+                // may have stopped. Either way this page keeps no tint: the
+                // tint says "being read now", and that would be a lie.
+                if (spoken?.bookId != bookId) {
+                    spokenRef = null
+                    lastHeard = null
+                    return@collect
+                }
+                val utterance = spoken.utterance ?: return@collect
+                if (utterance == lastHeard) return@collect
+                lastHeard = utterance
+                val chapterOf = utterance.href.toString().substringAfterLast('/')
+                    .removeSuffix(".xhtml")
+                if (chapterOf.isNotEmpty() && chapterOf != currentId) openChapter(chapterOf)
+                speechTicks++
+                jumpAnchor = "speech:$speechTicks"
+                jumpToText = utterance.text.highlight
+                val heard = MdAnchorRef(
+                    selector = utterance.locations.otherLocations[ExactLocatorAnchor.CSS_SELECTOR] as? String,
+                    before = utterance.text.before,
+                    highlight = utterance.text.highlight,
+                    after = utterance.text.after,
+                )
+                jumpRef = heard
+                spokenRef = heard
+                jumpOccurrence = 0
+            }
+        }
         val assetDir = File(book?.rootPath.orEmpty(), "assets")
         // Read outside the action lambda: a Toast is not composed, so its text
         // has to come from here.
@@ -341,6 +441,32 @@ class MdReaderActivity : ComponentActivity() {
         val bookmarkUpdated = stringResource(R.string.md_bookmark_updated)
         val noteSaved = stringResource(R.string.md_note_saved)
 
+        // The narration asks which voice when the book's language has none of
+        // its own on this device, and waits for an answer: without this sheet a
+        // start with no matching voice would hang, and the tap would look
+        // ignored. It is the EPUB reader's own sheet, unchanged.
+        val narration = remember { container.readAloud as? SpeechReadAloud }
+        if (narration != null) {
+            val pendingVoice by narration.pendingChoice.collectAsState()
+            val asking = pendingVoice?.takeIf { it.bookId == bookId }
+            if (asking != null) {
+                ReadAloudVoiceSheet(
+                    feature = narration,
+                    bookId = bookId,
+                    pending = asking,
+                    start = { place, translation ->
+                        scope.launch { narrateFrom(place, translation) }
+                    },
+                    onDismiss = {
+                        // The sheet reports Apply and Cancel the same way. Apply
+                        // has already answered the wait, and cancelling then
+                        // would kill the session being built; only a wait that
+                        // was never answered is a cancel.
+                        if (!asking.answer.isCompleted) narration.cancelChoice(bookId)
+                    },
+                )
+            }
+        }
         if (deleteConfirm) {
             AlertDialog(
                 onDismissRequest = { deleteConfirm = false },
@@ -388,6 +514,7 @@ class MdReaderActivity : ComponentActivity() {
                 jumpAnchor = jumpAnchor,
                 jumpRef = jumpRef,
                 jumpOccurrence = jumpOccurrence,
+                spokenRef = spokenRef,
                 position = bookProgress,
             ),
             selectionLayout = appSettings?.selectionActionLayout ?: SelectionActionLayout.default,
@@ -425,6 +552,33 @@ class MdReaderActivity : ComponentActivity() {
             },
             onOpenTypography = { showSettings = true },
             onOpenBookInfo = { showBookInfo = true },
+            onReadAloud = {
+                // A problem already shown is cleared first: the state does not
+                // repeat a value, so asking again after reading the same
+                // sentence failed would otherwise answer with the old toast's
+                // silence.
+                container.readAloud.dismissProblem(bookId)
+                scope.launch { narrateFrom(null, null) }
+            },
+            readAloudPlayer = { modifier ->
+                container.readAloud.Player(
+                    bookId = bookId,
+                    theme = theme,
+                    controls = true,
+                    // This page is the only one reading it, so it is never away
+                    // from the voice it is following.
+                    away = false,
+                    onReturnToVoice = {},
+                    // Both are for a reader who has scrolled away from the
+                    // voice. This page follows the voice itself and never
+                    // reports being away, so the narration would never draw
+                    // them; saying so with null beats a callback that cannot
+                    // run. Reading from here is the menu's Read aloud.
+                    onReadFromHere = null,
+                    modifier = modifier,
+                    start = { place, translation -> scope.launch { narrateFrom(place, translation) } },
+                )
+            },
             onDeleteBook = { deleteConfirm = true },
             onOpenImage = { src, alt -> viewedImage = openImage(src, alt, assetDir) },
             onAction = { action ->

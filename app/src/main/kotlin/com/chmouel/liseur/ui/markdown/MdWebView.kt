@@ -199,6 +199,14 @@ internal class MdWebView(
         jumpRef: MdAnchorRef = MdAnchorRef(),
         /** Which occurrence of [jumpTo] to land on, 0 being the first. */
         jumpOccurrence: Int = 0,
+        /**
+         * The sentence the voice is on, tinted once the page is laid out.
+         *
+         * The page is built before the narration knows it has one, and again
+         * when the reader changes a font size mid-sentence: the tint is part
+         * of the page, not of the jump, so it is handed over with it.
+         */
+        speak: MdAnchorRef? = null,
     ) {
         activeChapter = chapterId
         val nonce = UUID.randomUUID().toString()
@@ -228,6 +236,7 @@ internal class MdWebView(
                 .append(";window.MD_SCROLL_PENDING_AT=").append(jumpOccurrence).append(';')
             if (!jumpAnchor.isNullOrBlank()) append("window.MD_JUMP=").append(quoted(jumpAnchor)).append(';')
             append("window.MD_JUMP_REF=").append(refJson(jumpRef)).append(';')
+            if (speak != null) append("window.MD_SPEAK_PENDING=").append(refJson(speak)).append(';')
             append("</script>")
             for (script in listOf(RENDER_JS, MARKS_JS, TYPOGRAPHY_JS, THEME_JS, LOCATION_JS)) {
                 append(script.replace("<script>", "<script nonce=\"$nonce\">"))
@@ -247,6 +256,17 @@ internal class MdWebView(
             "window.MD_GO?.(${quoted(anchor)}, ${refJson(ref)}) || window.MD_FIND?.(${quoted(fallbackText.orEmpty())})",
             null,
         )
+    }
+
+    /** Tints the sentence being read aloud, or clears the tint when [ref] is null. */
+    fun speak(ref: MdAnchorRef?) {
+        val call = if (ref == null) {
+            "window.MD_SPEAK_PENDING=null; window.MD_SPEAK_CLEAR?.()"
+        } else {
+            val json = refJson(ref)
+            "window.MD_SPEAK_PENDING=$json; window.MD_SPEAK?.($json)"
+        }
+        view.evaluateJavascript(call, null)
     }
 
     fun findText(text: String, occurrence: Int = 0) =
@@ -533,6 +553,9 @@ internal class MdWebView(
         ::highlight(md-pink) { background-color:#ffc9e3; color:#3e122f; }
         ::highlight(md-purple) { background-color:#dbc8fa; color:#241141; }
         ::highlight(md-orange) { background-color:#ffd4a0; color:#392210; }
+        /* The sentence being read: a tint that reads on both themes, and an
+           underline so it is not mistaken for a mark the reader made. */
+        ::highlight(md-speech) { background-color:rgba(120,160,255,.32); text-decoration:underline; }
         img { max-width:100%; height:auto; }
         a { color:var(--md-link); }
         .mermaid { text-align:center; margin:1em 0; overflow-x:auto; }
@@ -1104,6 +1127,18 @@ internal class MdWebView(
                     });
                     colors.forEach(function (color) { CSS.highlights.set('md-' + color, highlights[color]); });
                 };
+                window.MD_SPEAK = function (ref) {
+                    if (!window.Highlight || !window.CSS || !CSS.highlights) return false;
+                    var range = ref ? rangeFor('', ref.selector, ref.before, ref.highlight, ref.after) : null;
+                    if (!range) { CSS.highlights.delete('md-speech'); return false; }
+                    var spoken = new Highlight();
+                    spoken.add(range);
+                    CSS.highlights.set('md-speech', spoken);
+                    return true;
+                };
+                window.MD_SPEAK_CLEAR = function () {
+                    if (window.CSS && CSS.highlights) CSS.highlights.delete('md-speech');
+                };
                 document.addEventListener('selectionchange', function () {
                     var selection = window.getSelection();
                     if (!selection || selection.isCollapsed || !selection.rangeCount) {
@@ -1260,6 +1295,10 @@ internal class MdWebView(
                     window.MD_APPLY_RANGES();
                     requestAnimationFrame(function () {
                         if (window.MD_JUMP) window.MD_GO(window.MD_JUMP, window.MD_JUMP_REF) || window.MD_FIND(window.MD_SCROLL_PENDING, window.MD_SCROLL_PENDING_AT);
+                        // The voice may have moved on before the page was
+                        // laid out; what was handed over is the last thing it
+                        // said, so this is the sentence to tint.
+                        if (window.MD_SPEAK_PENDING) window.MD_SPEAK(window.MD_SPEAK_PENDING);
                         ready = true;
                         window.MD_REPORT();
                     });

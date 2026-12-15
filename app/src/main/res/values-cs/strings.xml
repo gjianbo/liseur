@@ -1929,6 +1929,8 @@
     <string name="md_chapter_of">Kapitola %1$d z %2$d</string>
     <string name="md_more_recap_detail">Co tato kapitola řekla</string>
     <string name="md_more_delete">Odstranit tuto knihu</string>
+    <string name="md_more_read_aloud_detail">Čte odtud až do konce knihy</string>
+    <string name="md_read_aloud_unavailable">Tuto knihu zatím nelze předčítat</string>
     <string name="md_more_delete_detail">Odstraní knihu a její poznámky z tohoto zařízení</string>
     <string name="md_more_search_detail">Slova nebo větu</string>
     <string name="md_previous_chapter">Předchozí kapitola</string>

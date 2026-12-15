@@ -185,6 +185,11 @@ class AppContainer(
     val mdShelfBridge: com.chmouel.liseur.data.markdown.MdShelfBridge by lazy {
         com.chmouel.liseur.data.markdown.MdShelfBridge(database.bookDao())
     }
+    /** Writes a Markdown book as a publication, so the narration can read it (ADR 86). */
+    internal val mdPublication: com.chmouel.liseur.data.markdown.MdPublication by lazy {
+        com.chmouel.liseur.data.markdown.MdPublication(context)
+    }
+
     val mdImporter: MdImporter by lazy {
         MdImporter(context, database.bookDao(), mdDatabase)
     }

@@ -95,7 +95,7 @@ launcher shortcuts at the other app. Build, then run
 | --- | --- | --- |
 | `app/build.gradle.kts`, `gradle/libs.versions.toml` | Flexmark and AndroidX WebKit dependencies | Build both flavors and open a Markdown book offline. |
 | `AndroidManifest.xml` | Internal Markdown importer and reader activities | Import from Add book and reopen from the shelf. |
-| `AppContainer.kt` | Markdown database, importer, shelf bridge, notes, startup shelf reconciliation, and the annotation backup's Markdown database | Reopen a restored shelf without stale entries, and export a backup containing a Markdown highlight. |
+| `AppContainer.kt` | Markdown database, importer, shelf bridge, notes, publication packager, startup shelf reconciliation, and the annotation backup's Markdown database | Reopen a restored shelf without stale entries, export a backup containing a Markdown highlight, and read one aloud. |
 | `AnnotationBackupRepository.kt` | Markdown marks written into and restored out of the shared backup file | Export a backup with a Markdown highlight, then restore it; the mark returns to its chapter rather than to `annotations`. |
 | `MainActivity.kt`, `LibraryScreen.kt` | ZIP and link import entries and Markdown shelf capabilities | Import an EPUB and Markdown ZIP through the same picker. |
 | `BookActionLayout.kt` | File actions require a shareable file | EPUB file actions remain available and Markdown stubs hide them. |

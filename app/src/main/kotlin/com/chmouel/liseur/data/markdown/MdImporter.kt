@@ -130,6 +130,9 @@ class MdImporter(
                 // The shelf row too, so the book leaves the library in the same
                 // breath. Idempotent: BookRemoval may already have deleted it.
                 bridge.unregister(id)
+                // And the narration's package (ADR 86): a cached publication of
+                // a deleted book is a story that could still be started.
+                MdPublication(context).forget(id)
             }
         }
     }

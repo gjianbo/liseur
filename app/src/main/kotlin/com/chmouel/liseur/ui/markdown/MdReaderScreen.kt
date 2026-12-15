@@ -15,24 +15,26 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.automirrored.filled.Subject
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.FormatSize
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -60,6 +62,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -71,10 +75,13 @@ import com.chmouel.liseur.R
 import com.chmouel.liseur.data.markdown.MdHtml
 import com.chmouel.liseur.data.settings.MdFooterField
 import com.chmouel.liseur.data.settings.PageTurnStyle
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.chmouel.liseur.reader.annotations.HighlightPalette
 import com.chmouel.liseur.reader.annotations.SelectionAction
 import com.chmouel.liseur.reader.annotations.SelectionActionLayout
@@ -99,6 +106,15 @@ private val UNSUPPORTED = listOf(
  * The same unhurried glide the EPUB reader lifts a page with, so a reader
  * who chose LIFT gets the motion they chose in both readers.
  */
+/**
+ * How long a jump waits for the chapter it names to finish loading.
+ *
+ * A spoken sentence can name the next chapter, which is still being laid out;
+ * long enough for a long chapter, short enough that a jump into a page that
+ * never arrives does not hold up the one after it.
+ */
+private const val JUMP_WAIT_MS = 1_500L
+
 private const val LIFT_MS = 650
 
 /** A slide is one movement of two pages, so it does not want the extra beat. */
@@ -158,6 +174,14 @@ internal fun MdReaderScreen(
     onOpenTypography: () -> Unit,
     onOpenBookInfo: () -> Unit,
     /** Deletes the book and its marks from this device. */
+    /** Reads the chapter aloud, and on through the book. */
+    onReadAloud: () -> Unit,
+    /**
+     * The narration's controls, drawn above the footer while the voice is on
+     * this page. A slot so this screen stays out of the shared narration's
+     * types, the way the dictionary's action already is.
+     */
+    readAloudPlayer: @Composable (Modifier) -> Unit = {},
     onDeleteBook: () -> Unit,
     /** A tapped picture, by its source in the page and its alternative text. */
     onOpenImage: (String, String) -> Unit,
@@ -296,7 +320,18 @@ internal fun MdReaderScreen(
         topBar = {
             AnimatedVisibility(visible = chrome) {
                 TopAppBar(
-                title = { Text(state.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Text(
+                        text = state.title,
+                        // The EPUB reader names the book in titleMedium. The
+                        // default title is a size larger and squeezes the
+                        // actions, which is most of why the two bars did not
+                        // look like the same app.
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
@@ -304,13 +339,27 @@ internal fun MdReaderScreen(
                 },
                 actions = {
                     IconButton(onClick = onOpenSearch) {
-                        Icon(Icons.Default.Search, stringResource(R.string.reader_search))
+                        Icon(Icons.Outlined.Search, stringResource(R.string.reader_search))
                     }
-                    IconButton(onClick = onOpenTypography) {
-                        Icon(Icons.Default.FormatSize, stringResource(R.string.reader_typography))
+                    // "Aa" is what a reader looks for and what the EPUB reader
+                    // draws here: two letters, the size they set. TalkBack would
+                    // announce "Aa", which describes nothing, so the button says
+                    // what it opens instead.
+                    val typographyLabel = stringResource(R.string.reader_typography)
+                    IconButton(
+                        onClick = onOpenTypography,
+                        modifier = Modifier.semantics { contentDescription = typographyLabel },
+                    ) {
+                        Text(
+                            text = "Aa",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                     }
                     IconButton(onClick = onOpenContents) {
-                        Icon(Icons.AutoMirrored.Filled.List, stringResource(R.string.reader_contents))
+                        Icon(
+                            Icons.AutoMirrored.Outlined.List,
+                            stringResource(R.string.reader_contents),
+                        )
                     }
                     IconButton(onClick = { onAction(MdSelectionAction.Bookmark) }) {
                         // Filled while the block on screen is bookmarked, so the
@@ -323,7 +372,7 @@ internal fun MdReaderScreen(
                         )
                     }
                     IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Default.MoreVert, stringResource(R.string.more_options))
+                        Icon(Icons.Outlined.MoreVert, stringResource(R.string.more_options))
                     }
                     }
                 )
@@ -332,17 +381,22 @@ internal fun MdReaderScreen(
         bottomBar = {
             AnimatedVisibility(visible = chrome) {
                 val index = state.chapters.indexOfFirst { it.chapterId == state.currentChapterId }
-                MdReaderControls(
-                    chapterTitle = state.currentTitle ?: state.title,
-                    chapterIndex = index,
-                    chapterCount = state.chapters.size,
-                    bookPercent = (state.position * 100).roundToInt(),
-                    chapterProgress = chapterProgress,
-                    fields = footerFields,
-                    onSeek = { fraction -> seek.value?.invoke(fraction) },
-                    onPreviousChapter = { beginTurn(false) },
-                    onNextChapter = { beginTurn(true) },
-                )
+                Column {
+                    // Above the footer, so a reader who paused finds play
+                    // where they left it, as the EPUB reader does.
+                    readAloudPlayer(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+                    MdReaderControls(
+                        chapterTitle = state.currentTitle ?: state.title,
+                        chapterIndex = index,
+                        chapterCount = state.chapters.size,
+                        bookPercent = (state.position * 100).roundToInt(),
+                        chapterProgress = chapterProgress,
+                        fields = footerFields,
+                        onSeek = { fraction -> seek.value?.invoke(fraction) },
+                        onPreviousChapter = { beginTurn(false) },
+                        onNextChapter = { beginTurn(true) },
+                    )
+                }
             }
         },
     ) { pad ->
@@ -465,19 +519,41 @@ internal fun MdReaderScreen(
                     initialJump = current.jumpAnchor to current.jumpToText
                     web.load(current.currentChapterId, html, current.assetDir, current.theme, current.typography,
                         current.marks, current.anchoredMarks, current.jumpToText, current.jumpAnchor, auto,
-                        current.jumpRef, current.jumpOccurrence)
+                        current.jumpRef, current.jumpOccurrence, current.spokenRef)
                     loaded = current.pageKey
                     web.setAutoScroll(auto)
                 }
                 LaunchedEffect(state.theme) { web.applyTheme(state.theme) }
                 LaunchedEffect(state.typography) { web.applyTypography(state.typography) }
                 LaunchedEffect(state.marks) { web.applyMarks(state.marks) }
+                // The sentence being read is tinted where it sits: scrolling
+                // alone leaves the listener hunting for the line the voice is
+                // on, which is the whole point of following it. Only the move
+                // from sentence to sentence is handled here — a page that is
+                // rebuilt is given the sentence with the rest of the page, and
+                // paints it once it is laid out.
+                LaunchedEffect(state.spokenRef) { web.speak(state.spokenRef) }
                 LaunchedEffect(state.anchoredMarks) { web.applyRanges(state.anchoredMarks) }
                 LaunchedEffect(state.jumpAnchor, state.jumpToText, state.jumpOccurrence) {
                     val target = state.jumpAnchor to state.jumpToText
-                    if (loaded == state.pageKey && target != initialJump) {
-                        if (target.first != null) web.jump(target.first!!, target.second, state.jumpRef)
-                        else target.second?.let { web.findText(it, state.jumpOccurrence) }
+                    if (target != initialJump) {
+                        // A jump asked for while the chapter is still arriving
+                        // has nothing to land on yet, and the voice reads on
+                        // meanwhile: a search hit or a spoken sentence that
+                        // crosses into the next chapter would scroll nowhere.
+                        // Wait for the page, but not forever.
+                        if (loaded != state.pageKey) {
+                            withTimeoutOrNull(JUMP_WAIT_MS) {
+                                snapshotFlow { loaded }.first { it == state.pageKey }
+                            }
+                        }
+                        if (loaded == state.pageKey) {
+                            if (target.first != null) {
+                                web.jump(target.first!!, target.second, state.jumpRef)
+                            } else {
+                                target.second?.let { web.findText(it, state.jumpOccurrence) }
+                            }
+                        }
                     }
                     initialJump = null
                 }
@@ -549,6 +625,7 @@ internal fun MdReaderScreen(
             onRecap = { menuOpen = false; onOpenRecap() },
             onSearch = { menuOpen = false; onOpenSearch() },
             onBookInfo = { menuOpen = false; onOpenBookInfo() },
+            onReadAloud = { menuOpen = false; onReadAloud() },
             onDelete = { menuOpen = false; onDeleteBook() },
             onSettings = { menuOpen = false; onOpenTypography() },
             onDismiss = { menuOpen = false },

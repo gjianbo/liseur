@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Subject
 import androidx.compose.material3.BottomSheetDefaults
@@ -52,9 +53,10 @@ import com.chmouel.liseur.R
  * card of rows that open a panel, and two buttons along the bottom — because a
  * reader should not have to learn two app bars for two formats.
  *
- * Only what this reader can do is offered. Read-aloud, whole-book translation
- * and the companion's character index are not built for Markdown, and a row that
- * does nothing is worse than a shorter sheet.
+ * Only what this reader can do is offered. Whole-book translation and the
+ * companion's character index are not built for Markdown, and a row that does
+ * nothing is worse than a shorter sheet. Reading aloud is: it shares the EPUB
+ * reader's narration through a packaged publication (ADR 86).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,6 +70,8 @@ internal fun MdMoreSheet(
     onSearch: () -> Unit,
     onBookInfo: () -> Unit,
     onSettings: () -> Unit,
+    /** Reads the chapter aloud, and on through the book. */
+    onReadAloud: () -> Unit,
     /** Takes the book and its marks off this device; there is no undo. */
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
@@ -129,6 +133,17 @@ internal fun MdMoreSheet(
                         onClick = onSearch,
                     )
                 }
+            }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                MdMoreRow(
+                    icon = Icons.AutoMirrored.Outlined.MenuBook,
+                    title = stringResource(R.string.reader_menu_read_aloud),
+                    subtitle = stringResource(R.string.md_more_read_aloud_detail),
+                    onClick = onReadAloud,
+                )
             }
             Surface(
                 shape = RoundedCornerShape(18.dp),
