@@ -960,13 +960,22 @@ class ServerAccountViewModel(
         // have moved while it was open, and the reader agreed to a
         // price for a particular set.
         val priced = current.bulkEstimate?.urls.orEmpty()
+        // Bundles are priced after the books, so a run cut short keeps whole
+        // books first and takes bundles only with what is left of the count —
+        // the same split `BulkDownloadEstimate.limitedTo` makes.
+        val pricedBundles = current.bulkEstimate?.bundles.orEmpty()
         val only = when {
             priced.isEmpty() -> null
             limit == null -> priced
             else -> priced.take(limit.coerceAtLeast(0))
         }
+        val bundleOnly = when {
+            pricedBundles.isEmpty() -> emptyList()
+            limit == null -> pricedBundles
+            else -> pricedBundles.take((limit - priced.size).coerceAtLeast(0))
+        }
         _state.update { it.copy(bulkEstimate = null) }
-        viewModelScope.launch { downloads.enqueueAll(accountKey, only) }
+        viewModelScope.launch { downloads.enqueueAll(accountKey, only, bundleOnly) }
     }
 
     fun cancelDownloadAll() {

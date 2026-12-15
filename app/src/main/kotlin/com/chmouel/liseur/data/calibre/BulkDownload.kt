@@ -65,6 +65,21 @@ enum class SpaceVerdict {
  * is an estimate built from what servers claim, so it is presented as
  * approximate and never treated as a promise.
  */
+/**
+ * A catalog Markdown bundle a bulk run can fetch.
+ *
+ * A bundle never becomes a shelf row before it is downloaded — it is unpacked
+ * into the Markdown reader's own storage and registers an `md:` row then — so
+ * it has no `Book` to carry it into [BulkDownloadEstimate.urls]. It is named by
+ * the catalog's own id, with the digest the catalog published so the worker can
+ * check what arrived.
+ */
+data class BulkBundle(
+    val remoteId: String,
+    val sha256: String? = null,
+    val bytes: Long? = null,
+)
+
 data class BulkDownloadEstimate(
     val count: Int,
     val bytes: Long?,
@@ -84,6 +99,14 @@ data class BulkDownloadEstimate(
      * rather than letting an unpriced one take its place.
      */
     val urls: List<String> = emptyList(),
+    /**
+     * Markdown bundles in the run, after the books.
+     *
+     * Kept apart from [urls] because they are queued through their own worker
+     * and have no shelf row to point at; the order is the same one [charges]
+     * was summed in, so [limitedTo] can cut both lists at the same place.
+     */
+    val bundles: List<BulkBundle> = emptyList(),
 )
 
 /**
@@ -96,7 +119,11 @@ data class BulkDownloadEstimate(
 fun BulkDownloadEstimate.limitedTo(count: Int): BulkDownloadEstimate {
     val kept = count.coerceIn(0, this.count)
     if (kept == this.count) return this
-    if (charges.isEmpty()) return copy(count = kept, urls = urls.take(kept))
+    // Bundles sit after the books, so a run cut short keeps whole books first
+    // and takes bundles only with what is left of the count.
+    val keptUrls = urls.take(kept)
+    val keptBundles = bundles.take((kept - keptUrls.size).coerceAtLeast(0))
+    if (charges.isEmpty()) return copy(count = kept, urls = keptUrls, bundles = keptBundles)
     var total = 0L
     charges.take(kept).forEach { charge ->
         total = if (total > Long.MAX_VALUE - charge) Long.MAX_VALUE else total + charge
@@ -106,7 +133,8 @@ fun BulkDownloadEstimate.limitedTo(count: Int): BulkDownloadEstimate {
         bytes = total,
         verdict = spaceVerdict(total, freeBytes),
         charges = charges.take(kept),
-        urls = urls.take(kept),
+        urls = keptUrls,
+        bundles = keptBundles,
     )
 }
 

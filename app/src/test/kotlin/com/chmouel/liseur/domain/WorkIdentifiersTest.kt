@@ -37,6 +37,22 @@ class WorkIdentifiersTest {
     }
 
     @Test
+    fun `a digest with no partial md5 sends only the digest`() {
+        // A Markdown bundle carries the catalog's sha256 and nothing else.
+        // Sending an empty partial-md5 used to make the server reject the
+        // whole resolve with 400 `invalid identifier`.
+        val identifiers = WorkIdentifiers.of(
+            fingerprint = BookFingerprint(sha256 = "AABB", partialMd5 = "", size = 0),
+            dcIdentifier = null,
+            title = "Harness Engineering",
+            author = "Ada Lovelace",
+        )
+
+        assertEquals(listOf("sha256", "ta"), identifiers.map { it.kind })
+        assertTrue("no identifier may be blank", identifiers.all { it.value.isNotBlank() })
+    }
+
+    @Test
     fun `a book with no file still has something to say for itself`() {
         // Catalog entries that have not been downloaded are exactly the
         // ones a reader most wants their place kept for, so they resolve

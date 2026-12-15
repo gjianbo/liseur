@@ -19,7 +19,7 @@ import com.chmouel.liseur.data.db.SyncPeerStateDao
 import com.chmouel.liseur.data.db.WorkAlias
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.data.library.FinishedState
-import com.chmouel.liseur.data.markdown.isMarkdownBook
+import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.remote.failureForCode
 import com.chmouel.liseur.data.remote.PositionSync
 import com.chmouel.liseur.data.remote.FurthestDestination
@@ -103,6 +103,13 @@ class LiseurSyncPositionSync(
      * names. Null in tests that are only about positions.
      */
     private val annotations: LiseurSyncAnnotations? = null,
+    /**
+     * The Markdown pass. Folded in for the same reason the annotation pass is:
+     * a position is worth syncing exactly when a reading position is, and a
+     * second worker would mean a second backoff and two runs racing for the
+     * same account. Null in tests that are only about EPUB positions.
+     */
+    private val markdown: MdSyncRunner? = null,
     /**
      * The sentence translation pass (ADR-0052), folded in for the same
      * reason the annotation pass is. Null in tests that are only about
@@ -689,7 +696,12 @@ class LiseurSyncPositionSync(
     // -- The run ----------------------------------------------------------
 
     private suspend fun run(book: String?): SyncOutcome {
+        // FORK(gjianbo/liseur): each early return says so in the log. A run that
+        // does nothing used to be silent: the worker reported success, no line
+        // was written and the server saw no request, which is indistinguishable
+        // from a broken engine. See docs/UPSTREAM_EDITS.md.
         val server = server() ?: run {
+            Log.i(TAG, "Nothing to sync: no liseur-sync server is configured")
             reporting.report(PositionSyncStatus.Idle)
             return SyncOutcome.NotApplicable
         }
@@ -697,10 +709,12 @@ class LiseurSyncPositionSync(
             // The token cannot be read back: a database restored onto
             // another phone arrives with ciphertext this Keystore cannot
             // open, and there is nothing to do about it here.
+            Log.w(TAG, "Nothing to sync: the stored token cannot be read back")
             reporting.report(PositionSyncStatus.Unavailable)
             return SyncOutcome.NotApplicable
         }
         if (!networkAvailability.isAvailable()) {
+            Log.i(TAG, "Nothing to sync: the network is not available")
             reporting.report(PositionSyncStatus.Failed(SyncFailure.Offline))
             return SyncOutcome.Failure(SyncFailure.Offline)
         }
@@ -744,15 +758,16 @@ class LiseurSyncPositionSync(
             }
         }
 
-        // FORK(gjianbo/liseur): a Markdown book has no file to hash and no
-        // remote identity, so naming one would resolve it by title and author
-        // alone — spending this run's resolve budget on a work nothing will
-        // push to. See docs/UPSTREAM_EDITS.md.
-        val books = (if (book == null) {
+        // FORK(gjianbo/liseur): Markdown books are included now that their
+        // positions are landed by the Markdown pass (`land` skips them). They
+        // are here for the work name, which is what their sessions are sent
+        // under; a bundle resolves by its digest alone, never by title, because
+        // the server gives one no title-author alias. See docs/UPSTREAM_EDITS.md.
+        val books = if (book == null) {
             bookDao.allOnce()
         } else {
             listOfNotNull(bookDao.getByUrl(book))
-        }).filterNot { it.isMarkdownBook() }
+        }
 
         val trouble = Trouble()
 
@@ -818,6 +833,28 @@ class LiseurSyncPositionSync(
             push(account, pushes, recovered, trouble)
         } else {
             0
+        }
+
+        // The Markdown pass, before the sessions so that a book read on this
+        // device this run is reported with the place it was read at.
+        if (trouble.unreachable == null) {
+            try {
+                timedStage("markdown") {
+                    markdown?.sync(
+                        baseUrl = account.baseUrl,
+                        credentials = account.credentials,
+                        accountKey = account.peerId,
+                        serverDeviceId = account.deviceId,
+                        onlyBookUrl = book,
+                    ) == true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                trouble.failed(e, reasonFor(e))
+            } catch (e: Exception) {
+                Log.w(TAG, "Markdown sync failed: ${e.javaClass.simpleName}")
+            }
         }
 
         // After the positions, because where the reader is now matters
@@ -1600,6 +1637,11 @@ class LiseurSyncPositionSync(
         rawReadingStatus != null || deviceId == null || deviceId != account.deviceId
 
     private suspend fun land(account: Account, bookUrl: String, op: SyncOp) {
+        // FORK(gjianbo/liseur): a Markdown position belongs to `md_progress`, and
+        // the Markdown pass lands it there in the same transaction as its own
+        // cursor. Landing it here as well would put an md locator into the
+        // shelf's Readium-shaped `locator_json`. See docs/UPSTREAM_EDITS.md.
+        if (MdShelfBridge.isMarkdownUrl(bookUrl)) return
         observe(account, op)
         val readingStatus = op.rawReadingStatus ?: op.readingStatus?.wireName
         if (readingStatus != null) {

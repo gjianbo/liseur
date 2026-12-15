@@ -212,6 +212,22 @@ class BulkDownloadTest {
     }
 
     @Test
+    fun `a shorter run cuts bundles at the same place as the price`() {
+        // Books first, bundles after: three books and two bundles.
+        val estimate = estimateBulkDownload(listOf(GIB, GIB, GIB, GIB, GIB), freeBytes = GIB * 100)
+            .copy(
+                urls = listOf("a", "b", "c"),
+                bundles = listOf(BulkBundle("x"), BulkBundle("y")),
+            )
+
+        assertEquals(listOf("a", "b"), estimate.limitedTo(2).urls)
+        assertEquals(listOf("a", "b", "c"), estimate.limitedTo(3).urls)
+        assertTrue("no bundle before every book is in", estimate.limitedTo(3).bundles.isEmpty())
+        assertEquals(listOf("x"), estimate.limitedTo(4).bundles.map { it.remoteId })
+        assertEquals(listOf("x", "y"), estimate.limitedTo(5).bundles.map { it.remoteId })
+    }
+
+    @Test
     fun `a shorter run can fit where the whole one would not`() {
         val free = GIB * 3 + BULK_DOWNLOAD_RESERVE_BYTES * 2
         val estimate = estimateBulkDownload(listOf(GIB, GIB, GIB, GIB, GIB), freeBytes = free)

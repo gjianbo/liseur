@@ -199,6 +199,22 @@ class AppContainer(
     val mdAnnotations: com.chmouel.liseur.data.markdown.MdAnnotationRepository by lazy {
         com.chmouel.liseur.data.markdown.MdAnnotationRepository(mdDatabase)
     }
+    /**
+     * Builds the archive a Markdown book is uploaded as.
+     *
+     * Kept out of [mdImporter] on purpose: importing and exporting are the two
+     * directions of one contract, and a change to the format has to be made in
+     * both. The bundles live under `filesDir/md/bundles` so an upload that has
+     * to be retried sends the same bytes again.
+     */
+    val mdBundleExporter: com.chmouel.liseur.data.markdown.MdBundleExporter by lazy {
+        com.chmouel.liseur.data.markdown.MdBundleExporter(
+            java.io.File(context.filesDir, "md/bundles"),
+            mdDatabase.books(),
+            mdDatabase.chapters(),
+            mdDatabase.assets(),
+        )
+    }
     // ---- end fork ----
 
     init {
@@ -803,6 +819,10 @@ class AppContainer(
             externalDownload = { book -> librarySync.enqueueDownload(book) },
             externalCancel = { book -> librarySync.cancelDownload(book) },
             externalCanRemoveDownload = { book -> !librarySync.ownsBook(book) || librarySync.canDownloadAgain(book) },
+            // Declared later in this file, reached through the lambda for the
+            // same reason as `kosync` above: the bulk estimate is only asked
+            // once a screen is up, never while the container is being built.
+            remoteBundles = { remoteCatalog.unownedBundles() },
         )
 
     val bookUploads = BookUploadRepository(context.applicationContext)
@@ -924,8 +944,18 @@ class AppContainer(
             saved = { savedTranslations },
         )
 
+    /**
+     * One client for both passes.
+     *
+     * A second `LiseurSyncHttp` would be a second OkHttp connection pool and a
+     * second dispatcher, for two passes that talk to the same host every few
+     * minutes.
+     */
+    private val liseurSyncHttp = com.chmouel.liseur.data.liseursync.LiseurSyncHttp()
+
     val liseurSync =
         LiseurSyncPositionSync(
+            http = liseurSyncHttp,
             furthestDao = database.furthestPositionDao(),
             serverDao = database.remoteServerDao(),
             bookDao = database.bookDao(),
@@ -942,6 +972,14 @@ class AppContainer(
             reporting = syncReporting,
             networkAvailability = networkAvailability,
             annotations = liseurSyncAnnotations,
+            markdown = com.chmouel.liseur.data.liseursync.MdSyncRunner(
+                http = liseurSyncHttp,
+                md = mdDatabase,
+                library = database,
+                bookDao = database.bookDao(),
+                identityDao = database.workIdentityDao(),
+                deviceKey = { deviceIdentity.current().id },
+            ),
             translations = liseurSyncTranslations,
             evaluations = com.chmouel.liseur.data.liseursync.LiseurSyncEvaluations(
                 database.remoteServerDao(), database.workIdentityDao(), database.bookDao(), database.bookEvaluationDao(),
@@ -1431,6 +1469,12 @@ class AppContainer(
             },
             inTransaction = { work -> bookRemoval.together(work) },
             metadata = database.bookMetadataDao(),
+            // FORK(gjianbo/liseur): a Markdown bundle is fetched and imported
+            // by its own worker; see docs/UPSTREAM_EDITS.md.
+            bundleDownload = { bookId, accountKey, sha256 ->
+                com.chmouel.liseur.data.liseursync.MdBundleDownloadWorker
+                    .enqueue(context, bookId, accountKey, sha256)
+            },
         )
 
     val seriesExtras =

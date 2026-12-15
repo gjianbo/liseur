@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.chmouel.liseur.data.db.Book
+import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.data.db.BookFingerprintRow
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.domain.BookFingerprint
@@ -41,12 +42,21 @@ class BookFingerprintStore(
      * not a failure and is not logged as one.
      */
     suspend fun of(book: Book): BookFingerprint? {
-        val url = book.openableUri() ?: return null
-
+        // FORK(gjianbo/liseur): the cached digest is consulted even when the
+        // book has no file here. A Markdown bundle never has one, and its
+        // digest is the only thing the server matches it by: without this the
+        // resolve fell back to title and author and came back with a
+        // low-confidence match to a different work with the same title. See
+        // docs/UPSTREAM_EDITS.md.
         val cached = dao.fingerprint(book.url)
+        // A Markdown book has no file to read or hash: the digest the catalog
+        // published when it was downloaded is the only one it will ever have,
+        // and it is what the server matches the book by.
+        if (book.isMarkdownBook()) return cached?.fingerprint
         if (cached != null && cached.fileModifiedAt == book.fileModifiedAt) {
             return cached.fingerprint
         }
+        val url = book.openableUri() ?: return null
 
         val fresh = read(url) ?: return null
         val saved = dao.saveFingerprint(

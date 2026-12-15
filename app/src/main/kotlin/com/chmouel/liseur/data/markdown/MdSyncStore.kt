@@ -1,0 +1,307 @@
+package com.chmouel.liseur.data.markdown
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.withTransaction
+
+/** The two feeds a Markdown book rides, kept apart because they compact apart. */
+enum class MdSyncStream(val wire: String) {
+    /** `/v1/changes`: reading positions and explicit status acts. */
+    POSITIONS("positions"),
+    ;
+
+    companion object {
+        fun of(wire: String): MdSyncStream? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+@Dao
+abstract class MdSyncDao {
+
+    @Query("SELECT * FROM md_sync_cursor WHERE account_key = :account AND stream = :stream")
+    abstract suspend fun cursor(account: String, stream: String): MdSyncCursor?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun putCursor(cursor: MdSyncCursor)
+
+    @Query("DELETE FROM md_sync_cursor WHERE account_key = :account")
+    abstract suspend fun dropCursors(account: String)
+
+    /**
+     * IGNORE rather than REPLACE: a page is re-read whenever the transaction
+     * that would have advanced the cursor did not commit, and the second read
+     * of the same event must not overwrite what the first one stored — the
+     * first copy is the one a projection may already be halfway through.
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insertEvent(event: MdSyncEvent): Long
+
+    @Query(
+        "SELECT * FROM md_sync_event WHERE account_key = :account AND stream = :stream " +
+            "ORDER BY seq ASC",
+    )
+    abstract suspend fun events(account: String, stream: String): List<MdSyncEvent>
+
+    @Query(
+        "SELECT * FROM md_sync_event WHERE account_key = :account AND stream = :stream " +
+            "ORDER BY seq ASC LIMIT :limit",
+    )
+    abstract suspend fun eventsPage(account: String, stream: String, limit: Int): List<MdSyncEvent>
+
+    @Query(
+        "SELECT * FROM md_sync_event WHERE account_key = :account AND stream = :stream " +
+            "AND reason = :reason ORDER BY seq ASC",
+    )
+    abstract suspend fun eventsWithReason(account: String, stream: String, reason: String): List<MdSyncEvent>
+
+    @Query("DELETE FROM md_sync_event WHERE account_key = :account AND stream = :stream AND seq = :seq")
+    abstract suspend fun dropEvent(account: String, stream: String, seq: Long)
+
+    @Query("DELETE FROM md_sync_event WHERE account_key = :account AND stream = :stream AND work_id = :workId")
+    abstract suspend fun dropEventsOfWork(account: String, stream: String, workId: String)
+
+    @Query("DELETE FROM md_sync_event WHERE account_key = :account")
+    abstract suspend fun dropEvents(account: String)
+
+    @Query("SELECT COUNT(*) FROM md_sync_event WHERE account_key = :account")
+    abstract suspend fun eventCount(account: String): Int
+
+    @Query("SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM md_sync_event WHERE account_key = :account")
+    abstract suspend fun eventBytes(account: String): Long
+
+    /** The oldest records, for the pruning that keeps the staging bounded. */
+    @Query(
+        "SELECT * FROM md_sync_event WHERE account_key = :account " +
+            "ORDER BY received_at ASC, seq ASC LIMIT :limit",
+    )
+    abstract suspend fun oldestEvents(account: String, limit: Int): List<MdSyncEvent>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun putSeed(seed: MdSyncSeed)
+
+    @Query("SELECT * FROM md_sync_seed WHERE account_key = :account ORDER BY requested_at ASC")
+    abstract suspend fun seeds(account: String): List<MdSyncSeed>
+
+    @Query("SELECT * FROM md_sync_seed WHERE account_key = :account AND work_id = :workId")
+    abstract suspend fun seed(account: String, workId: String): MdSyncSeed?
+
+    @Query("DELETE FROM md_sync_seed WHERE account_key = :account AND work_id = :workId")
+    abstract suspend fun dropSeed(account: String, workId: String)
+
+    @Query("DELETE FROM md_sync_seed WHERE account_key = :account")
+    abstract suspend fun dropSeeds(account: String)
+
+    @Query("SELECT * FROM md_sync_pushed WHERE account_key = :account")
+    abstract suspend fun pushed(account: String): List<MdSyncPushed>
+
+    @Query("SELECT * FROM md_sync_pushed WHERE account_key = :account AND book_id = :bookId")
+    abstract suspend fun pushedFor(account: String, bookId: String): MdSyncPushed?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun putPushed(pushed: MdSyncPushed)
+
+    @Query("DELETE FROM md_sync_pushed WHERE account_key = :account")
+    abstract suspend fun dropPushed(account: String)
+
+    /**
+     * Forgets what was sent for books that are no longer here.
+     *
+     * No account in the predicate: the book is gone from this device entirely,
+     * and every account's record of having sent it is equally stale. What this
+     * buys is that a re-download starts as a fresh binding — marked for its own
+     * head — instead of believing a revision it no longer holds.
+     */
+    @Query("DELETE FROM md_sync_pushed WHERE book_id IN (:bookIds)")
+    abstract suspend fun dropPushedFor(bookIds: List<String>)
+}
+
+/**
+ * The store the receiver commits through.
+ *
+ * Every method here is one step of the protocol in ADR 85 §3.2, and the
+ * transaction boundary is the caller's: a page is applied, stored and the
+ * cursor advanced inside one `withTransaction`, so the only states a crash can
+ * leave are "that page was not read" and "that page was finished".
+ */
+class MdSyncStore(private val db: MdDatabase) {
+
+    private val dao = db.sync()
+
+    suspend fun cursor(account: String, stream: MdSyncStream): Long? =
+        dao.cursor(account, stream.wire)?.seq
+
+    /** Where to resume: the stored cursor, or 0 for an account that never synced. */
+    suspend fun resumeFrom(account: String, stream: MdSyncStream): Long =
+        cursor(account, stream) ?: 0L
+
+    /**
+     * Plants the cursor at [seq] without reading anything before it.
+     *
+     * Used after a `/v1/heads` snapshot: the heads already said what the newest
+     * op per work is, so replaying the account's history before that point
+     * would only re-apply what the snapshot just settled.
+     */
+    suspend fun establish(account: String, stream: MdSyncStream, seq: Long, now: Long) {
+        dao.putCursor(MdSyncCursor(account, stream.wire, seq, now))
+    }
+
+    /** Forgets where this account got to, so the next pass asks the server again. */
+    suspend fun forgetCursor(account: String, stream: MdSyncStream) {
+        dao.putCursor(MdSyncCursor(account, stream.wire, 0, 0))
+    }
+
+    suspend fun events(account: String, stream: MdSyncStream): List<MdSyncEvent> =
+        dao.events(account, stream.wire)
+
+    suspend fun events(account: String, stream: MdSyncStream, reason: String): List<MdSyncEvent> =
+        dao.eventsWithReason(account, stream.wire, reason)
+
+    suspend fun eventCount(account: String): Int = dao.eventCount(account)
+
+    suspend fun eventBytes(account: String): Long = dao.eventBytes(account)
+
+    suspend fun seeds(account: String): List<MdSyncSeed> = dao.seeds(account)
+
+    suspend fun needsSeed(account: String, workId: String, reason: String, now: Long) {
+        dao.putSeed(MdSyncSeed(account, workId, reason, now))
+    }
+
+    suspend fun seedHandled(account: String, workId: String) = dao.dropSeed(account, workId)
+
+    /** The revision of [bookId] this device last sent, if any. */
+    suspend fun pushedRevision(account: String, bookId: String): Long? =
+        dao.pushedFor(account, bookId)?.revision
+
+    /** Drops the send records of books that have been removed. */
+    suspend fun forgetPushed(bookIds: List<String>) {
+        if (bookIds.isEmpty()) return
+        dao.dropPushedFor(bookIds)
+    }
+
+    /** Records that [revision] has been accepted by the server for [bookId]. */
+    suspend fun markPushed(account: String, bookId: String, revision: Long, now: Long) {
+        dao.putPushed(MdSyncPushed(account, bookId, revision, now))
+    }
+
+    /**
+     * Runs [body] with the page's events and cursor in one transaction.
+     *
+     * The body gets the DAO so it can insert, apply and drop as it goes; the
+     * cursor is written by the caller inside the same block, never outside it.
+     */
+    suspend fun <T> inTransaction(body: suspend (MdSyncDao) -> T): T =
+        db.withTransaction { body(dao) }
+
+    suspend fun insert(dao: MdSyncDao, event: MdSyncEvent): Boolean =
+        dao.insertEvent(event) != -1L
+
+    suspend fun advance(dao: MdSyncDao, account: String, stream: MdSyncStream, seq: Long, now: Long) {
+        dao.putCursor(MdSyncCursor(account, stream.wire, seq, now))
+    }
+
+    suspend fun drop(dao: MdSyncDao, event: MdSyncEvent) =
+        dao.dropEvent(event.accountKey, event.stream, event.seq)
+
+    /**
+     * Drops the staged payloads of one work and asks for its head instead.
+     *
+     * Called when a book's download is removed: the payloads are about a file
+     * this device no longer has, and keeping them would apply a position to a
+     * book that is not here. What must not be lost is the fact that the feed no
+     * longer holds them, which is what the seed mark says.
+     */
+    suspend fun forgetWork(account: String, workId: String, reason: String, now: Long) {
+        db.withTransaction {
+            dao.putSeed(MdSyncSeed(account, workId, reason, now))
+            MdSyncStream.entries.forEach { dao.dropEventsOfWork(account, it.wire, workId) }
+        }
+    }
+
+    /**
+     * Everything about one account, gone.
+     *
+     * Signing out has to take the cursor with it: an account that logs back in
+     * later is a new session and must not resume on the previous one's word.
+     */
+    suspend fun forgetAccount(account: String) {
+        db.withTransaction {
+            dao.dropCursors(account)
+            dao.dropEvents(account)
+            dao.dropSeeds(account)
+            dao.dropPushed(account)
+        }
+    }
+
+    /**
+     * Keeps the staging bounded, oldest first.
+     *
+     * Has to run in a transaction with the caller's work, because a payload may
+     * only be dropped once the seed mark that replaces it is written: dropping
+     * first would leave the work silently missing an op.
+     */
+    suspend fun prune(
+        dao: MdSyncDao,
+        account: String,
+        now: Long,
+        keepDays: Int = KEEP_DAYS,
+        maxEvents: Int = MAX_EVENTS,
+        maxBytes: Long = MAX_BYTES,
+    ) {
+        val cutoff = now - keepDays * 24L * 60 * 60 * 1000
+        var count = dao.eventCount(account)
+        var bytes = dao.eventBytes(account)
+        // Age is a reason to drop something even when there is room for it: a
+        // payload for a book that never arrived is not a queue, and the seed
+        // mark is what makes it recoverable. Asking the oldest row is one
+        // indexed lookup, and without it this whole rule would never run.
+        val oldestAt = dao.oldestEvents(account, 1).firstOrNull()?.receivedAt
+        if (count <= maxEvents && bytes <= maxBytes && (oldestAt == null || oldestAt > cutoff)) {
+            return
+        }
+
+        // Two reasons to drop a row, and either is enough: the staging is over
+        // its bounds, or the row itself is older than the retention window. The
+        // row that goes first is always the oldest, so a work's events leave in
+        // the order they arrived.
+        while (count > 0) {
+            val oldest = dao.oldestEvents(account, PRUNE_BATCH)
+            if (oldest.isEmpty()) return
+            var dropped = 0
+            for (event in oldest) {
+                val overCapacity = count > maxEvents || bytes > maxBytes
+                val expired = event.receivedAt <= cutoff
+                if (!overCapacity && !expired) return
+                dao.putSeed(MdSyncSeed(account, event.workId, SEED_EVICTED, now))
+                dao.dropEvent(event.accountKey, event.stream, event.seq)
+                count--
+                bytes -= event.payload.length.toLong()
+                dropped++
+            }
+            if (dropped == 0) return
+        }
+    }
+
+    companion object {
+        /**
+         * How long a payload may wait for the book it belongs to.
+         *
+         * Thirty days is the plan's first estimate; the real number comes from
+         * what M2's samples show a technical book's feed weighs. It is a single
+         * constant so that measurement only has to change one line.
+         */
+        const val KEEP_DAYS = 30
+
+        /** Provisional caps, pending the same measurement. */
+        const val MAX_EVENTS = 2_000
+        const val MAX_BYTES = 8L * 1024 * 1024
+
+        const val SEED_EVICTED = "staging_evicted"
+        const val SEED_DOWNLOAD_REMOVED = "download_removed"
+        const val SEED_RESYNC = "resync_required"
+        const val SEED_NEW_BINDING = "new_binding"
+
+        private const val PRUNE_BATCH = 100
+    }
+}

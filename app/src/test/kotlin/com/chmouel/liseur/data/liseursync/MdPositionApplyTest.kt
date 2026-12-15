@@ -1,0 +1,295 @@
+package com.chmouel.liseur.data.liseursync
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.chmouel.liseur.data.markdown.MdBook
+import com.chmouel.liseur.data.markdown.MdChapter
+import com.chmouel.liseur.data.markdown.MdDatabase
+import com.chmouel.liseur.data.markdown.MdProgress
+import com.chmouel.liseur.data.db.Book
+import com.chmouel.liseur.data.db.DownloadState
+import com.chmouel.liseur.data.db.LiseurDatabase
+import com.chmouel.liseur.data.db.ReadingProgress
+import com.chmouel.liseur.data.markdown.MdShelfBridge
+import com.chmouel.liseur.data.markdown.MdSyncEvent
+import com.chmouel.liseur.domain.FinishedOverride
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * A position arriving from the other phone.
+ *
+ * The two failure modes this guards are the ones a reader would notice: being
+ * sent back to where they were two chapters ago by a replay, and their own
+ * position coming back off the feed and pretending to be news.
+ */
+@Config(sdk = [35], application = android.app.Application::class)
+@RunWith(RobolectricTestRunner::class)
+class MdPositionApplyTest {
+
+    private lateinit var md: MdDatabase
+    private lateinit var library: LiseurDatabase
+    private val bookId = "b1"
+    private val chapterOne = "c_1"
+    private val chapterTwo = "c_2"
+
+    @Before
+    fun open() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        md = Room.inMemoryDatabaseBuilder(context, MdDatabase::class.java).build()
+        library = Room.inMemoryDatabaseBuilder(context, LiseurDatabase::class.java).build()
+        library.bookDao().upsert(
+            Book(
+                url = MdShelfBridge.urlFor(bookId),
+                title = "A book",
+                author = null,
+                coverPath = null,
+                source = MdShelfBridge.SOURCE,
+                addedAt = 1000,
+                lastOpenedAt = null,
+                downloadState = DownloadState.DOWNLOADED,
+            ),
+        )
+        library.readingProgressDao().upsert(
+            ReadingProgress(MdShelfBridge.urlFor(bookId), "{}", 0.4, updatedAt = 1_000),
+        )
+        md.books().upsert(
+            MdBook(bookId, "A book", "", "ZIP", rootPath = "/tmp/b1", chapterCount = 2),
+        )
+        md.chapters().upsertAll(
+            listOf(
+                MdChapter(chapterOne, bookId, orderSort = 0, ident = "a.md", title = "A",
+                    markdown = "", html = "", anchor = "a"),
+                MdChapter(chapterTwo, bookId, orderSort = 1, ident = "chapter b.md", title = "B",
+                    markdown = "", html = "", anchor = "b"),
+            ),
+        )
+    }
+
+    @After
+    fun close() {
+        md.close()
+        library.close()
+    }
+
+    private fun event(
+        clientTs: Long = 2_000,
+        deviceId: String = "phone-a",
+        path: String = "chapter b.md",
+        anchor: String? = "b:4:0.25",
+        highlight: String = "the words",
+        kind: String = MdSyncEvent.KIND_POSITION,
+        status: String? = null,
+    ): MdSyncEvent {
+        val locator = JSONObject()
+            .put("type", "md")
+            .put("v", 1)
+            .put("path", path)
+            .put("chapter_fraction", 0.25)
+        if (anchor != null) locator.put("anchor", anchor)
+        locator.put("selector", "p:nth-child(3)")
+        if (highlight.isNotEmpty()) {
+            locator.put(
+                "quote",
+                JSONObject().put("before", "前").put("highlight", highlight).put("after", "後"),
+            )
+        }
+        val payload = JSONObject()
+            .put("seq", 11)
+            .put("op_id", "op-11")
+            .put("work_id", "work-a")
+            .put("device_id", deviceId)
+            .put("client_ts", SyncOps.formatTime(clientTs))
+            .put("progression", 0.6)
+            .put("locator", locator)
+        if (kind != MdSyncEvent.KIND_POSITION) {
+            payload.put("kind", kind)
+            status?.let { payload.put("reading_status", it) }
+        }
+        return MdSyncEvent(
+            accountKey = "acct",
+            stream = "positions",
+            seq = 11,
+            workId = "work-a",
+            opId = "op-11",
+            kind = kind,
+            payload = payload.toString(),
+            reason = MdSyncEvent.REASON_PENDING,
+            receivedAt = 2_100,
+        )
+    }
+
+    @Test
+    fun `a remote position lands on the chapter its path names`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+
+        assertTrue(apply.apply(event(), bookId))
+
+        val stored = md.progress().get(bookId)!!
+        assertEquals(chapterTwo, stored.chapterId)
+        assertEquals("b:4:0.25", stored.anchor)
+        assertEquals("p:nth-child(3)", stored.selector)
+        assertEquals("the words", stored.quoteHighlight)
+        assertEquals("前", stored.quoteBefore)
+        assertEquals("後", stored.quoteAfter)
+        // The sender's clock: the next comparison is between two senders.
+        assertEquals(2_000L, stored.updatedAt)
+    }
+
+    @Test
+    fun `a position older than the local one does not move the reader back`() = runBlocking {
+        md.progress().upsert(
+            MdProgress(bookId, chapterOne, "b:9:0.1", updatedAt = 5_000),
+        )
+
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        assertTrue("the record is finished with either way", apply.apply(event(clientTs = 2_000), bookId))
+
+        val stored = md.progress().get(bookId)!!
+        assertEquals(chapterOne, stored.chapterId)
+        assertEquals(5_000L, stored.updatedAt)
+    }
+
+    @Test
+    fun `replaying the same event changes nothing`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        apply.apply(event(), bookId)
+        val first = md.progress().get(bookId)!!
+
+        apply.apply(event(), bookId)
+
+        assertEquals(first, md.progress().get(bookId))
+    }
+
+    @Test
+    fun `this device's own op coming back is not news`() = runBlocking {
+        // Same revision, same place: writing it back would only move the clock.
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        assertTrue(apply.apply(event(clientTs = 9_000, deviceId = "phone-b"), bookId))
+
+        assertNull("nothing should have been written", md.progress().get(bookId))
+    }
+
+    @Test
+    fun `a chapter this book does not have keeps the event`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+
+        assertFalse(apply.apply(event(path = "gone.md"), bookId))
+
+        assertNull(md.progress().get(bookId))
+    }
+
+    @Test
+    fun `a status act lands on the shelf and not as a place`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+
+        assertTrue(apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused"), bookId))
+
+        val stored = library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!
+        assertEquals(FinishedOverride.PAUSED.ordinal, stored.finishedOverride)
+        // The act's own progression is not a move.
+        assertEquals(0.4, stored.totalProgression ?: 0.0, 1e-9)
+        assertNull("a status act is not a place", md.progress().get(bookId))
+    }
+
+    @Test
+    fun `a status act older than the shelf row is a replay`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+
+        assertTrue(apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused", clientTs = 500), bookId))
+
+        // The row was written at 1000; an act from before it changes nothing.
+        assertEquals(FinishedOverride.NONE.ordinal,
+            library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!.finishedOverride)
+    }
+
+    @Test
+    fun `a status choice this build does not know is kept`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+
+        assertFalse(apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "levitating"), bookId))
+    }
+
+    @Test
+    fun `a payload that is not json is finished with rather than retried for ever`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        val broken = event().copy(payload = "not json")
+
+        assertTrue(apply.apply(broken, bookId))
+        assertNull(md.progress().get(bookId))
+    }
+
+    @Test
+    fun `a position with no words still carries its block`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+
+        assertTrue(apply.apply(event(highlight = ""), bookId))
+
+        val stored = md.progress().get(bookId)!!
+        assertEquals("b:4:0.25", stored.anchor)
+        assertNull(stored.quoteHighlight)
+    }
+
+    @Test
+    fun `a position for a book that is gone is kept, not thrown over`() = runBlocking {
+        // The shelf row said this work is here; the Markdown book underneath it
+        // is not. Writing would break the foreign key and take the page's whole
+        // transaction with it — including the cursor.
+        md.books().delete(bookId)
+
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        assertFalse("the event is worth keeping", apply.apply(event(), bookId))
+    }
+
+    @Test
+    fun `a position with no readable time is not landed`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        val payload = JSONObject()
+            .put("seq", 12)
+            .put("op_id", "op-12")
+            .put("work_id", "work-a")
+            .put("client_ts", "not a time")
+            .put("progression", 0.4)
+            .put(
+                "locator",
+                JSONObject().put("type", "md").put("v", 1).put("path", "a.md"),
+            )
+        val noTime = event().copy(payload = payload.toString())
+
+        assertTrue(apply.apply(noTime, bookId))
+        // 1970 in the column would make every later position look newer than
+        // the reader's place.
+        assertNull(md.progress().get(bookId))
+    }
+
+    @Test
+    fun `a chapter path is found again after the book is re-imported elsewhere`() = runBlocking {
+        // The same book, imported on this device with the chapter ids this
+        // device minted: the locator names a path, so the ids do not matter.
+        md.chapters().deleteBook(bookId)
+        md.chapters().upsertAll(
+            listOf(
+                MdChapter("c_local_a", bookId, orderSort = 0, ident = "a.md", title = "A",
+                    markdown = "", html = "", anchor = "a"),
+                MdChapter("c_local_b", bookId, orderSort = 1, ident = "chapter b.md", title = "B",
+                    markdown = "", html = "", anchor = "b"),
+            ),
+        )
+
+        MdPositionApply(md, library, deviceKey = "phone-b").apply(event(), bookId)
+
+        assertNotNull(md.progress().get(bookId))
+        assertEquals("c_local_b", md.progress().get(bookId)!!.chapterId)
+    }
+}

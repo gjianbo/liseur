@@ -115,6 +115,46 @@ class MdDatabaseMigrationTest {
         }
     }
 
+    /**
+     * The upgrade that brings Markdown sync state.
+     *
+     * Three new tables and no column on an existing one: the library is per
+     * device, the sync state is per account, and a migration that mixed them
+     * would have to guess which account an existing book belongs to. So the
+     * only things to prove are that the books are untouched and that an account
+     * with no history finds no cursor — the first pass must start from
+     * `/v1/heads`, not from a row this migration invented.
+     */
+    @Test
+    fun `the sync tables arrive empty and leave the library alone`() {
+        helper.createDatabase(TEST_DB, 4).use { old ->
+            book(old)
+            old.execSQL(
+                "INSERT INTO md_chapter (chapter_id, book_id, order_sort, ident, title, level, markdown, html, anchor) " +
+                    "VALUES ('c1', 'b1', 0, 'a.md', 'One', 0, '# One', '<h1>One</h1>', 'a1')",
+            )
+        }
+
+        helper.runMigrationsAndValidate(TEST_DB, 6, true, *MdDatabase.MIGRATIONS).use { db ->
+            db.query("SELECT title FROM md_book WHERE book_id = 'b1'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("A book", it.getString(0))
+            }
+            db.query("SELECT COUNT(*) FROM md_chapter").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(1, it.getInt(0))
+            }
+            listOf(
+                "md_sync_cursor", "md_sync_event", "md_sync_seed", "md_sync_pushed",
+            ).forEach { table ->
+                db.query("SELECT COUNT(*) FROM $table").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("$table should start empty", 0, it.getInt(0))
+                }
+            }
+        }
+    }
+
     private companion object {
         const val TEST_DB = "mdbooks-migration-test.db"
     }

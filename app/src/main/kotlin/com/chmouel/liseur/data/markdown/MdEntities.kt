@@ -21,8 +21,15 @@ import kotlinx.coroutines.flow.Flow
  * order_sort.
  */
 
-/** Where a Markdown book came from. */
-enum class MdSource { GITHUB, ZIP, FOLDER }
+/**
+ * Where a Markdown book came from.
+ *
+ * [SERVER] is a bundle downloaded from a liseur-sync folder. It is a distinct
+ * value rather than [ZIP] because the reader did not render it: the chapters
+ * came out of the archive's manifest as they were exported, and a later
+ * re-render on this device is a different book version.
+ */
+enum class MdSource { GITHUB, ZIP, FOLDER, SERVER }
 
 /** A Markdown book imported into the local library. */
 @Entity(tableName = "md_book")
@@ -37,6 +44,15 @@ data class MdBook(
     @ColumnInfo(name = "cover_path") val coverPath: String? = null,
     @ColumnInfo(name = "chapter_count") val chapterCount: Int = 0,
     @ColumnInfo(name = "imported_at") val importedAt: Long = System.currentTimeMillis(),
+    /**
+     * Digest of the source tree this book was imported from.
+     *
+     * It is what lets a second device recognise a book it already has — a
+     * server record, or another device's export — as the same book rather than
+     * as a second copy of a book with the same name. Computed at import and on
+     * demand for books imported before the column existed, see [MdBundle].
+     */
+    @ColumnInfo(name = "source_fingerprint") val sourceFingerprint: String? = null,
 )
 
 /**

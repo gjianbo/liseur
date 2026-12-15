@@ -1,0 +1,255 @@
+package com.chmouel.liseur.data.markdown
+
+import android.util.Log
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Turns a book already in `mdbooks.db` into the archive a server accepts.
+ *
+ * The work is done from what was committed at import: the chapter HTML in the
+ * database, the source tree on disk and the assets already renamed. Rendering
+ * again here would be a second renderer, and every anchor recorded against the
+ * old markup would point at the wrong block.
+ */
+class MdBundleExporter(
+    private val storage: File,
+    private val bookDao: MdBookDao,
+    private val chapterDao: MdChapterDao,
+    private val assetDao: MdAssetDao,
+) {
+
+    sealed class Result {
+        data class Ok(val output: MdBundleOutput) : Result()
+        data class Fail(val reason: String) : Result()
+    }
+
+    /**
+     * Writes the bundle for [bookId] and reports its digest.
+     *
+     * The file is left in `filesDir/md/bundles/<bookId>.zip` because an
+     * upload may be retried after a lost response, and a retry has to send the
+     * same bytes or the server mints a second catalog record for the same
+     * book.
+     */
+    suspend fun export(bookId: String): Result = withContext(Dispatchers.IO) {
+        val stored = bookDao.get(bookId) ?: return@withContext Result.Fail("not imported")
+        val chapters = chapterDao.list(bookId)
+        if (chapters.isEmpty()) return@withContext Result.Fail("the book has no chapters")
+        val sourceRoot = bookRootOf(File(stored.rootPath, "src"))
+            ?: return@withContext Result.Fail("the source tree is gone")
+
+        // A book imported before the column existed carries no fingerprint;
+        // take it now, from the tree that is already on disk, and keep it.
+        val book = if (stored.sourceFingerprint == null) {
+            val computed = try {
+                MdBundle.sourceFingerprint(sourceRoot)
+            } catch (error: Exception) {
+                Log.i(TAG, "the source tree could not be read", error)
+                return@withContext Result.Fail("the source tree could not be read")
+            }
+            stored.copy(sourceFingerprint = computed).also { bookDao.upsert(it) }
+        } else {
+            stored
+        }
+
+        val cover = book.coverPath?.let(::File)?.takeIf { it.isFile }
+        val target = File(storage.apply { mkdirs() }, "$bookId.zip")
+        val temporary = File(storage, "$bookId.export")
+        try {
+            MdBundleWriter.write(
+                MdBundleWriter.Input(
+                    book = book,
+                    chapters = chapters,
+                    assets = assetDao.list(bookId),
+                    sourceRoot = sourceRoot,
+                    cover = cover,
+                ),
+                temporary,
+            )
+            if (target.exists() && !target.delete()) {
+                return@withContext Result.Fail("the previous bundle could not be replaced")
+            }
+            if (!temporary.renameTo(target)) {
+                return@withContext Result.Fail("the bundle could not be moved into place")
+            }
+        } catch (error: Exception) {
+            Log.i(TAG, "the bundle could not be written", error)
+            return@withContext Result.Fail(error.message ?: "the bundle could not be written")
+        } finally {
+            // A rename that succeeded took the file with it; one that failed
+            // left a half-written archive beside the real one, and the next
+            // export would find it and try to reuse it.
+            if (temporary.exists()) temporary.delete()
+        }
+
+        Result.Ok(
+            MdBundleOutput(
+                file = target,
+                sha256 = digestOf(target),
+                bytes = target.length(),
+                chapters = chapters.size,
+            ),
+        )
+    }
+
+    private fun digestOf(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private companion object {
+        const val TAG = "MdBundleExporter"
+    }
+}
+
+/**
+ * The archive itself, with nothing of Android in it.
+ *
+ * Kept apart from [MdBundleExporter] so a test can build a bundle from files in
+ * a temporary directory and compare bytes, which is the only way to know that
+ * two exports of one snapshot are the same file — the property the upload's
+ * digest depends on.
+ */
+internal object MdBundleWriter {
+
+    data class Input(
+        val book: MdBook,
+        val chapters: List<MdChapter>,
+        val assets: List<MdAsset>,
+        /** The GitBook root: the directory holding SUMMARY.md. */
+        val sourceRoot: File,
+        val cover: File?,
+    )
+
+    /**
+     * Writes one reproducible archive.
+     *
+     * Reproducible means: the entries are in a fixed order, every entry carries
+     * the same DOS timestamp, nothing variable (a comment, an extra field, a
+     * per-file modification time) is recorded, and the compression level is
+     * pinned. Two exports of the same snapshot are then the same bytes, which
+     * is what makes the server's digest an idempotency key rather than a
+     * coincidence.
+     */
+    fun write(input: Input, target: File) {
+        val chapters = input.chapters.sortedBy { it.ident }
+        val idToIdent = input.chapters.associate { it.chapterId to it.ident }
+
+        // Assets keep the content-derived names the chapter HTML already uses.
+        // A cover outside that set is added under one name of its own, so it is
+        // in the archive and in the manifest's asset list — the server checks
+        // that the cover it is told about is there.
+        val assetFiles = LinkedHashMap<String, File>()
+        for (asset in input.assets.sortedBy { it.relPath }) {
+            val file = File(asset.filePath)
+            if (file.isFile) assetFiles[MdBundle.assetNameOf(asset)] = file
+        }
+        val coverName = when {
+            input.cover == null -> null
+            input.cover.name in assetFiles -> input.cover.name
+            else -> {
+                val extension = input.cover.extension.lowercase()
+                val name = if (extension.isBlank()) "cover" else "cover.$extension"
+                assetFiles[name] = input.cover
+                name
+            }
+        }
+        val assets = assetFiles.map { (name, file) ->
+            BundleAsset(path = name, type = mediaTypeOf(file))
+        }
+
+        val manifest = MdBundle.manifestJson(input.book, input.chapters, assets, coverName)
+
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(target))).use { zip ->
+            zip.setLevel(Deflater.DEFAULT_COMPRESSION)
+
+            // The manifest leads so a reader that streams the archive knows
+            // what it has before the chapters arrive.
+            zip.putNextEntry(entry(MdBundle.MANIFEST))
+            zip.write(manifest)
+            zip.closeEntry()
+
+            for (file in sourceFiles(input.sourceRoot)) {
+                zip.putNextEntry(entry("${MdBundle.SOURCE_DIR}/${relativeTo(input.sourceRoot, file)}"))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+
+            for (chapter in chapters) {
+                val html = MdBundle.rewriteLinks(chapter.html, idToIdent)
+                zip.putNextEntry(entry("${MdBundle.HTML_DIR}/${MdBundle.htmlPathOf(chapter.ident)}"))
+                zip.write(html.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+
+            for ((name, file) in assetFiles.toSortedMap()) {
+                zip.putNextEntry(entry("${MdBundle.ASSETS_DIR}/$name"))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+
+    /** The tree, in a fixed order, so the archive does not depend on readdir. */
+    private fun sourceFiles(root: File): List<File> =
+        root.walkTopDown().filter { it.isFile }
+            .sortedBy { relativeTo(root, it) }
+            .toList()
+
+    private fun relativeTo(root: File, file: File): String =
+        file.relativeTo(root).invariantSeparatorsPath
+
+    private fun entry(name: String): ZipEntry = ZipEntry(name).apply {
+        time = MdBundle.FIXED_TIME
+        // No comment and no extra field: both are bytes that would differ
+        // between two exports of the same book.
+        comment = null
+        extra = null
+    }
+
+    /**
+     * The media type recorded for an asset. It is informational — the server
+     * decides what to serve from the extension — so an unknown one is honest
+     * rather than a guess.
+     */
+    private fun mediaTypeOf(file: File): String = when (file.extension.lowercase()) {
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "svg" -> "image/svg+xml"
+        "webp" -> "image/webp"
+        "bmp" -> "image/bmp"
+        else -> "application/octet-stream"
+    }
+}
+
+/**
+ * The directory a GitBook's tree starts at.
+ *
+ * An archive may hold the tree at its top or inside one folder, and both
+ * importers accept either. This mirrors `MdImporter.bookRoot`, and it has to:
+ * the source paths in the manifest are relative to whatever this returns, so a
+ * disagreement would give one book two sets of chapter names.
+ */
+internal fun bookRootOf(src: File): File? {
+    if (File(src, MdBundle.SUMMARY).isFile) return src
+    return src.listFiles()
+        ?.filter { it.isDirectory && File(it, MdBundle.SUMMARY).isFile }
+        ?.singleOrNull()
+}

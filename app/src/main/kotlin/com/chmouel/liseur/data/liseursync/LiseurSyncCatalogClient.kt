@@ -202,6 +202,7 @@ private fun book(json: JSONObject): RemoteBook? {
         folderId = json.optString("folder_id").takeIf { it.isNotEmpty() },
         sha256 = json.optString("sha256").takeIf { it.isNotEmpty() },
         metadata = details(json),
+        mediaType = json.optString("media_type").takeIf { it.isNotEmpty() },
     )
 }
 

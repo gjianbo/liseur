@@ -144,6 +144,18 @@ class BrowseCatalogRepository(
     private val closeOrbit: suspend (RemoteServer) -> Unit = {},
     private val inTransaction: suspend (suspend () -> Unit) -> Unit,
     private val metadata: BookMetadataDao? = null,
+    /**
+     * FORK(gjianbo/liseur): how a Markdown bundle is fetched.
+     *
+     * Null where no Markdown support is wired up, in which case a bundle is
+     * treated like any other book and the EPUB path will fail on it — the
+     * honest outcome, rather than a catalog row for a book nothing can open.
+     */
+    private val bundleDownload: ((
+        bookId: String,
+        accountKey: String,
+        sha256: String?,
+    ) -> Unit)? = null,
 ) {
     private val changing = Mutex()
     private val walks = BrowseWalkCache()
@@ -384,7 +396,12 @@ class BrowseCatalogRepository(
         val server = servers.get(serverId)?.takeIf { it.id != RemoteServer.SINGLE_ID && it.canDownload }
             ?: return@withLock (0 to null)
         val address = server.catalogUrl ?: return@withLock (0 to null)
-        val candidates = selected.filter { it.downloadHref != null }.distinctBy(RemoteBook::remoteId)
+        val chosen = selected.filter { it.downloadHref != null }.distinctBy(RemoteBook::remoteId)
+        // FORK(gjianbo/liseur): a Markdown bundle is fetched by its own worker
+        // and registers itself as an `md:` shelf row, so it must not get a
+        // catalog row here — that would put two cards in the library for one
+        // book, and the EPUB reader on the wrong one.
+        val (bundles, candidates) = chosen.partition { it.isMarkdownBundle && bundleDownload != null }
         val added = mutableListOf<com.chmouel.liseur.data.db.Book>()
         inTransaction {
             val current = servers.get(serverId)
@@ -409,9 +426,18 @@ class BrowseCatalogRepository(
             }
             metadata?.storeCatalog(described)
         }
+        // Queued after the transaction, so a download never holds the lock its
+        // own import will need.
+        // The digest goes with the request: the worker checks what arrived
+        // against what the catalog said it would be, because a bundle that
+        // half-arrived is still a well-formed ZIP and would import as a book
+        // missing its last chapters.
+        bundles.forEach {
+            bundleDownload?.invoke(it.remoteId, server.accountKey, it.sha256)
+        }
         val single = selected.size == 1
         val requests = added.map { downloads.enqueue(it, guardSpace = !single) }
-        added.size to requests.singleOrNull().takeIf { single }
+        added.size + bundles.size to requests.singleOrNull().takeIf { single }
     }
 
     suspend fun remove(serverId: Long) = changing.withLock {

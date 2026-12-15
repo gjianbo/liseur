@@ -3,6 +3,7 @@ package com.chmouel.liseur.data.liseursync
 import android.util.Log
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.WorkAlias
+import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.data.db.WorkAmbiguity
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.data.library.BookFingerprintStore
@@ -81,7 +82,14 @@ class WorkResolver(
      * certainty — or into the merge question it really was.
      */
     fun strengthenable(alias: WorkAlias, book: Book): Boolean =
-        alias.awaitingAnswer && alias.editionSha == null && book.openableUrl != null
+        alias.awaitingAnswer && alias.editionSha == null &&
+            // FORK(gjianbo/liseur): a Markdown book has no file to hash, but it
+            // does have a digest — the one the catalog published when it was
+            // downloaded. A guess made before that digest existed is settled by
+            // re-resolving with it now. Without this the wrong, low-confidence
+            // name stayed in front of the reader for ever. See
+            // docs/UPSTREAM_EDITS.md.
+            (book.openableUrl != null || book.isMarkdownBook())
 
     /**
      * Whether asking the server again could settle [alias] without the

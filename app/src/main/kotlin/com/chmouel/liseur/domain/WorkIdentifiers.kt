@@ -49,8 +49,17 @@ object WorkIdentifiers {
         author: String?,
     ): List<WorkIdentifier> = buildList {
         fingerprint?.let {
-            add(WorkIdentifier(WorkIdentifier.SHA256, it.sha256.lowercase()))
-            add(WorkIdentifier(WorkIdentifier.PARTIAL_MD5, it.partialMd5.lowercase()))
+            it.sha256.takeIf(String::isNotBlank)?.let { sha ->
+                add(WorkIdentifier(WorkIdentifier.SHA256, sha.lowercase()))
+            }
+            // FORK(gjianbo/liseur): a fingerprint with no partial md5 — a
+            // Markdown bundle, whose digest the catalog published and which has
+            // no file to sample — used to send an empty value, and the server
+            // answers 400 `invalid identifier` to the whole resolve. See
+            // docs/UPSTREAM_EDITS.md.
+            it.partialMd5.takeIf(String::isNotBlank)?.let { md5 ->
+                add(WorkIdentifier(WorkIdentifier.PARTIAL_MD5, md5.lowercase()))
+            }
         }
         sourceId?.takeIf { it.isNotBlank() }
             ?.let { add(WorkIdentifier(WorkIdentifier.SOURCE, it)) }

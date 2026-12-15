@@ -89,13 +89,157 @@ R8 keep rules, `BuildConfig` imports and `adb` class names valid, and the
 launcher shortcuts at the other app. Build, then run
 `aapt2 dump badging` and confirm `package: name='com.hnwd.liseur'`.
 
+### 3. Uploading a Markdown book exports it first
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/data/remote/BookUploadWorker.kt` |
+| Where | `snapshot()`, before the book's file is opened; and the filename it sends |
+| Import | `com.chmouel.liseur.data.markdown.isMarkdownBook`, `MdShelfBridge`, `MdBundleExporter` |
+| Marker | `FORK(gjianbo/liseur)` above both lines |
+
+`snapshot()` asks `isMarkdownBook()` first and, for one, returns the bundle
+`MdBundleExporter` built for it; the filename becomes `.zip` through
+`filenameFor(..., bundle = true)`.
+
+**Why.** A Markdown book in the library is a `md:<bookId>` stub with no file
+behind it, so the worker's normal path — open the URI, hash the bytes, send
+them — has nothing to open and records `FILE_UNREADABLE`. The book it does
+have is rows in `mdbooks.db` plus a source tree, and the export turns those
+into the one archive a liseur-sync folder accepts.
+
+**What it does not do.** The server's answer still has to be joined to the
+book: the upload records the catalog id and the digest it sent, and the
+`work` binding arrives with the resolve step. Until that lands, an uploaded
+Markdown book is catalogued and downloadable, and its reading position is not
+synced.
+
+**Check.** Upload a Markdown book to a folder that accepts uploads: the
+folder gets one `.zip`, the catalog's `media_type` is
+`application/vnd.liseur.gitbook+zip`, and uploading the same book again
+answers `200` with `duplicate: true` rather than writing `Title (2).zip`.
+
+### 4. A catalog book says what its bytes are
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/data/remote/RemoteBook.kt` |
+| Where | the data class, one field at the end; and `isMarkdownBundle` beside it |
+| Import | `com.chmouel.liseur.data.markdown.MdBundle` for the type string |
+
+`RemoteBook` gains `mediaType` (null everywhere but liseur-sync) and
+`isMarkdownBundle`, which compares it to the reader's own bundle contract.
+`LiseurSyncCatalogClient.book()` fills it from the catalog JSON.
+
+**Why.** Two readers open two formats. Without the type, a bundle is fetched
+by the EPUB path, lands in the shelf as an unreadable book, and the reader is
+told their download failed — which is true from where they stand and
+completely unactionable.
+
+**Check.** Browse a liseur-sync folder holding both: the Markdown book appears,
+and its download produces an `md:` shelf row rather than an EPUB one.
+
+### 5. A bundle downloads through its own worker
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/data/remote/BrowseCatalogRepository.kt` |
+| Where | `add()`: the candidate split, and the enqueue after the transaction |
+| Import | none — the test is `RemoteBook.isMarkdownBundle` |
+| Marker | `FORK(gjianbo/liseur)` at both sites |
+
+Bundles are partitioned out of the candidates, so no catalog row is created for
+them, and are handed to a callback after the transaction. `AppContainer` wires
+that callback to `MdBundleDownloadWorker`.
+
+**Why.** A bundle registers itself: the import writes an `md:` shelf row. Adding
+a catalog row first would leave two cards for one book, one of them pointing at
+a file the EPUB reader cannot open.
+
+**What it does not do.** Removing the account does not cancel a queued bundle
+download beyond the account check the worker performs when it starts, and a
+bundle that arrives while a different account is signed in is discarded rather
+than retried.
+
+**Check.** Download a Markdown book from a browsed folder: one shelf row
+appears, it opens in the Markdown reader, and tapping download twice does not
+produce two.
+
+### 6. The Markdown position pass, and the shelf row it shares
+
+`LiseurSyncPositionSync` gains one constructor parameter (`markdown`) and one
+call, in the same shape as the annotation pass. Three things around it changed,
+and they have to change together:
+
+| Where | Change | Why it cannot be undone alone |
+|---|---|---|
+| `run()`, the book list | drops `filterNot { it.isMarkdownBook() }` | a Markdown book needs a work name for its sessions to be sent, and the resolve is exact because a bundle is identified by its digest |
+| `land()` | returns early for a `md:` url | without this the same op would be landed twice, and the shelf's Readium-shaped `locator_json` would hold an md locator |
+| `AppContainer` | registers `MdSyncRunner` | the pass is folded into the run, so it needs the databases it commits through |
+
+The order of the first two matters less than doing both: the filter alone lets
+the EPUB path write Markdown positions, and the guard alone never gives a
+Markdown book a name to sync under.
+
+### 7. A bundle is not a catalog row
+
+| Where | Change | Why |
+|---|---|---|
+| `RemoteCatalogRepository`, the per-book loop | `if (remote.isMarkdownBundle) return@forEach` | a bundle has no file Readium can open; mirrored into the library it arrives as a row that looks right and fails on open |
+| `LiseurSyncPositionSync.run()`, the three early returns | one `Log` line each | a run that does nothing was indistinguishable from a broken engine: the worker said success, wrote no line and made no request |
+
+The first one is a skip, not a wait: bundles are reached through the browse
+screen, which hands them to `MdBundleDownloadWorker` and never creates a
+catalog row (`BrowseCatalogRepository.add`). Mirroring them would put a second,
+unopenable card in the library for a book that is already there.
+
+The second is deliberately not a retry or a queue: it only makes the existing
+silence audible. Whatever made a run do nothing says so on the next one.
+
+### 8. A Markdown book has a digest but no file
+
+Three places assumed "a book has bytes on disk to hash". A Markdown bundle
+never does: its bytes are a zip the catalog published a digest for, and that
+digest is the only name the server matches a bundle by.
+
+| Where | Change | Why |
+|---|---|---|
+| `BookFingerprintStore.of` | a Markdown book answers from the cached digest (`book_fingerprint`) without trying to read a file | without it the resolve fell back to title and author, got a low-confidence match to a *different* work with the same title, and the wrong name stuck |
+| `WorkResolver.strengthenable` | a Markdown book counts as "the digest can settle this guess" | for everything else the file arriving is the trigger; a bundle's trigger is its recorded digest |
+| `WorkIdentifiers.of` | an empty `partialMd5` / `sha256` is not sent | an empty value made the server answer **400 `invalid identifier`** to the whole resolve |
+
+`MdBundleDownloadWorker.rememberDigest` writes `fileModifiedAt = null`, matching
+the shelf row, so the cached-digest check stays valid.
+
+All three had to change together: the first alone never got a digest into the
+resolve, the second alone never retried the guess, and the third made the retry
+fail outright.
+
+### 9. Bundles in "download all"
+
+A bundle never becomes a shelf row before it is downloaded, so the bulk run —
+which reads its candidates off `books` — could not see one at all. It is listed
+from the catalog instead and queued through its own worker beside the books.
+
+| Where | Change | Why |
+|---|---|---|
+| `BulkDownload.kt` | `BulkBundle`; `BulkDownloadEstimate.bundles`; `limitedTo` cuts both lists | the estimate has to price and name them; bundles sit after the books so a shortened run keeps whole books first |
+| `RemoteCatalogRepository.unownedBundles` | lists catalog bundles not on this device | "here already" is the digest the catalog published, read off the Markdown rows' fingerprints, or the catalog id an uploaded one is linked to |
+| `BookDownloadRepository` | `remoteBundles` parameter; `bulkEstimate` adds bundle sizes; `enqueueAll` takes `bundles` and queues them | bundles count in the total and the batch; they carry the same `batch:<id>` tag so progress and cancel reach them |
+| `MdBundleDownloadWorker.enqueue` | optional `batchId`, adds the batch tag, returns the `Operation` | so the batch can count it and the caller can wait for it to land, as it does for books |
+| `ServerAccountViewModel.downloadAll` | splits the chosen count between urls and bundles | the same split `limitedTo` makes |
+| `AppContainer` | wires `remoteBundles = { remoteCatalog.unownedBundles() }` | the catalog client and the account are there |
+
+A catalog that will not answer costs the estimate its bundles, not the dialog:
+the books are still priced and fetched.
+
 ### Additional registrations
 
 | Upstream file | Registration | Check after a merge |
 | --- | --- | --- |
 | `app/build.gradle.kts`, `gradle/libs.versions.toml` | Flexmark and AndroidX WebKit dependencies | Build both flavors and open a Markdown book offline. |
 | `AndroidManifest.xml` | Internal Markdown importer and reader activities | Import from Add book and reopen from the shelf. |
-| `AppContainer.kt` | Markdown database, importer, shelf bridge, notes, publication packager, startup shelf reconciliation, and the annotation backup's Markdown database | Reopen a restored shelf without stale entries, export a backup containing a Markdown highlight, and read one aloud. |
+| `AppContainer.kt` | Markdown database, importer, shelf bridge, notes, bundle exporter, publication packager, startup shelf reconciliation, and the annotation backup's Markdown database | Reopen a restored shelf without stale entries, export a backup containing a Markdown highlight, upload a Markdown book, and read one aloud. |
 | `AnnotationBackupRepository.kt` | Markdown marks written into and restored out of the shared backup file | Export a backup with a Markdown highlight, then restore it; the mark returns to its chapter rather than to `annotations`. |
 | `MainActivity.kt`, `LibraryScreen.kt` | ZIP and link import entries and Markdown shelf capabilities | Import an EPUB and Markdown ZIP through the same picker. |
 | `BookActionLayout.kt` | File actions require a shareable file | EPUB file actions remain available and Markdown stubs hide them. |

@@ -11,6 +11,9 @@ import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.BookFingerprintRow
 import com.chmouel.liseur.data.db.UploadRefusal
 import com.chmouel.liseur.data.library.openableUri
+import com.chmouel.liseur.data.markdown.MdBundleExporter
+import com.chmouel.liseur.data.markdown.MdShelfBridge
+import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.domain.BookFingerprint
 import com.chmouel.liseur.domain.BookFingerprints
 import java.io.File
@@ -79,7 +82,13 @@ class BookUploadWorker(
                 credentials = credentials,
                 folderId = folderId,
                 file = snapshot.file,
-                filename = filenameFor(book.title, book.author),
+                // FORK(gjianbo/liseur): a bundle is named .zip so the server
+                // asks its validator, not the EPUB one.
+                filename = filenameFor(
+                    book.title,
+                    book.author,
+                    bundle = book.isMarkdownBook(),
+                ),
                 bookUrl = book.url,
                 sha256 = snapshot.fingerprint.sha256,
                 accountKey = account,
@@ -310,6 +319,10 @@ class BookUploadWorker(
     private suspend fun snapshot(
         book: Book,
     ): Snapshot? = withContext(Dispatchers.IO) {
+        // FORK(gjianbo/liseur): A Markdown book has no file to send; what it
+        // has is the export its reader builds from what it committed at import.
+        // See docs/UPSTREAM_EDITS.md.
+        if (book.isMarkdownBook()) return@withContext markdownSnapshot(book)
         val source = book.openableUri()?.toUri() ?: return@withContext null
         val own = source.takeIf { it.scheme == "file" }?.path?.let(::File)
             ?.takeIf { it.isFile && it.parentFile == ownStore() }
@@ -335,6 +348,34 @@ class BookUploadWorker(
             return@withContext null
         }
         Snapshot(spool, fingerprint, temporary = true)
+    }
+
+    /**
+     * The bundle a Markdown book is sent as.
+     *
+     * Not temporary: the file lives beside the book's other exported state, so
+     * a retry after a lost response sends the same bytes and the server's
+     * digest answers with the book the first attempt made. The fingerprint is
+     * the archive's digest with no KOReader half — a bundle is never named by
+     * one, and the server is told the same thing.
+     */
+    private suspend fun markdownSnapshot(book: Book): Snapshot? {
+        val bookId = book.url.removePrefix(MdShelfBridge.URL_PREFIX)
+        return when (val exported = applicationContext.container.mdBundleExporter.export(bookId)) {
+            is MdBundleExporter.Result.Ok -> Snapshot(
+                exported.output.file,
+                BookFingerprint(
+                    sha256 = exported.output.sha256,
+                    partialMd5 = "",
+                    size = exported.output.bytes,
+                ),
+                temporary = false,
+            )
+            is MdBundleExporter.Result.Fail -> {
+                Log.w(TAG, "could not export ${book.url}: ${exported.reason}")
+                null
+            }
+        }
     }
 
     private fun ownStore() = File(applicationContext.filesDir, "books")
@@ -418,7 +459,7 @@ class BookUploadWorker(
          * only what shows up in a log or an error; it still avoids path
          * separators, because a filename is not a place to put one.
          */
-        fun filenameFor(title: String, author: String?): String {
+        fun filenameFor(title: String, author: String?, bundle: Boolean = false): String {
             val stem = listOfNotNull(title.ifBlank { null }, author?.ifBlank { null })
                 .joinToString(" - ")
                 .ifBlank { "book" }
@@ -426,7 +467,9 @@ class BookUploadWorker(
                 .joinToString("")
                 .take(120)
                 .trim()
-                .plus(".epub")
+                // The extension is what tells the server which validator to
+                // ask, so a bundle has to arrive as .zip and nothing else.
+                .plus(if (bundle) ".zip" else ".epub")
         }
     }
 }

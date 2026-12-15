@@ -10,6 +10,8 @@ import com.chmouel.liseur.data.db.AnnotationSync
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.BookEvaluation
 import com.chmouel.liseur.data.db.BookFingerprintRow
+import com.chmouel.liseur.data.db.WorkIdentityDao
+import com.chmouel.liseur.data.markdown.MdBundle
 import com.chmouel.liseur.data.db.BookOrbitBinding
 import com.chmouel.liseur.data.db.BookOrbitBindingState
 import com.chmouel.liseur.data.db.BookDao
@@ -194,6 +196,7 @@ class RemoteCatalogRepositoryTest {
     private fun repository(
         catalog: CatalogSource,
         localNetwork: LocalNetworkAccess = LocalNetworkAccess.Unrestricted,
+        identityDao: WorkIdentityDao? = null,
     ) = RemoteCatalogRepository(
         router = RemoteRouter(
             serverDao = db.remoteServerDao(),
@@ -219,6 +222,7 @@ class RemoteCatalogRepositoryTest {
         ),
         localNetwork = localNetwork,
         metadataDao = db.bookMetadataDao(),
+        identityDao = identityDao,
     )
 
     /** A book DAO that keeps count of what a refresh asked it to do. */
@@ -296,6 +300,111 @@ class RemoteCatalogRepositoryTest {
         assertTrue(dao.byRemoteUuids(listOf("10000")).isEmpty())
         assertEquals(9999, db.bookDao().allRemote().size)
         assertEquals("third", db.remoteServerDao().get()!!.catalogCursor)
+    }
+
+    /**
+     * A bundle has no file Readium can open.
+     *
+     * Mirrored into the library like an ordinary catalog book, it arrives as a
+     * row that looks exactly right — title, author, a download button — and
+     * fails on open with "Couldn't open this book". Bundles are reached through
+     * the browse screen, which hands them to the bundle downloader instead.
+     */
+    @Test
+    fun `a bundle in the catalog does not become a library row`() = runTest {
+        connect(ServerKind.LISEUR_SYNC)
+        val epub = book("epub-1")
+        val bundle = book("bundle-1").copy(
+            mediaType = com.chmouel.liseur.data.markdown.MdBundle.MEDIA_TYPE,
+        )
+        val catalog = FakeCatalog(walk = { page -> page(listOf(epub, bundle)) })
+        val repo = repository(catalog)
+
+        assertTrue(repo.refresh().completed)
+
+        val rows = db.bookDao().allRemote()
+        assertEquals("only the EPUB is a library row", 1, rows.size)
+        assertTrue(rows.single().url.endsWith("epub-1"))
+    }
+
+    @Test
+    fun `a bundle the catalog lists is offered for download all`() = runTest {
+        connect(ServerKind.LISEUR_SYNC)
+        val epub = book("epub-1")
+        val bundle = book("bundle-1").copy(
+            mediaType = MdBundle.MEDIA_TYPE,
+            sha256 = "aa11",
+            sizeBytes = 2048,
+        )
+        val catalog = FakeCatalog(walk = { page -> page(listOf(epub, bundle)) })
+        val repo = repository(catalog, identityDao = db.workIdentityDao())
+
+        val bundles = repo.unownedBundles()
+
+        assertEquals(listOf("bundle-1"), bundles.map { it.remoteId })
+        assertEquals("aa11", bundles.single().sha256)
+        assertEquals(2048L, bundles.single().bytes)
+    }
+
+    @Test
+    fun `a bundle already on the device is not offered again`() = runTest {
+        connect(ServerKind.LISEUR_SYNC)
+        val bundle = book("bundle-1").copy(mediaType = MdBundle.MEDIA_TYPE, sha256 = "aa11")
+        val catalog = FakeCatalog(walk = { page -> page(listOf(bundle)) })
+        val repo = repository(catalog, identityDao = db.workIdentityDao())
+
+        // Downloaded once: the digest the catalog published was recorded against
+        // the `md:` row, and the shelf holds that row.
+        val mdUrl = "md:book-1"
+        db.bookDao().upsert(
+            Book(
+                url = mdUrl,
+                title = "Harness Engineering",
+                author = null,
+                coverPath = null,
+                source = "markdown",
+                addedAt = 1,
+                lastOpenedAt = null,
+                downloadState = DownloadState.DOWNLOADED,
+            ),
+        )
+        db.workIdentityDao().upsert(
+            BookFingerprintRow(
+                bookUrl = mdUrl,
+                sha256 = "AA11",
+                partialMd5 = "",
+                fileSize = 0,
+                fileModifiedAt = null,
+                computedAt = 1,
+            ),
+        )
+
+        assertTrue("a bundle already here must not be offered", repo.unownedBundles().isEmpty())
+    }
+
+    @Test
+    fun `a bundle uploaded from this device is not offered again`() = runTest {
+        connect(ServerKind.LISEUR_SYNC)
+        val bundle = book("bundle-1").copy(mediaType = MdBundle.MEDIA_TYPE, sha256 = "aa11")
+        val catalog = FakeCatalog(walk = { page -> page(listOf(bundle)) })
+        val repo = repository(catalog, identityDao = db.workIdentityDao())
+
+        // Uploaded from here: the shelf row is linked to the catalog's id.
+        db.bookDao().upsert(
+            Book(
+                url = "md:book-1",
+                title = "Harness Engineering",
+                author = null,
+                coverPath = null,
+                source = "markdown",
+                addedAt = 1,
+                lastOpenedAt = null,
+                downloadState = DownloadState.DOWNLOADED,
+                remoteUuid = "bundle-1",
+            ),
+        )
+
+        assertTrue("an uploaded bundle must not be offered", repo.unownedBundles().isEmpty())
     }
 
     @Test

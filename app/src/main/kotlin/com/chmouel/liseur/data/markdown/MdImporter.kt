@@ -127,6 +127,10 @@ class MdImporter(
                     if (directory.path.startsWith(root.path + File.separator)) directory.deleteRecursively()
                 }
                 db.books().delete(id)
+                // The sync state is keyed by account and work, not by book, so
+                // nothing cascades it. Left behind, a re-download would think
+                // this book's place had already been sent and skip its seed.
+                db.sync().dropPushedFor(listOf(id))
                 // The shelf row too, so the book leaves the library in the same
                 // breath. Idempotent: BookRemoval may already have deleted it.
                 bridge.unregister(id)
@@ -284,7 +288,183 @@ class MdImporter(
             }
         }
 
-    private suspend fun unzip(input: InputStream, dest: File) {
+    /**
+     * Imports a bundle downloaded from a liseur-sync folder.
+     *
+     * Unlike [importZip] this renders nothing. The archive carries the HTML the
+     * exporting device rendered, and rendering it again here would move every
+     * anchor that device recorded — a `cssSelector` addresses the markup it was
+     * taken from. So chapters are taken from the manifest, their links are
+     * pointed back at this book's own chapter ids, and the assets keep the names
+     * the HTML already uses.
+     *
+     * The book's identity is the manifest's source fingerprint, the same seed an
+     * import of that tree would use. A device that already holds the book
+     * therefore adopts it — same book id, same chapter ids, so its notes and
+     * position are still attached — instead of adding a second copy beside it.
+     */
+    suspend fun importBundle(archive: File): Result = withContext(Dispatchers.IO) {
+        importLock.withLock {
+            val staging = try {
+                storage.mkdirs()
+                Files.createTempDirectory(storage.toPath(), "import-").toFile()
+            } catch (error: java.io.IOException) {
+                return@withLock Result.Fail(error.message ?: "Could not prepare the download")
+            }
+            var committed = false
+            try {
+                // Nothing is trimmed: the tree is the one the fingerprint
+                // describes, already trimmed by whoever exported it.
+                archive.inputStream().use { unzip(it, staging, skipProjectDirs = false) }
+
+                val manifestFile = File(staging, MdBundle.MANIFEST)
+                require(manifestFile.isFile) { "The download is not a book bundle" }
+                require(manifestFile.length() <= MAX_SOURCE_BYTES) { "The manifest is too large" }
+                val manifest = MdBundle.parseManifest(manifestFile.readText())
+
+                val sourceDir = File(staging, MdBundle.SOURCE_DIR)
+                val sourceRoot = bookRootOf(sourceDir) ?: error("The bundle has no source tree")
+                val htmlDir = File(staging, MdBundle.HTML_DIR)
+                val assetDir = File(staging, MdBundle.ASSETS_DIR)
+
+                val bookId = adoptBookId(manifest)
+                val idByPath = manifest.chapters.associate { chapter ->
+                    chapter.path to chapterId(bookId, chapter.path)
+                }
+
+                val parents = mutableMapOf<Int, String>()
+                val chapters = manifest.chapters.sortedBy { it.order }.map { chapter ->
+                    val markdownFile = contained(sourceRoot, chapter.path)
+                        ?: error("The bundle names ${chapter.path}, which is missing")
+                    val htmlFile = contained(htmlDir, chapter.html)
+                        ?: error("The bundle names ${chapter.html}, which is missing")
+                    require(markdownFile.length() <= MAX_SOURCE_BYTES) {
+                        "Chapter is too large: ${chapter.path}"
+                    }
+                    val id = idByPath.getValue(chapter.path)
+                    parents.keys.removeAll { it >= chapter.level }
+                    val parent = parents.maxByOrNull { it.key }?.value
+                    parents[chapter.level] = id
+                    MdChapter(
+                        chapterId = id,
+                        bookId = bookId,
+                        parentId = parent,
+                        orderSort = chapter.order,
+                        ident = chapter.path,
+                        title = chapter.title.ifBlank { chapter.path },
+                        level = chapter.level,
+                        markdown = markdownFile.readText(),
+                        html = MdBundle.restoreLinks(htmlFile.readText(), idByPath),
+                        anchor = id,
+                    )
+                }
+
+                // An asset the manifest names but the archive lost is skipped:
+                // a missing picture is a hole in a page, not a reason to refuse
+                // the whole book.
+                val assets = manifest.assets.mapNotNull { asset ->
+                    val file = contained(assetDir, asset.path)?.takeIf { it.isFile }
+                        ?: return@mapNotNull null
+                    MdAsset(
+                        bookId = bookId,
+                        relPath = asset.path,
+                        filePath = file.absolutePath,
+                        // "image", the same word an import writes. The
+                        // manifest's value is a media type, and the column
+                        // means "what this resource is for", not what it is.
+                        type = "image",
+                    )
+                }
+                val cover = manifest.cover?.let { contained(assetDir, it)?.takeIf { it.isFile } }
+
+                // What is left on disk becomes the book's own tree: src/ and
+                // assets/, exactly the shape an import leaves behind, so every
+                // later reader of rootPath keeps working unchanged.
+                manifestFile.delete()
+                htmlDir.deleteRecursively()
+                val src = File(staging, "src")
+                if (sourceRoot != sourceDir) {
+                    require(sourceRoot.renameTo(src)) { "The source tree could not be stored" }
+                    sourceDir.deleteRecursively()
+                } else {
+                    require(sourceDir.renameTo(src)) { "The source tree could not be stored" }
+                }
+
+                val existing = db.books().get(bookId)
+                val book = MdBook(
+                    bookId = bookId,
+                    title = manifest.title.ifBlank { "Untitled" },
+                    author = manifest.author,
+                    source = MdSource.SERVER.name,
+                    sourceUrl = null,
+                    rootPath = staging.absolutePath,
+                    coverPath = cover?.absolutePath,
+                    chapterCount = chapters.size,
+                    importedAt = existing?.importedAt ?: System.currentTimeMillis(),
+                    sourceFingerprint = manifest.fingerprint,
+                )
+                withContext(NonCancellable) {
+                    db.withTransaction {
+                        db.books().upsert(book)
+                        db.chapters().deleteBook(bookId)
+                        db.assets().deleteBook(bookId)
+                        db.chapters().upsertAll(chapters)
+                        db.assets().upsertAll(assets)
+                    }
+                    committed = true
+                    bridge.register(book)
+                }
+                existing?.rootPath?.let { path ->
+                    val oldRoot = File(path).canonicalFile
+                    if (oldRoot != staging && oldRoot.parentFile == storage.canonicalFile) {
+                        oldRoot.deleteRecursively()
+                    }
+                }
+                Result.Ok(bookId, chapters.size)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Result.Fail(error.message ?: "Could not import the download")
+            } finally {
+                if (!committed) staging.deleteRecursively()
+            }
+        }
+    }
+
+    /**
+     * The book id a bundle belongs to on this device.
+     *
+     * One existing book with the same fingerprint means the download is a book
+     * this device already has, and adopting it is the whole point: the chapter
+     * ids stay the same, so its notes and its place are still attached. Two
+     * candidates are ambiguous and get a fresh id rather than a guess about
+     * which one the server meant.
+     */
+    private suspend fun adoptBookId(manifest: BundleManifest): String {
+        val fingerprint = manifest.fingerprint
+        if (fingerprint.isNotBlank()) {
+            val candidates = db.books().list().filter { it.sourceFingerprint == fingerprint }
+            if (candidates.size == 1) return candidates.single().bookId
+        }
+        val seed = fingerprint.ifBlank { manifest.title + "|" + manifest.author }
+        return sha256(seed).take(16)
+    }
+
+    /**
+     * Unpacks an archive into [dest].
+     *
+     * [skipProjectDirs] drops the directories a GitBook repository carries but
+     * a book does not. It is on for a source ZIP and **off** for a bundle: a
+     * bundle was exported from a tree that had already been trimmed, so its
+     * `source/` is exactly what the exporting device stored, and trimming it
+     * again would leave this device with a different tree from the one the
+     * fingerprint describes.
+     */
+    private suspend fun unzip(
+        input: InputStream,
+        dest: File,
+        skipProjectDirs: Boolean = true,
+    ) {
         val coroutine = currentCoroutineContext()
         val buffer = ByteArray(64 * 1024)
         var entries = 0
@@ -306,7 +486,7 @@ class MdImporter(
                     continue
                 }
                 require(visited.add(file)) { "Duplicate ZIP entry" }
-                val discard = parts.dropLast(1).any { it in SKIP_DIRS }
+                val discard = skipProjectDirs && parts.dropLast(1).any { it in SKIP_DIRS }
                 if (!discard) file.parentFile?.mkdirs()
                 val output = if (discard) null else file.outputStream().buffered()
                 output.use { sink ->
@@ -351,7 +531,9 @@ class MdImporter(
         }
         require(chaptersOnDisk.isNotEmpty()) { "No readable chapters in SUMMARY.md" }
         val title = titleHint ?: items.first().title
-        val fingerprint = fingerprint(root)
+        // One implementation, in MdBundle: the exported archive carries this
+        // value, and a copy here could drift from the one the server compares.
+        val fingerprint = MdBundle.sourceFingerprint(root)
         val source = sourceUrl?.toHttpUrlOrNull()?.newBuilder()?.username("")?.password("")?.fragment(null)?.build()
         val sourceKey = source?.toString()
         val legacyId = sha256(sourceUrl ?: title).take(16)
@@ -422,6 +604,7 @@ class MdImporter(
             metadata?.optString("author")?.takeIf(String::isNotBlank) ?: old?.author.orEmpty(), if (source?.host in setOf("github.com", "codeload.github.com"))
                 MdSource.GITHUB.name else MdSource.ZIP.name,
             sourceKey, staging.absolutePath, cover, chapters.size, old?.importedAt ?: System.currentTimeMillis(),
+            fingerprint,
         )
         // Once the transaction starts, retain its files even if the picker is closed.
         // A process death between databases is repaired by reconcileShelf().
@@ -458,27 +641,6 @@ class MdImporter(
             val (item, file) = next
             old.ident == item.target && file.length() <= MAX_SOURCE_BYTES && old.markdown == file.readText()
         }
-    }
-
-    private suspend fun fingerprint(root: File): String {
-        val coroutine = currentCoroutineContext()
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(64 * 1024)
-        for (file in root.walkTopDown().filter { it.isFile }.sortedBy { it.relativeTo(root).path }) {
-            digest.update(file.relativeTo(root).invariantSeparatorsPath.toByteArray(Charsets.UTF_8))
-            digest.update(0)
-            digest.update(file.length().toString().toByteArray(Charsets.US_ASCII))
-            digest.update(0)
-            file.inputStream().use { input ->
-                while (true) {
-                    coroutine.ensureActive()
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    digest.update(buffer, 0, n)
-                }
-            }
-        }
-        return digest.digest().hex()
     }
 
     private fun resolveReference(root: File, directory: File, target: String): File? {

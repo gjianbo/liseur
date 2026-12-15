@@ -81,7 +81,26 @@ data class RemoteBook(
      * first. Only OPDS lists more than one; see [DownloadFormats].
      */
     val formats: List<DownloadFormat> = emptyList(),
+    /**
+     * What the server says the bytes are, when it says.
+     *
+     * liseur-sync publishes it on every catalog book and it is the only way
+     * to tell a Markdown bundle from an EPUB before downloading either: the
+     * two are opened by different readers, and a bundle handed to the EPUB
+     * path downloads fine and then cannot be read. calibre-web, Komga and
+     * OPDS leave it null, and null means "the usual publication".
+     */
+    val mediaType: String? = null,
 )
+
+/**
+ * Whether this catalog entry is a Markdown book bundle.
+ *
+ * The type comes from the reader's own bundle contract, not a copy of the
+ * string, so a change to the format cannot leave this test behind.
+ */
+val RemoteBook.isMarkdownBundle: Boolean
+    get() = mediaType == com.chmouel.liseur.data.markdown.MdBundle.MEDIA_TYPE
 
 data class RemoteSeriesMembership(
     val id: String?,

@@ -3,6 +3,7 @@ package com.chmouel.liseur.data.liseursync
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.chmouel.liseur.data.db.Book
+import com.chmouel.liseur.data.db.BookFingerprintRow
 import com.chmouel.liseur.data.db.DownloadState
 import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.db.WorkAlias
@@ -302,6 +303,50 @@ class WorkResolverTest {
         }
         assertTrue("sha256" in kinds)
         assertTrue(db.workIdentityDao().observeAwaitingAnswer(PEER).first().isEmpty())
+    }
+
+    @Test
+    fun `a low guess on a markdown book is worth asking about again`() {
+        val alias = WorkAlias(
+            bookUrl = "md:b1",
+            peerId = PEER,
+            workId = "w-wrong",
+            confidence = WorkAlias.LOW,
+            resolvedAt = NOW,
+        )
+        assertTrue("a guess with no digest yet is retryable", resolver.retryable(alias, mdBook()))
+    }
+
+    @Test
+    fun `a Markdown book's guess is settled by the digest the catalog published`() = runTest {
+        // Nothing but a title and an author was on offer at first, so the server
+        // could only guess — and guessed a different work with the same title.
+        answer(200, """{"work_id":"w-wrong","confidence":"low"}""")
+        val guessed = resolve(mdBook(), PEER, baseUrl(), TOKEN)
+        assertTrue(guessed is WorkResolution.NeedsConfirming)
+
+        // The bundle was downloaded since and the catalog's digest recorded:
+        // there is no file to hash, but the digest names it exactly.
+        db.workIdentityDao().upsert(
+            BookFingerprintRow(
+                bookUrl = "md:b1",
+                sha256 = "sha-of-the-bundle",
+                partialMd5 = "",
+                fileSize = 0,
+                fileModifiedAt = null,
+                computedAt = NOW,
+            ),
+        )
+        answer(200, """{"work_id":"w-right","confidence":"high"}""")
+        val settled = resolve(mdBook(), PEER, baseUrl(), TOKEN)
+
+        assertEquals("w-right", (settled as WorkResolution.Named).alias.workId)
+        assertTrue(settled.alias.usable)
+        server.takeRequest()
+        val body = JSONObject(server.takeRequest().body!!.utf8())
+        val identifiers = body.getJSONArray("identifiers")
+        val kinds = (0 until identifiers.length()).map { identifiers.getJSONObject(it).getString("kind") }
+        assertTrue("the digest must be offered: $kinds", "sha256" in kinds)
     }
 
     @Test
@@ -768,6 +813,14 @@ class WorkResolverTest {
         localUri = file.toURI().toString(),
         workId = "urn:isbn:9780765387561",
         fileModifiedAt = modifiedAt,
+    )
+
+    private fun mdBook() = downloaded().copy(
+        url = "md:b1",
+        localUri = null,
+        source = "markdown",
+        workId = null,
+        fileModifiedAt = null,
     )
 
     private fun remoteOnly() = downloaded().copy(

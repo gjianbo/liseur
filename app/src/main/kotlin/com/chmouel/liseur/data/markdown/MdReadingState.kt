@@ -1,13 +1,8 @@
 package com.chmouel.liseur.data.markdown
 
 import android.database.sqlite.SQLiteConstraintException
-import androidx.room.withTransaction
 import com.chmouel.liseur.data.db.LiseurDatabase
-import com.chmouel.liseur.data.db.ReadingProgress
 import com.chmouel.liseur.data.library.ReadingSessionRecorder
-import com.chmouel.liseur.domain.FinishedOverride
-import com.chmouel.liseur.domain.ReadingStatus
-import com.chmouel.liseur.domain.readingStatusFor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -74,25 +69,9 @@ internal class MdReadingState(
             // deleted book are gone and its position has nowhere to live.
             return
         }
-        library.withTransaction {
-            val url = MdShelfBridge.urlFor(bookId)
-            val bookDao = library.bookDao()
-            val book = bookDao.getByUrl(url) ?: return@withTransaction
-            val progressDao = library.readingProgressDao()
-            val current = progressDao.get(url)
-            val override = FinishedOverride.fromStored(current?.finishedOverride)
-            val status = readingStatusFor(event.progress, override)
-            progressDao.upsert(
-                (current ?: ReadingProgress(url, "{}", null, updatedAt = event.at)).copy(
-                    totalProgression = event.progress,
-                    updatedAt = event.at,
-                    readAt = event.at,
-                    peakProgression = maxOf(current?.peakProgression ?: 0.0, event.progress),
-                ),
-            )
-            if (override == FinishedOverride.NONE && !book.finished && status == ReadingStatus.FINISHED) {
-                bookDao.setFinishedAt(url, event.at)
-            }
-        }
+        // One implementation, shared with the position arriving from another
+        // device: two copies of this arithmetic would eventually disagree
+        // about the same chapter.
+        MdShelfProjection.project(library, bookId, event.progress, event.at)
     }
 }

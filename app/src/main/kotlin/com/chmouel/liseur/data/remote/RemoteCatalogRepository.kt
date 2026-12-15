@@ -10,6 +10,7 @@ import com.chmouel.liseur.data.db.DownloadState
 import com.chmouel.liseur.data.db.RemoteServer
 import com.chmouel.liseur.data.db.RemoteServerDao
 import com.chmouel.liseur.data.db.WorkIdentityDao
+import com.chmouel.liseur.data.calibre.BulkBundle
 import com.chmouel.liseur.data.library.BookRemoval
 import com.chmouel.liseur.domain.BookFingerprint
 import com.chmouel.liseur.domain.SeriesMetadata
@@ -461,6 +462,54 @@ class RemoteCatalogRepository(
         }
     }
 
+    /**
+     * FORK(gjianbo/liseur): the catalog's Markdown bundles that are not on this
+     * device yet, for "download all".
+     *
+     * A bundle never gets a shelf row before it is downloaded — [store] skips
+     * them on purpose — so the bulk run, which reads its candidates off `books`,
+     * could not see them at all. They are listed here instead and queued
+     * through their own worker beside the books.
+     *
+     * "Here already" is the digest the catalog published: a downloaded bundle
+     * recorded it against its `md:` row, and an uploaded one is linked to the
+     * catalog's id. Anything else is a bundle this device does not hold.
+     */
+    suspend fun unownedBundles(): List<BulkBundle> {
+        val server = serverDao.get()?.takeIf { it.kind == ServerKind.LISEUR_SYNC } ?: return emptyList()
+        val credentials = server.credentials ?: return emptyList()
+        val client = router.catalogFor(server.kind) ?: return emptyList()
+        val catalogUrl = server.catalogUrl ?: return emptyList()
+        if (!networkAvailability.isAvailable() || localNetwork.blocks(server.baseUrl)) return emptyList()
+        val listed = mutableListOf<RemoteBook>()
+        try {
+            client.allBooks(catalogUrl, credentials) { page ->
+                listed += page.filter { it.isMarkdownBundle }
+            }
+        } catch (e: IOException) {
+            Log.i(TAG, "Could not list the catalog's Markdown bundles", e)
+            return emptyList()
+        }
+        if (listed.isEmpty()) return emptyList()
+        val heldIds = bookDao.byRemoteUuids(listed.map { it.remoteId })
+            .mapNotNullTo(mutableSetOf()) { it.remoteUuid }
+        // Read off the Markdown rows directly rather than through the
+        // "fresh" join: a bundle's digest is the one it was downloaded with and
+        // never goes stale, and the join compares file stamps a Markdown row
+        // does not have.
+        val heldDigests = mutableSetOf<String>()
+        for (md in bookDao.booksForSource(com.chmouel.liseur.data.markdown.MdShelfBridge.SOURCE)) {
+            identityDao?.fingerprint(md.url)?.sha256?.lowercase()?.let(heldDigests::add)
+        }
+        return listed
+            .distinctBy { it.remoteId }
+            .filter { remote ->
+                remote.remoteId !in heldIds &&
+                    remote.sha256?.lowercase()?.takeIf { it.isNotEmpty() } !in heldDigests
+            }
+            .map { BulkBundle(remoteId = it.remoteId, sha256 = it.sha256, bytes = it.sizeBytes) }
+    }
+
     /** Tries each durable local claim once; failures stay on the row for the next refresh. */
     suspend fun retryPendingSeriesClaims() {
         val server = serverDao.get()
@@ -564,6 +613,13 @@ class RemoteCatalogRepository(
         val updates = mutableListOf<CatalogUpdate>()
         val described = LinkedHashMap<String, CatalogRead>()
         books.forEach { remote ->
+            // FORK(gjianbo/liseur): a Markdown book bundle is not a catalog
+            // row. It has no file Readium can open, so a row for it ends up in
+            // the library looking exactly like a book and failing on open with
+            // "Couldn't open this book". Bundles are reached through the browse
+            // screen, which hands them to `MdBundleDownloadWorker` instead —
+            // see docs/UPSTREAM_EDITS.md.
+            if (remote.isMarkdownBundle) return@forEach
             val url = kind.remoteUrl(remote.remoteId)
             val normalizedSha = remote.sha256?.takeIf { it.isNotBlank() }?.lowercase()
             if (

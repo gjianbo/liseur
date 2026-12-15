@@ -172,6 +172,16 @@ class BookDownloadRepository(
     private val externalDownload: suspend (Book) -> UUID? = { null },
     private val externalCancel: suspend (Book) -> Unit = {},
     private val externalCanRemoveDownload: suspend (Book) -> Boolean = { true },
+    /**
+     * FORK(gjianbo/liseur): the catalog's Markdown bundles that are not on this
+     * device yet.
+     *
+     * A bundle has no shelf row before it is downloaded, so the bulk run — which
+     * reads its candidates off `books` — could not see one at all. They are asked
+     * for here and queued through their own worker beside the books. See
+     * docs/UPSTREAM_EDITS.md.
+     */
+    private val remoteBundles: suspend () -> List<BulkBundle> = { emptyList() },
 ) {
     private val workManager get() = WorkManager.getInstance(context)
     private val bookLocks = BookDownloadLocks()
@@ -274,15 +284,22 @@ class BookDownloadRepository(
      */
     suspend fun bulkEstimate(): BulkDownloadEstimate = withContext(Dispatchers.IO) {
         val candidates = booksToDownload(bookDao.allRemote())
+        // Bundles come after the books, the same order the price is summed in.
+        // A catalog that will not answer costs the estimate the bundles, not
+        // the dialog: the books are still priced and fetched.
+        val bundles = runCatching { remoteBundles() }.getOrElse { failure ->
+            Log.i(TAG, "Could not list the catalog's Markdown bundles", failure)
+            emptyList()
+        }
         val preferred = mainServer()?.preferredFormat
         val sizes = candidates.map { book ->
             DownloadFormats.sizeOf(
                 DownloadFormats.pick(DownloadFormats.decode(book.downloadFormats), preferred),
                 book.sizeBytes,
             )
-        }
+        } + bundles.map { it.bytes }
         estimateBulkDownload(sizes, freeBytes())
-            .copy(urls = candidates.map { it.url })
+            .copy(urls = candidates.map { it.url }, bundles = bundles)
     }
 
     /**
@@ -312,7 +329,11 @@ class BookDownloadRepository(
      * Null is every book that needs fetching, which is what the action
      * has always meant.
      */
-    suspend fun enqueueAll(accountKey: String, only: List<String>? = null): Int = scope.async(Dispatchers.IO) {
+    suspend fun enqueueAll(
+        accountKey: String,
+        only: List<String>? = null,
+        bundles: List<BulkBundle> = emptyList(),
+    ): Int = scope.async(Dispatchers.IO) {
         val available = booksToDownload(bookDao.allRemote())
         val candidates = if (only == null) {
             available
@@ -320,7 +341,8 @@ class BookDownloadRepository(
             val byUrl = available.associateBy { it.url }
             only.mapNotNull(byUrl::get)
         }
-        if (candidates.isEmpty()) return@async 0
+        val wantedBundles = bundles.distinctBy { it.remoteId }
+        if (candidates.isEmpty() && wantedBundles.isEmpty()) return@async 0
         val batchId = UUID.randomUUID().toString()
         val batchTag = batchTag(batchId)
         // The record is opened before the first request goes in.
@@ -330,7 +352,7 @@ class BookDownloadRepository(
         // opened yet from one that is already over — so it stands down,
         // and the run loses every book that got off the mark quickly.
         // The total is provisional until membership is confirmed below.
-        bulkStore.start(batchId, candidates.size)
+        bulkStore.start(batchId, candidates.size + wantedBundles.size)
         candidates.chunked(ENQUEUE_CHUNK).forEach { chunk ->
             val enqueued = chunk.map { book ->
                 bookDao.setDownloadState(book.url, DownloadState.QUEUED, null)
@@ -351,6 +373,19 @@ class BookDownloadRepository(
             enqueued.forEach { it.await() }
             yield()
         }
+        // Bundles are queued through their own worker, tagged with the same
+        // batch so the progress, the total and a cancel reach them too. No row
+        // is touched: there is none until the import commits.
+        val bundleWork = wantedBundles.map { bundle ->
+            com.chmouel.liseur.data.liseursync.MdBundleDownloadWorker.enqueue(
+                context = context,
+                bookId = bundle.remoteId,
+                accountKey = accountKey,
+                sha256 = bundle.sha256,
+                batchId = batchId,
+            )
+        }
+        bundleWork.forEach { it.await() }
         val accepted = confirmMembership(batchTag)
         // Everything we asked for was refused, every one of them by a
         // download already in flight. There is no batch here, only a
