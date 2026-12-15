@@ -113,9 +113,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.compose.AndroidFragment
 import android.graphics.RectF
 import android.view.HapticFeedbackConstants
@@ -254,6 +252,8 @@ import com.chmouel.liseur.reader.chrome.CachedLookup
 import com.chmouel.liseur.reader.chrome.layoutPasses
 import com.chmouel.liseur.reader.chrome.ChromeEdgeFade
 import com.chmouel.liseur.reader.chrome.ReadingScrubber
+// FORK(gjianbo/liseur): ImmersiveMode lives in reader/chrome so the Markdown reader shares it (UPSTREAM_EDITS.md §10)
+import com.chmouel.liseur.reader.chrome.ImmersiveMode
 import com.chmouel.liseur.reader.chrome.ReaderContents
 import com.chmouel.liseur.reader.chrome.Endpaper
 import com.chmouel.liseur.reader.chrome.FixedLayoutPinchHud
@@ -6741,30 +6741,6 @@ class ReaderBookSyncActions(
     /** Direct push action for the build's reading tracker when server sync is unavailable. */
     val trackerOnlySync: (() -> Unit)? = null,
 )
-
-/** Hides the status and navigation bars while the chrome is hidden. */
-@Composable
-private fun ImmersiveMode(hideSystemBars: Boolean) {
-    val view = LocalView.current
-    LaunchedEffect(hideSystemBars) {
-        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
-        val controller = WindowCompat.getInsetsController(window, view)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (hideSystemBars) {
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            val window = (view.context as? Activity)?.window ?: return@onDispose
-            WindowCompat.getInsetsController(window, view)
-                .show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-}
 
 /**
  * Applies the brightness override to the reader window; null follows the

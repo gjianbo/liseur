@@ -1,180 +1,123 @@
 package com.chmouel.liseur.ui.markdown
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import com.chmouel.liseur.R
 import com.chmouel.liseur.data.settings.MdFooterField
+import com.chmouel.liseur.reader.chrome.GoToOpening
+import com.chmouel.liseur.reader.chrome.ReadingScrubber
+import com.chmouel.liseur.reader.progress.BookChapter
+import com.chmouel.liseur.reader.progress.ReaderProgress
+import kotlin.math.roundToInt
 
 /**
- * Where the reader is, in the shape the EPUB reader's scrubber draws it.
+ * The EPUB reader's own bottom panel, fed from a Markdown book's chapter
+ * positions instead of Readium's page list.
  *
- * Three bands, measured against `ReadingProgressUi`'s panel rather than invented
- * here: a chapter title in the reading face with the book's percentage beside
- * it, the slider, then the chapter's number. A reader moves between the two
- * readers all the time, and a footer that changes height and type size under
- * the same thumb reads as a different app.
+ * A Markdown chapter has no Readium positions: it is one scrolling column, and
+ * its place is the chapter's index plus a fraction of it. The panel needs an
+ * integer position and a total, so those two are synthesised from the chapter
+ * list: [POSITIONS_PER_CHAPTER] places to a chapter, the reader's place the
+ * chapter index times that plus its fraction. That is enough for every band of
+ * [ReadingScrubber] to work as it does in the EPUB reader — the chapter ticks,
+ * the snap, the chapter step buttons and the paper-themed panel come with the
+ * shared composable.
  *
- * The one thing the EPUB footer has that this cannot is a page count: a single
- * scrolling column has no pages, and the contents already have a button in the
- * bar above, so the last band is the chapter's number and nothing beside it.
+ * [MdFooterField] keeps its four switches: each one is handed to the shared
+ * panel's optional band flags. The page number is the one band a Markdown
+ * book has no answer for — a scrolling chapter has no pages — so it is off.
  */
+private const val POSITIONS_PER_CHAPTER = 100
+
 @Composable
-internal fun MdReaderControls(
-    chapterTitle: String?,
-    /** Zero-based, or -1 before the contents are known. */
-    chapterIndex: Int,
-    chapterCount: Int,
-    bookPercent: Int,
-    /** How far through the chapter, 0..1. */
+internal fun MdReaderScrubber(
+    state: MdReaderUiState,
+    /** How far through the chapter on screen, 0..1. */
     chapterProgress: Float,
-    /** Which of the footer's figures the reader wants; empty draws no footer. */
-    fields: Set<MdFooterField>,
-    onSeek: (Float) -> Unit,
-    onPreviousChapter: () -> Unit,
-    onNextChapter: () -> Unit,
+    /** Which of the footer's figures the reader kept; empty draws no footer. */
+    footerFields: Set<MdFooterField>,
+    onSeekFraction: (Float) -> Unit,
+    onSelectChapter: (String) -> Unit,
+    /** A chapter step: the reader asked for the chapter beside this one, so it may turn. */
+    onChapterTurn: (Boolean) -> Unit,
+    onGoTo: (GoToOpening) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    // The slider follows the finger while it is dragged, and the page only moves
-    // when it is let go: scrolling on every event would fight the reader's own.
-    var dragging by remember { mutableStateOf<Float?>(null) }
-    val shown = (dragging ?: chapterProgress).coerceIn(0f, 1f)
-
-    if (fields.isEmpty()) return
-
-    val showTitle = MdFooterField.TITLE in fields
-    val showBook = MdFooterField.BOOK_PERCENT in fields
-    val showCount = MdFooterField.COUNT in fields && chapterIndex >= 0 && chapterCount > 0
-    val showSlider = MdFooterField.SLIDER in fields
-
-    Surface(
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 6.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                // The panel sits above the navigation bar rather than under
-                // it, as the EPUB panel does: without this the last band's
-                // button ends up on the gesture line.
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 20.dp)
-                .padding(top = 16.dp, bottom = 4.dp),
-        ) {
-            if (showTitle || showBook) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        if (showTitle) {
-                            Text(
-                                text = chapterTitle.orEmpty(),
-                                // The reading face, as the EPUB footer names its
-                                // chapter: a chapter heading belongs to the book,
-                                // not to the app.
-                                style = MaterialTheme.typography.titleLarge,
-                                fontFamily = FontFamily.Serif,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    if (showBook) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.MenuBook,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = stringResource(R.string.reader_sync_percent, bookPercent),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
-            if (showSlider) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onPreviousChapter, enabled = chapterIndex > 0) {
-                        Icon(
-                            imageVector = Icons.Default.SkipPrevious,
-                            contentDescription = stringResource(R.string.md_previous_chapter),
-                        )
-                    }
-                    Slider(
-                        value = shown,
-                        onValueChange = { dragging = it },
-                        onValueChangeFinished = {
-                            dragging?.let(onSeek)
-                            dragging = null
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = onNextChapter,
-                        enabled = chapterIndex >= 0 && chapterIndex < chapterCount - 1,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SkipNext,
-                            contentDescription = stringResource(R.string.md_next_chapter),
-                        )
-                    }
-                }
-            }
-            // The EPUB panel's last band is a page count and a button to its
-            // jump dialog. A single scrolling column has no pages, and the
-            // contents already have a button in the bar above, so this band is
-            // the chapter's number and nothing beside it.
-            if (showCount) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.md_chapter_of, chapterIndex + 1, chapterCount),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+    if (footerFields.isEmpty()) return
+    val chapters = state.chapters
+    val chapterIndex = chapters.indexOfFirst { it.chapterId == state.currentChapterId }
+    val totalPositions = (chapters.size * POSITIONS_PER_CHAPTER).coerceAtLeast(1)
+    val position = if (chapterIndex >= 0) {
+        chapterIndex * POSITIONS_PER_CHAPTER +
+            (chapterProgress * POSITIONS_PER_CHAPTER).toInt().coerceIn(0, POSITIONS_PER_CHAPTER - 1) + 1
+    } else {
+        1
+    }
+    val progress = ReaderProgress(
+        position = position,
+        totalPositions = totalPositions,
+        totalProgression = state.position.toFloat().coerceIn(0f, 1f),
+        chapterTitle = state.currentTitle ?: state.title,
+        minutesLeftInChapter = 0,
+        minutesLeftInBook = 0,
+        positionsLeftInChapter = null,
+        isSpeedMeasured = false,
+    )
+    val namedChapters = remember(chapters) {
+        chapters.mapIndexed { index, chapter ->
+            BookChapter(
+                title = chapter.title,
+                firstPosition = index * POSITIONS_PER_CHAPTER + 1,
+                lastPosition = (index + 1) * POSITIONS_PER_CHAPTER,
+            )
         }
     }
+    val ticks = remember(chapters.size, totalPositions) {
+        chapters.indices.drop(1).map { index ->
+            (index * POSITIONS_PER_CHAPTER).toFloat() / (totalPositions - 1)
+        }
+    }
+    ReadingScrubber(
+        progress = progress,
+        theme = state.theme,
+        chapterTicks = ticks,
+        namedChapters = { namedChapters },
+        titleAtPosition = { at -> chapters.getOrNull((at - 1) / POSITIONS_PER_CHAPTER)?.title?.takeIf { it.isNotBlank() } },
+        positionAtProgression = { value ->
+            1 + (value.coerceIn(0f, 1f) * (totalPositions - 1)).roundToInt()
+        },
+        onSeek = seek@{ target ->
+            val index = ((target - 1) / POSITIONS_PER_CHAPTER)
+                .coerceIn(0, chapters.lastIndex.coerceAtLeast(0))
+            val chapter = chapters.getOrNull(index) ?: return@seek false
+            when {
+                chapter.chapterId == state.currentChapterId -> {
+                    onSeekFraction(((target - 1) % POSITIONS_PER_CHAPTER) / POSITIONS_PER_CHAPTER.toFloat())
+                    true
+                }
+                // A step button lands on the first place of the chapter beside
+                // this one. Give that the reader's page-turn motion, as the old
+                // footer's chapter arrows did; a slider drop anywhere else is a
+                // plain jump.
+                chapterIndex >= 0 && target == index * POSITIONS_PER_CHAPTER + 1 &&
+                    (index == chapterIndex + 1 || index == chapterIndex - 1) -> {
+                    onChapterTurn(index > chapterIndex)
+                    true
+                }
+                else -> {
+                    onSelectChapter(chapter.chapterId)
+                    true
+                }
+            }
+        },
+        settlePlace = {},
+        positionNow = { position },
+        onGoTo = onGoTo,
+        showTitle = MdFooterField.TITLE in footerFields,
+        showChapterCount = MdFooterField.COUNT in footerFields,
+        showPercent = MdFooterField.BOOK_PERCENT in footerFields,
+        showSlider = MdFooterField.SLIDER in footerFields,
+        showPageLabel = false,
+        modifier = modifier,
+    )
 }

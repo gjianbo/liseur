@@ -1,6 +1,8 @@
 package com.chmouel.liseur.ui.markdown
 
+import com.chmouel.liseur.data.settings.ReaderFont
 import com.chmouel.liseur.data.settings.ReaderFontWeight
+import com.chmouel.liseur.data.settings.ReadingFont
 import com.chmouel.liseur.data.settings.ReaderPrefs
 import com.chmouel.liseur.data.settings.ReaderTextAlign
 import org.junit.Assert.assertEquals
@@ -81,6 +83,21 @@ class MdTypographyTest {
     @Test
     fun letterSpacingIsHalvedTheWayReadiumHalvesIt() {
         assertEquals(0.1, type(ReaderPrefs(letterSpacing = 0.2)).letterSpacingEm!!, 0.0001)
+    }
+
+    @Test
+    fun theFontIsTheOneTheEpubReaderWrites() {
+        assertEquals("Literata", type(ReaderPrefs()).fontFamily)
+        assertEquals("Inter", type(ReaderPrefs(font = ReadingFont.Bundled(ReaderFont.INTER))).fontFamily)
+        assertNull(type(ReaderPrefs(font = ReadingFont.Bundled(ReaderFont.PUBLISHER))).fontFamily)
+    }
+
+    @Test
+    fun theBundledFacesAreDeclaredForTheStylesheet() {
+        val faces = type(ReaderPrefs()).fontFaces
+        assert(faces.any { it.family == "Literata" && it.url == "/fonts/Literata.ttf" && !it.italic })
+        assert(faces.any { it.family == "Literata" && it.url == "/fonts/Literata-Italic.ttf" && it.italic })
+        assert(faces.any { it.family == "Atkinson Hyperlegible" && it.weightMin == 700 && it.weightMax == 700 })
     }
 
     @Test

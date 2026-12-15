@@ -56,7 +56,7 @@ data class MdReaderUiState(
     val spokenRef: MdAnchorRef? = null,
 ) {
     /** What the WebView has to be reloaded for: the chapter, and nothing else. */
-    val pageKey: MdPageKey get() = MdPageKey(currentChapterId, currentHtml)
+    val pageKey: MdPageKey get() = MdPageKey(currentChapterId, currentHtml, typography.fontFaces)
 }
 
 /**
@@ -75,6 +75,8 @@ data class MdReaderUiState(
 data class MdPageKey(
     val chapterId: String?,
     val html: String?,
+    /** A new face to declare means a new stylesheet, which means a new page. */
+    val fontFaces: List<MdFontFace> = emptyList(),
 )
 
 /** Actions from the floating selection bar, handled by MdReaderActivity. */

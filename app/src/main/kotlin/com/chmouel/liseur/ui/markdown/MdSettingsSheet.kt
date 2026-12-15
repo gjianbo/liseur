@@ -41,8 +41,10 @@ import com.chmouel.liseur.ui.reading.FlatChoiceSegment
 import com.chmouel.liseur.ui.reading.FlatLabeledChoiceGroup
 import com.chmouel.liseur.ui.reading.FlatSwitchRow
 import com.chmouel.liseur.ui.reading.ReadingBrightnessSlider
+import com.chmouel.liseur.ui.reading.ReadingFontDropdown
 import com.chmouel.liseur.ui.reading.ReadingFontSizeSlider
 import com.chmouel.liseur.ui.reading.ReadingThemeRow
+import com.chmouel.liseur.ui.reading.rememberFontLibrary
 import com.chmouel.liseur.ui.reading.SectionHairline
 import com.chmouel.liseur.ui.reading.detail
 import com.chmouel.liseur.ui.reading.label
@@ -220,6 +222,15 @@ private fun TypographySection(
     repository: ReaderPreferencesRepository,
 ) {
     val scope = rememberCoroutineScope()
+    val fontLibrary = rememberFontLibrary(onSelected = { scope.launch { repository.setFont(it) } })
+    ReadingFontDropdown(
+        selected = prefs.font,
+        imported = fontLibrary.fonts,
+        enabled = true,
+        onSelected = { scope.launch { repository.setFont(it) } },
+        onImport = fontLibrary.pick,
+        onRemove = fontLibrary.remove,
+    )
     // The three that only a Markdown page has come first: they are the ones a
     // reader of these books came for, and burying them under the inherited
     // controls would leave them below the fold.

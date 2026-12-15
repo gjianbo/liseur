@@ -77,7 +77,12 @@ internal class MdWebView(
     }
     private var activeChapter: String? = null
     private var pageToken = ""
-    private data class Document(val token: String, val html: ByteArray, val assets: File)
+    private data class Document(
+        val token: String,
+        val html: ByteArray,
+        val assets: File,
+        val fonts: List<MdFontFace>,
+    )
     @Volatile private var document: Document? = null
 
     init {
@@ -121,6 +126,8 @@ internal class MdWebView(
                     "js" -> "text/javascript"
                     "css" -> "text/css"
                     "woff2" -> "font/woff2"
+                    "ttf" -> "font/ttf"
+                    "otf" -> "font/otf"
                     "png" -> "image/png"
                     "jpg", "jpeg" -> "image/jpeg"
                     "gif" -> "image/gif"
@@ -130,15 +137,28 @@ internal class MdWebView(
                     else -> return blocked()
                 }
                 return runCatching {
-                    val input = if (path.startsWith("/renderer/")) {
-                        val name = path.removePrefix("/renderer/")
-                        if (name !in rendererFiles && !fontName.matches(name)) return blocked()
-                        context.assets.open("md/$name")
-                    } else {
-                        val name = path.removePrefix(bookPath)
-                        if (!path.startsWith(bookPath) || !imageName.matches(name)) return blocked()
-                        val file = com.chmouel.liseur.data.markdown.MdImporter.contained(page.assets, name) ?: return blocked()
-                        file.inputStream()
+                    val input = when {
+                        path.startsWith("/renderer/") -> {
+                            val name = path.removePrefix("/renderer/")
+                            if (name !in rendererFiles && !fontName.matches(name)) return blocked()
+                            context.assets.open("md/$name")
+                        }
+                        path.startsWith("/fonts/") -> {
+                            val name = path.removePrefix("/fonts/")
+                            if (!bundledFontName.matches(name)) return blocked()
+                            context.assets.open("fonts/$name")
+                        }
+                        path.startsWith("/userfonts/") -> {
+                            val face = page.fonts.firstOrNull { it.url == path } ?: return blocked()
+                            val file = face.file ?: return blocked()
+                            file.inputStream()
+                        }
+                        else -> {
+                            val name = path.removePrefix(bookPath)
+                            if (!path.startsWith(bookPath) || !imageName.matches(name)) return blocked()
+                            val file = com.chmouel.liseur.data.markdown.MdImporter.contained(page.assets, name) ?: return blocked()
+                            file.inputStream()
+                        }
                     }
                     WebResourceResponse(type, encoding, input)
                 }.getOrElse { blocked() }
@@ -212,6 +232,9 @@ internal class MdWebView(
         val nonce = UUID.randomUUID().toString()
         pageToken = nonce
         val css = buildCss(typography, theme)
+        // The WebView is painted the page colour before the document lands, or a
+        // dark page flashes white on the way in.
+        view.setBackgroundColor(android.graphics.Color.parseColor(palette(theme).background))
         val page = buildString {
             append("<!doctype html><html><head><meta charset=\"utf-8\">")
             append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
@@ -243,7 +266,7 @@ internal class MdWebView(
             }
             append("</body></html>")
         }
-        document = Document(nonce, page.toByteArray(Charsets.UTF_8), assetDir)
+        document = Document(nonce, page.toByteArray(Charsets.UTF_8), assetDir, typography.fontFaces)
         view.loadUrl("$ORIGIN/book/$nonce/index.html")
     }
 
@@ -351,6 +374,7 @@ internal class MdWebView(
             add("\"indent\":\"${if (t.paragraphIndent) "2em" else "0"}\"")
             add("\"pre\":\"${if (t.wrapCode) "pre-wrap" else "pre"}\"")
             add("\"h1\":\"${if (t.hideChapterTitle) "none" else "block"}\"")
+            add("\"family\":${JSONObject.quote(fontFamilyCss(t))}")
         }
         return fields.joinToString(separator = ",", prefix = "{", postfix = "}")
     }
@@ -434,6 +458,7 @@ internal class MdWebView(
      */
     fun applyTheme(theme: ReaderTheme) {
         val p = palette(theme)
+        view.setBackgroundColor(android.graphics.Color.parseColor(p.background))
         val json = buildString {
             append("{")
             append("\"bg\":\"${p.background}\",")
@@ -485,8 +510,17 @@ internal class MdWebView(
         )
     }
 
+    /** The CSS `font-family` value for the face the reader chose. */
+    private fun fontFamilyCss(t: MdTypography): String =
+        t.fontFamily?.let { "\"$it\", -webkit-system-font, sans-serif" } ?: "-webkit-system-font, sans-serif"
+
     private fun buildCss(t: MdTypography, theme: ReaderTheme): String {
         val p = palette(theme)
+        val faces = t.fontFaces.joinToString("\n") { face ->
+            "@font-face { font-family: '${face.family}'; src: url('${face.url}'); " +
+                "font-style: ${if (face.italic) "italic" else "normal"}; " +
+                "font-weight: ${face.weightMin} ${face.weightMax}; }"
+        }
         // Every value the appearance sheet can change is a custom property, so
         // applyTypography() and applyTheme() can rewrite it on the live document.
         // The defaults here are the ones the page is first drawn with.
@@ -514,8 +548,10 @@ internal class MdWebView(
             append("--md-indent:${if (t.paragraphIndent) "2em" else "0"};")
             append("--md-pre-wrap:${if (t.wrapCode) "pre-wrap" else "pre"};")
             append("--md-h1:${if (t.hideChapterTitle) "none" else "block"};")
+            append("--md-font-family:${fontFamilyCss(t)};")
         }
         return """
+        $faces
         :root { color-scheme: ${if (p.dark) "dark" else "light"}; $vars }
         body {
             margin: var(--md-pad-top) var(--md-pad-x) var(--md-pad-bottom);
@@ -523,7 +559,7 @@ internal class MdWebView(
             text-align: var(--md-align); font-weight: var(--md-weight);
             letter-spacing: var(--md-letter); word-spacing: var(--md-word);
             hyphens: var(--md-hyphens);
-            font-family: -webkit-system-font, sans-serif;
+            font-family: var(--md-font-family);
             background:var(--md-bg); color:var(--md-fg);
             word-break: break-word;
         }
@@ -599,6 +635,7 @@ internal class MdWebView(
         private val rendererFiles = setOf("mermaid.min.js", "katex.min.js", "highlight.min.js",
             "katex.min.css", "highlight-light.min.css", "highlight-dark.min.css")
         private val fontName = Regex("fonts/KaTeX_[A-Za-z0-9-]+[.]woff2")
+        private val bundledFontName = Regex("(Literata|Literata-Italic|Vollkorn|Vollkorn-Italic|AtkinsonHyperlegible-Regular|AtkinsonHyperlegible-Italic|AtkinsonHyperlegible-Bold|Inter|Inter-Italic)[.]ttf")
         private val imageName = Regex("[a-fA-F0-9]{12,64}[.](png|jpe?g|gif|svg|webp|bmp)", RegexOption.IGNORE_CASE)
 
         private const val RENDER_JS = """
@@ -800,6 +837,7 @@ internal class MdWebView(
                     set('--md-indent', t.indent || '0');
                     set('--md-pre-wrap', t.pre || 'pre');
                     set('--md-h1', t.h1 || 'block');
+                    set('--md-font-family', t.family);
                     window.scrollTo(0, y);
                 };
                 var pending = window.MD_TYPE_PENDING;

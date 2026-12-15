@@ -67,6 +67,20 @@ class MdPageKeyTest {
     }
 
     @Test
+    fun aNewFontFaceReloadsThePage() {
+        // A face the page was never told about cannot be named by its stylesheet:
+        // a newly imported font needs a new document to get its @font-face.
+        assertNotEquals(
+            state().pageKey,
+            state(
+                typography = MdTypography.of(ReaderPrefs()).copy(
+                    fontFaces = listOf(MdFontFace("Literata", "/fonts/Literata.ttf", false, 200, 900)),
+                ),
+            ).pageKey,
+        )
+    }
+
+    @Test
     fun aBiggerFontDoesNotReloadThePage() {
         // Size, spacing and margins are CSS custom properties on the live
         // document. Reloading for them would show the new size from the top of

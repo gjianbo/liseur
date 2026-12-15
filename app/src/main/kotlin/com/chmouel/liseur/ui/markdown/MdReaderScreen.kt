@@ -10,10 +10,17 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,9 +43,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -88,7 +95,9 @@ import com.chmouel.liseur.reader.annotations.SelectionActionLayout
 import com.chmouel.liseur.reader.annotations.SelectionActionStyle
 import com.chmouel.liseur.reader.annotations.SelectionActions
 import com.chmouel.liseur.reader.annotations.SelectionPopup
-import kotlin.math.roundToInt
+import com.chmouel.liseur.reader.chrome.ChromeEdgeFade
+import com.chmouel.liseur.reader.chrome.ImmersiveMode
+import com.chmouel.liseur.ui.LocalEInk
 /** Actions the selection bar can carry that this reader has no answer for. */
 private val UNSUPPORTED = listOf(
     SelectionAction.SAVE_VOCABULARY,
@@ -132,6 +141,9 @@ private const val TURN_PER_DIAGRAM_MS = 150L
 
 /** The most a turn waits, however many diagrams the page has to draw. */
 private const val TURN_MAX_MS = 6000L
+
+/** The EPUB chrome's slide duration; the Markdown chrome moves with the same beat. */
+private const val MD_CHROME_ANIM_MS = 300
 
 /**
  * Photographs [view] as it stands on screen, for a turn to carry away.
@@ -200,9 +212,10 @@ internal fun MdReaderScreen(
     var auto by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     // The bars are the reader's to hide: a tap on the text toggles them, so the page
-    // gets the whole screen the way the EPUB reader does. They start shown, so the
-    // title and the way back are never something to guess at.
-    var chrome by remember { mutableStateOf(true) }
+    // gets the whole screen the way the EPUB reader does. They start hidden, as the
+    // EPUB reader starts them: the page comes first.
+    var chrome by remember { mutableStateOf(false) }
+    ImmersiveMode(hideSystemBars = !chrome)
     // The footer's slider moves the page, and only the page can: it is built below.
     val seek = remember { mutableStateOf<((Float) -> Unit)?>(null) }
     BackHandler(auto > 0) { auto = 0 }
@@ -316,91 +329,8 @@ internal fun MdReaderScreen(
         if (turnBusy && turnShot == null && turnWaiting == null) turnBusy = false
     }
 
-    Scaffold(
-        topBar = {
-            AnimatedVisibility(visible = chrome) {
-                TopAppBar(
-                title = {
-                    Text(
-                        text = state.title,
-                        // The EPUB reader names the book in titleMedium. The
-                        // default title is a size larger and squeezes the
-                        // actions, which is most of why the two bars did not
-                        // look like the same app.
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onOpenSearch) {
-                        Icon(Icons.Outlined.Search, stringResource(R.string.reader_search))
-                    }
-                    // "Aa" is what a reader looks for and what the EPUB reader
-                    // draws here: two letters, the size they set. TalkBack would
-                    // announce "Aa", which describes nothing, so the button says
-                    // what it opens instead.
-                    val typographyLabel = stringResource(R.string.reader_typography)
-                    IconButton(
-                        onClick = onOpenTypography,
-                        modifier = Modifier.semantics { contentDescription = typographyLabel },
-                    ) {
-                        Text(
-                            text = "Aa",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                    }
-                    IconButton(onClick = onOpenContents) {
-                        Icon(
-                            Icons.AutoMirrored.Outlined.List,
-                            stringResource(R.string.reader_contents),
-                        )
-                    }
-                    IconButton(onClick = { onAction(MdSelectionAction.Bookmark) }) {
-                        // Filled while the block on screen is bookmarked, so the
-                        // tap shows its result here and not only in a toast.
-                        Icon(
-                            if (bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                            stringResource(
-                                if (bookmarked) R.string.reader_remove_bookmark else R.string.reader_add_bookmark,
-                            ),
-                        )
-                    }
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Outlined.MoreVert, stringResource(R.string.more_options))
-                    }
-                    }
-                )
-            }
-        },
-        bottomBar = {
-            AnimatedVisibility(visible = chrome) {
-                val index = state.chapters.indexOfFirst { it.chapterId == state.currentChapterId }
-                Column {
-                    // Above the footer, so a reader who paused finds play
-                    // where they left it, as the EPUB reader does.
-                    readAloudPlayer(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
-                    MdReaderControls(
-                        chapterTitle = state.currentTitle ?: state.title,
-                        chapterIndex = index,
-                        chapterCount = state.chapters.size,
-                        bookPercent = (state.position * 100).roundToInt(),
-                        chapterProgress = chapterProgress,
-                        fields = footerFields,
-                        onSeek = { fraction -> seek.value?.invoke(fraction) },
-                        onPreviousChapter = { beginTurn(false) },
-                        onNextChapter = { beginTurn(true) },
-                    )
-                }
-            }
-        },
-    ) { pad ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(pad)) {
+    Box(Modifier.fillMaxSize().background(state.theme.background)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
             val context = LocalContext.current
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val latestState by rememberUpdatedState(state)
@@ -613,6 +543,114 @@ internal fun MdReaderScreen(
                         dismissOnOutsideTouch = false,
                     )
                 }
+            }
+        }
+
+        val eInk = LocalEInk.current
+        val chromeEnter = if (eInk) {
+            EnterTransition.None
+        } else {
+            slideInVertically(tween(MD_CHROME_ANIM_MS)) { -it } +
+                fadeIn(tween(MD_CHROME_ANIM_MS))
+        }
+        val chromeExit = if (eInk) {
+            ExitTransition.None
+        } else {
+            slideOutVertically(tween(MD_CHROME_ANIM_MS)) { -it } +
+                fadeOut(tween(MD_CHROME_ANIM_MS))
+        }
+        AnimatedVisibility(
+            visible = chrome,
+            enter = chromeEnter,
+            exit = chromeExit,
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            Column {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = state.title,
+                            // The EPUB reader names the book in titleMedium. The
+                            // default title is a size larger and squeezes the
+                            // actions, which is most of why the two bars did not
+                            // look like the same app.
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = onOpenSearch) {
+                            Icon(Icons.Outlined.Search, stringResource(R.string.reader_search))
+                        }
+                        // "Aa" is what a reader looks for and what the EPUB reader
+                        // draws here: two letters, the size they set. TalkBack would
+                        // announce "Aa", which describes nothing, so the button says
+                        // what it opens instead.
+                        val typographyLabel = stringResource(R.string.reader_typography)
+                        IconButton(
+                            onClick = onOpenTypography,
+                            modifier = Modifier.semantics { contentDescription = typographyLabel },
+                        ) {
+                            Text(
+                                text = "Aa",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+                        IconButton(onClick = onOpenContents) {
+                            Icon(
+                                Icons.AutoMirrored.Outlined.List,
+                                stringResource(R.string.reader_contents),
+                            )
+                        }
+                        IconButton(onClick = { onAction(MdSelectionAction.Bookmark) }) {
+                            // Filled while the block on screen is bookmarked, so the
+                            // tap shows its result here and not only in a toast.
+                            Icon(
+                                if (bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                stringResource(
+                                    if (bookmarked) R.string.reader_remove_bookmark else R.string.reader_add_bookmark,
+                                ),
+                            )
+                        }
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Outlined.MoreVert, stringResource(R.string.more_options))
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = state.theme.background,
+                        titleContentColor = state.theme.chromeForeground,
+                        navigationIconContentColor = state.theme.chromeForeground,
+                        actionIconContentColor = state.theme.chromeForeground,
+                    ),
+                )
+                ChromeEdgeFade(theme = state.theme, solidAtTop = true)
+            }
+        }
+        AnimatedVisibility(
+            visible = chrome,
+            enter = chromeEnter,
+            exit = chromeExit,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Column {
+                // Above the footer, so a reader who paused finds play
+                // where they left it, as the EPUB reader does.
+                readAloudPlayer(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+                MdReaderScrubber(
+                    state = state,
+                    chapterProgress = chapterProgress,
+                    footerFields = footerFields,
+                    onSeekFraction = { fraction -> seek.value?.invoke(fraction) },
+                    onSelectChapter = onSelectChapter,
+                    onChapterTurn = { forward -> beginTurn(forward) },
+                    onGoTo = { onOpenContents() },
+                )
             }
         }
     }

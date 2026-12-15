@@ -9,6 +9,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
@@ -83,7 +84,10 @@ import com.chmouel.liseur.reader.dictionary.altLanguageFor
 import com.chmouel.liseur.reader.dictionary.definitionLookupLanguages
 import com.chmouel.liseur.reader.dictionary.resolveSelectedDefinitionLanguage
 import com.chmouel.liseur.translate.BookFacts
+import com.chmouel.liseur.ui.ProvideEInk
+import com.chmouel.liseur.ui.reading.rememberCurrentMinutesOfDay
 import com.chmouel.liseur.ui.theme.LiseurTheme
+import com.chmouel.liseur.ui.theme.SystemBarIcons
 import kotlinx.coroutines.launch
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.util.toUrl
@@ -130,6 +134,7 @@ class MdReaderActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val bookId = intent.getStringExtra(EXTRA_BOOK_ID).orEmpty()
         val db = container.mdDatabase
         session = container.readingSessions.recorder(MdShelfBridge.urlFor(bookId)).also {
@@ -138,17 +143,33 @@ class MdReaderActivity : ComponentActivity() {
         setContent {
             val appSettings by container.appSettings.settings.collectAsState(initial = null)
             val readerPrefs by container.readerPreferences.prefs.collectAsState(initial = null)
+            val userFonts by container.userFonts.fonts.collectAsState(initial = emptyList())
             val settings = appSettings
             val systemDark = isSystemInDarkTheme()
             val appIsDark = settings?.themeMode?.isDark(systemDark) ?: systemDark
+            // The page turn is settled the same way the EPUB reader settles
+            // it: the reader's choice, unless the screen is electronic paper
+            // or the system has animations off, where the answer is no motion
+            // at all. What the device is made of is read here, beside the
+            // setting that describes it, rather than inside the reader.
+            val eInk = remember(settings?.eInkMode) {
+                (settings?.eInkMode ?: EInkMode.Default).resolve(isEInkDevice(packageManager))
+            }
+            val nowMinutes = rememberCurrentMinutesOfDay(readerPrefs?.autoNightMode == true)
             // Same theme resolution as the EPUB reader (ReaderActivity): all
             // presets, custom themes and auto-night apply to Markdown too.
-            val theme = readerPrefs?.resolveTheme(appIsDark = appIsDark)
-                ?: if (appIsDark) ReaderTheme.DARK else ReaderTheme.LIGHT
+            val theme = readerPrefs?.resolveTheme(
+                appIsDark = appIsDark,
+                nowMinutes = nowMinutes,
+                eInk = eInk,
+            ) ?: if (appIsDark) ReaderTheme.DARK else ReaderTheme.LIGHT
+            // Same rule as the EPUB reader (ReaderActivity): the status bar
+            // icons follow the page's paper, not the app's theme.
+            SystemBarIcons(dark = theme.isDarkPage)
             // Size, spacing and margins come from the same preferences the EPUB
             // reader writes; MdTypography converts Readium's units (a font size
             // is a multiplier, not pixels) into the ones a stylesheet wants.
-            val typography = MdTypography.of(readerPrefs ?: ReaderPrefs())
+            val typography = MdTypography.of(readerPrefs ?: ReaderPrefs(), userFonts)
             // Same rule as the EPUB reader: a page the reader dimmed must not
             // come back bright just because it is a Markdown book.
             LaunchedEffect(readerPrefs?.brightness) {
@@ -161,35 +182,28 @@ class MdReaderActivity : ComponentActivity() {
             // drawer, selection bar and the companion sheet) use the paper's
             // colours — same rule as ReaderActivity, so the sheet matches the
             // page instead of floating in the app's own theme.
-            //
-            // The page turn is settled the same way the EPUB reader settles
-            // it: the reader's choice, unless the screen is electronic paper
-            // or the system has animations off, where the answer is no motion
-            // at all. What the device is made of is read here, beside the
-            // setting that describes it, rather than inside the reader.
-            val eInk = remember(settings?.eInkMode) {
-                (settings?.eInkMode ?: EInkMode.Default).resolve(isEInkDevice(packageManager))
-            }
             val turnStyle = pageTurnStyleOnScreen(
                 chosen = readerPrefs?.pageTurnStyle ?: PageTurnStyle.Default,
                 eInk = eInk,
                 motionRemoved = rememberMotionRemoved(),
             )
-            LiseurTheme(
-                darkTheme = appIsDark,
-                dynamicColor = settings?.dynamicColor ?: true,
-                readingPage = theme,
-                customAccent = readerPrefs?.customAccent,
-            ) {
-                MdReaderContent(
-                    bookId = bookId,
-                    db = db,
-                    theme = theme,
-                    typography = typography,
-                    prefs = readerPrefs,
-                    turnStyle = turnStyle,
-                    footerFields = readerPrefs?.mdFooterFields ?: MdFooterField.Default,
-                )
+            ProvideEInk(settings?.eInkMode ?: EInkMode.Default) {
+                LiseurTheme(
+                    darkTheme = appIsDark,
+                    dynamicColor = settings?.dynamicColor ?: true,
+                    readingPage = theme,
+                    customAccent = readerPrefs?.customAccent,
+                ) {
+                    MdReaderContent(
+                        bookId = bookId,
+                        db = db,
+                        theme = theme,
+                        typography = typography,
+                        prefs = readerPrefs,
+                        turnStyle = turnStyle,
+                        footerFields = readerPrefs?.mdFooterFields ?: MdFooterField.Default,
+                    )
+                }
             }
         }
     }

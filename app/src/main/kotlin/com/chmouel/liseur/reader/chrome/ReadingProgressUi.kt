@@ -855,6 +855,16 @@ fun ReadingScrubber(
     settlePlace: suspend () -> Unit,
     positionNow: () -> Int?,
     onGoTo: (GoToOpening) -> Unit,
+    /** Whether the chapter title band is drawn. */
+    showTitle: Boolean = true,
+    /** Whether the "Chapter x of y" line is drawn. */
+    showChapterCount: Boolean = true,
+    /** Whether the book-percent readout is drawn. */
+    showPercent: Boolean = true,
+    /** Whether the slider and its chapter step buttons are drawn. */
+    showSlider: Boolean = true,
+    /** Whether the page number and the go-to button are drawn. */
+    showPageLabel: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     if (progress == null) return
@@ -906,7 +916,7 @@ fun ReadingScrubber(
     val accent = theme.chromeForeground
     // A single named chapter is still somewhere to step to: its start,
     // from an untitled cover before it or from further in.
-    val stepping = chapters.isNotEmpty()
+    val stepping = showSlider && chapters.isNotEmpty()
     val back = chapterStep(chapters, progress.position, forward = false)
     val next = chapterStep(chapters, progress.position, forward = true)
     val previewTitle = titleAtPosition(previewPosition)
@@ -954,7 +964,7 @@ fun ReadingScrubber(
                 modifier = Modifier.padding(horizontal = if (stepping) 12.dp else 0.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    if (previewTitle != null) {
+                    if (showTitle && previewTitle != null) {
                         Text(
                             text = previewTitle,
                             style = MaterialTheme.typography.titleLarge,
@@ -963,7 +973,7 @@ fun ReadingScrubber(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (previewNumber != null) {
+                    if (showChapterCount && previewNumber != null) {
                         Text(
                             text = stringResource(R.string.scrubber_chapter_of, previewNumber, chapters.size),
                             style = MaterialTheme.typography.bodyMedium,
@@ -972,173 +982,179 @@ fun ReadingScrubber(
                         )
                     }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = stringResource(R.string.go_to_title),
-                            onClick = { goTo(GoToOpening.PERCENT) },
-                        )
-                        .heightIn(min = 48.dp)
-                        .padding(horizontal = 8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.MenuBook,
-                        contentDescription = null,
-                        tint = mutedLabel,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.footer_percent,
-                            if (dragging) (value * 100).toInt().coerceIn(0, 100) else progress.percent,
-                        ),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = percentLabel,
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (stepping) {
-                    ChapterStepButton(
-                        forward = false,
-                        enabled = back != null,
-                        color = accent,
-                        onClick = { step(false) },
-                        onLongClick = { goTo(GoToOpening.CHAPTERS) },
-                    )
-                }
-                Slider(
-                    value = value,
-                    onValueChange = { raw ->
-                        val inset = with(density) { SCRUBBER_THUMB_INSET.toPx() }
-                        val usable = trackWidth - inset * 2
-                        val reach = if (usable > 0f) with(density) { SCRUBBER_SNAP_REACH.toPx() } / usable else 0f
-                        val next = if (touching[0]) snapToTick(raw, chapterTicks, reach) else raw
-                        val previous = drag.value(progress.totalProgression)
-                        drag.drag(next)
-                        scrubberMoveHaptic(previous, next, chapterTicks)?.let(view::performReaderHaptic)
-                    },
-                    onValueChangeFinished = {
-                        drag.release()?.let { to ->
-                            val target = positionAtProgression(to)
-                            // Dropped on the page already shown: there is nowhere
-                            // to go, and a jump would only leave a way-back chip.
-                            if (target != progress.position && onSeek(target)) {
-                                drag.hold(from = progress.totalProgression, to = to)
-                            }
-                        }
-                    },
-                    colors = sliderColors,
-                    // A ring as wide as twice SCRUBBER_THUMB_INSET: the track
-                    // is inset by half the thumb, and the ticks are drawn
-                    // against that inset.
-                    thumb = {
-                        Box(
-                            Modifier
-                                .size(SCRUBBER_THUMB_INSET * 2)
-                                .background(panel, CircleShape)
-                                .border(2.5.dp, accent, CircleShape),
-                        )
-                    },
-                    track = { state ->
-                        SliderDefaults.Track(
-                            sliderState = state,
-                            colors = sliderColors,
-                            drawStopIndicator = null,
-                            thumbTrackGapSize = 0.dp,
-                            modifier = Modifier.height(4.dp),
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .onSizeChanged { trackWidth = it.width }
-                        // The initial pass sees the finger before the
-                        // slider does, so the first value it reports
-                        // already snaps.
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                touching[0] = true
-                                try {
-                                    do {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    } while (event.changes.any { it.pressed })
-                                } finally {
-                                    touching[0] = false
-                                }
-                            }
-                        }
-                        .chapterTicks(chapterTicks, accent.copy(alpha = 0.45f)),
-                )
-                if (stepping) {
-                    ChapterStepButton(
-                        forward = true,
-                        enabled = next != null,
-                        color = accent,
-                        onClick = { step(true) },
-                        onLongClick = { goTo(GoToOpening.CHAPTERS) },
-                    )
-                }
-            }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp)
-                    .padding(horizontal = if (stepping) 12.dp else 0.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (dragging) {
-                    Text(
-                        text = stringResource(R.string.scrubber_release_to_jump),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = releaseLabel,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    Text(
-                        text = stringResource(R.string.footer_page, previewPosition, progress.totalPositions),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = mutedLabel,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                if (showPercent) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .clickableWithoutRipple(
-                                onClick = { goTo(GoToOpening.PAGE) },
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(
                                 role = Role.Button,
                                 onClickLabel = stringResource(R.string.go_to_title),
+                                onClick = { goTo(GoToOpening.PERCENT) },
                             )
-                            // Small print, so the tap target is grown to a
-                            // comfortable size around it.
                             .heightIn(min = 48.dp)
-                            .wrapContentHeight(Alignment.CenterVertically),
-                    )
-                    FilledTonalButton(
-                        onClick = { goTo(GoToOpening.PAGE) },
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = goToContainer,
-                            contentColor = accent,
-                        ),
-                        border = if (eInk) BorderStroke(1.dp, accent) else null,
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                            .padding(horizontal = 8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.List,
+                            imageVector = Icons.AutoMirrored.Outlined.MenuBook,
                             contentDescription = null,
+                            tint = mutedLabel,
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = stringResource(R.string.go_to_title),
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            modifier = Modifier.padding(start = 8.dp),
+                            text = stringResource(
+                                R.string.footer_percent,
+                                if (dragging) (value * 100).toInt().coerceIn(0, 100) else progress.percent,
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = percentLabel,
                         )
+                    }
+                }
+                }
+            if (showSlider) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (stepping) {
+                        ChapterStepButton(
+                            forward = false,
+                            enabled = back != null,
+                            color = accent,
+                            onClick = { step(false) },
+                            onLongClick = { goTo(GoToOpening.CHAPTERS) },
+                        )
+                    }
+                    Slider(
+                        value = value,
+                        onValueChange = { raw ->
+                            val inset = with(density) { SCRUBBER_THUMB_INSET.toPx() }
+                            val usable = trackWidth - inset * 2
+                            val reach = if (usable > 0f) with(density) { SCRUBBER_SNAP_REACH.toPx() } / usable else 0f
+                            val next = if (touching[0]) snapToTick(raw, chapterTicks, reach) else raw
+                            val previous = drag.value(progress.totalProgression)
+                            drag.drag(next)
+                            scrubberMoveHaptic(previous, next, chapterTicks)?.let(view::performReaderHaptic)
+                        },
+                        onValueChangeFinished = {
+                            drag.release()?.let { to ->
+                                val target = positionAtProgression(to)
+                                // Dropped on the page already shown: there is nowhere
+                                // to go, and a jump would only leave a way-back chip.
+                                if (target != progress.position && onSeek(target)) {
+                                    drag.hold(from = progress.totalProgression, to = to)
+                                }
+                            }
+                        },
+                        colors = sliderColors,
+                        // A ring as wide as twice SCRUBBER_THUMB_INSET: the track
+                        // is inset by half the thumb, and the ticks are drawn
+                        // against that inset.
+                        thumb = {
+                            Box(
+                                Modifier
+                                    .size(SCRUBBER_THUMB_INSET * 2)
+                                    .background(panel, CircleShape)
+                                    .border(2.5.dp, accent, CircleShape),
+                            )
+                        },
+                        track = { state ->
+                            SliderDefaults.Track(
+                                sliderState = state,
+                                colors = sliderColors,
+                                drawStopIndicator = null,
+                                thumbTrackGapSize = 0.dp,
+                                modifier = Modifier.height(4.dp),
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .onSizeChanged { trackWidth = it.width }
+                            // The initial pass sees the finger before the
+                            // slider does, so the first value it reports
+                            // already snaps.
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    touching[0] = true
+                                    try {
+                                        do {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        } while (event.changes.any { it.pressed })
+                                    } finally {
+                                        touching[0] = false
+                                    }
+                                }
+                            }
+                            .chapterTicks(chapterTicks, accent.copy(alpha = 0.45f)),
+                    )
+                    if (stepping) {
+                        ChapterStepButton(
+                            forward = true,
+                            enabled = next != null,
+                            color = accent,
+                            onClick = { step(true) },
+                            onLongClick = { goTo(GoToOpening.CHAPTERS) },
+                        )
+                    }
+                }
+            }
+            if (showPageLabel) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = if (stepping) 12.dp else 0.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (dragging) {
+                        Text(
+                            text = stringResource(R.string.scrubber_release_to_jump),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = releaseLabel,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.footer_page, previewPosition, progress.totalPositions),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = mutedLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickableWithoutRipple(
+                                    onClick = { goTo(GoToOpening.PAGE) },
+                                    role = Role.Button,
+                                    onClickLabel = stringResource(R.string.go_to_title),
+                                )
+                                // Small print, so the tap target is grown to a
+                                // comfortable size around it.
+                                .heightIn(min = 48.dp)
+                                .wrapContentHeight(Alignment.CenterVertically),
+                        )
+                        FilledTonalButton(
+                            onClick = { goTo(GoToOpening.PAGE) },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = goToContainer,
+                                contentColor = accent,
+                            ),
+                            border = if (eInk) BorderStroke(1.dp, accent) else null,
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.List,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.go_to_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
                     }
                 }
             }

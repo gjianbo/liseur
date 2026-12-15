@@ -233,6 +233,39 @@ from the catalog instead and queued through its own worker beside the books.
 A catalog that will not answer costs the estimate its bundles, not the dialog:
 the books are still priced and fetched.
 
+### 10. ImmersiveMode lives in reader/chrome
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/reader/ReaderScreen.kt` |
+| Where | the private `ImmersiveMode` composable, moved to `reader/chrome/ImmersiveMode.kt` |
+| Import | `com.chmouel.liseur.reader.chrome.ImmersiveMode` |
+| Marker | `FORK(gjianbo/liseur)` comment above the import |
+
+The body is unchanged; both readers now call the same helper to hide the
+system bars while their chrome is hidden. The Markdown reader gained the same
+`enableEdgeToEdge()` call in its own activity.
+
+**Check.** Open an EPUB book, toggle the chrome: the status and navigation
+bars hide and come back exactly as before.
+
+### 11. ReadingScrubber can leave a band out
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/reader/chrome/ReadingProgressUi.kt` |
+| Where | `ReadingScrubber`: five optional parameters after `onGoTo` |
+| Import | none |
+| Marker | none — all new parameters default to `true` |
+
+`showTitle`, `showChapterCount`, `showPercent`, `showSlider` and `showPageLabel`
+let a reader with a narrower footer (the Markdown reader's four `MdFooterField`
+switches) use the shared panel instead of a hand-built copy. Every default is
+`true`, so the EPUB reader is unchanged.
+
+**Check.** Open an EPUB book, show the chrome: the scrubber looks and behaves
+exactly as before.
+
 ### Additional registrations
 
 | Upstream file | Registration | Check after a merge |

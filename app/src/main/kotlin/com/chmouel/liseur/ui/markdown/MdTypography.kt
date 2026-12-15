@@ -1,8 +1,22 @@
 package com.chmouel.liseur.ui.markdown
 
 import com.chmouel.liseur.data.settings.ReaderFontWeight
+import com.chmouel.liseur.data.settings.fonts.UserFont
 import com.chmouel.liseur.data.settings.ReaderPrefs
 import com.chmouel.liseur.data.settings.ReaderTextAlign
+import java.io.File
+
+/** One face a page's stylesheet may name. */
+data class MdFontFace(
+    val family: String,
+    /** The path the page asks for: a bundled file or an imported font's URL. */
+    val url: String,
+    val italic: Boolean,
+    val weightMin: Int,
+    val weightMax: Int,
+    /** The imported font's file; null for a bundled face served from assets. */
+    val file: File? = null,
+)
 
 /**
  * The reader's typography, in the units a stylesheet wants.
@@ -46,6 +60,10 @@ data class MdTypography(
     val wrapCode: Boolean,
     /** Whether the chapter's own first heading is drawn, given the footer names it too. */
     val hideChapterTitle: Boolean,
+    /** The reading face's CSS family name; null means the page's own system face. */
+    val fontFamily: String? = null,
+    /** Every face the page may ask for, declared in its stylesheet. */
+    val fontFaces: List<MdFontFace> = emptyList(),
 ) {
     companion object {
         /** What a font size of 1.0 is worth in pixels. */
@@ -60,7 +78,19 @@ data class MdTypography(
         /** [ReaderPrefs.DEFAULT_VERTICAL_MARGIN_DP], restated for the page. */
         const val DEFAULT_VERTICAL_DP = 12.0
 
-        fun of(prefs: ReaderPrefs): MdTypography = MdTypography(
+        private val BUNDLED_FACES = listOf(
+            MdFontFace("Literata", "/fonts/Literata.ttf", false, 200, 900),
+            MdFontFace("Literata", "/fonts/Literata-Italic.ttf", true, 200, 900),
+            MdFontFace("Vollkorn", "/fonts/Vollkorn.ttf", false, 400, 900),
+            MdFontFace("Vollkorn", "/fonts/Vollkorn-Italic.ttf", true, 400, 900),
+            MdFontFace("Atkinson Hyperlegible", "/fonts/AtkinsonHyperlegible-Regular.ttf", false, 400, 400),
+            MdFontFace("Atkinson Hyperlegible", "/fonts/AtkinsonHyperlegible-Italic.ttf", true, 400, 400),
+            MdFontFace("Atkinson Hyperlegible", "/fonts/AtkinsonHyperlegible-Bold.ttf", false, 700, 700),
+            MdFontFace("Inter", "/fonts/Inter.ttf", false, 100, 900),
+            MdFontFace("Inter", "/fonts/Inter-Italic.ttf", true, 100, 900),
+        )
+
+        fun of(prefs: ReaderPrefs, userFonts: List<UserFont> = emptyList()): MdTypography = MdTypography(
             fontPx = BASE_FONT_PX * prefs.fontSize,
             lineHeight = prefs.lineHeight ?: DEFAULT_LINE_HEIGHT,
             // Readium reads pageMargins as a multiple of its own side margin,
@@ -84,6 +114,18 @@ data class MdTypography(
             paragraphIndent = prefs.mdParagraphIndent,
             wrapCode = prefs.mdWrapCode,
             hideChapterTitle = prefs.mdHideChapterTitle,
+            fontFamily = prefs.font.cssName,
+            fontFaces = BUNDLED_FACES + userFonts.map { font ->
+                val weight = font.weightRange
+                MdFontFace(
+                    family = font.cssName,
+                    url = "/userfonts/${font.fileName}",
+                    italic = font.italic,
+                    weightMin = weight?.first ?: font.staticWeight,
+                    weightMax = weight?.last ?: font.staticWeight,
+                    file = font.file,
+                )
+            },
         )
     }
 }
