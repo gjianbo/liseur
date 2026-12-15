@@ -132,7 +132,7 @@ internal object MdBundleWriter {
         val book: MdBook,
         val chapters: List<MdChapter>,
         val assets: List<MdAsset>,
-        /** The GitBook root: the directory holding SUMMARY.md. */
+        /** The book root: where its chapters and SUMMARY.md (if any) start. */
         val sourceRoot: File,
         val cover: File?,
     )
@@ -185,9 +185,21 @@ internal object MdBundleWriter {
             zip.write(manifest)
             zip.closeEntry()
 
-            for (file in sourceFiles(input.sourceRoot)) {
+            val files = sourceFiles(input.sourceRoot)
+            for (file in files) {
                 zip.putNextEntry(entry("${MdBundle.SOURCE_DIR}/${relativeTo(input.sourceRoot, file)}"))
                 file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            // The server accepts a bundle only when its source carries a
+            // SUMMARY.md. A book imported from an ordinary Markdown folder
+            // never had one, so the archive gets a written one derived from
+            // the manifest's chapters. It is never put on the device's own
+            // tree: that tree's fingerprint has to stay the one the imported
+            // folder produced.
+            if (files.none { relativeTo(input.sourceRoot, it) == MdBundle.SUMMARY }) {
+                zip.putNextEntry(entry("${MdBundle.SOURCE_DIR}/${MdBundle.SUMMARY}"))
+                zip.write(MdBundle.synthesizeSummary(input.chapters).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
             }
 
@@ -237,19 +249,4 @@ internal object MdBundleWriter {
         "bmp" -> "image/bmp"
         else -> "application/octet-stream"
     }
-}
-
-/**
- * The directory a GitBook's tree starts at.
- *
- * An archive may hold the tree at its top or inside one folder, and both
- * importers accept either. This mirrors `MdImporter.bookRoot`, and it has to:
- * the source paths in the manifest are relative to whatever this returns, so a
- * disagreement would give one book two sets of chapter names.
- */
-internal fun bookRootOf(src: File): File? {
-    if (File(src, MdBundle.SUMMARY).isFile) return src
-    return src.listFiles()
-        ?.filter { it.isDirectory && File(it, MdBundle.SUMMARY).isFile }
-        ?.singleOrNull()
 }

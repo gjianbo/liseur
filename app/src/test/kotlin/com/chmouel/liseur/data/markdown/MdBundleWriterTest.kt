@@ -329,4 +329,100 @@ class MdBundleWriterTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun `a tree without a summary is rooted at its markdown folder`() {
+        val root = File.createTempFile("bundle", "").let {
+            it.delete()
+            it.mkdirs()
+            it
+        }
+        try {
+            val src = File(root, "src").apply { mkdirs() }
+            val wrapper = File(src, "repo-main").apply { mkdirs() }
+            File(wrapper, "00-序章.md").writeText("# 序章\n")
+            File(wrapper, "docs").apply { mkdirs() }
+            File(wrapper, "docs/duplicate.md").writeText("# Duplicate\n")
+
+            assertEquals(wrapper, bookRootOf(src))
+
+            val flat = File(root, "flat").apply { mkdirs() }
+            File(flat, "intro.md").writeText("# Intro\n")
+            assertEquals(flat, bookRootOf(flat))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a book without a summary ships one in the bundle, not on disk`() {
+        val root = File.createTempFile("bundle", "").let {
+            it.delete()
+            it.mkdirs()
+            it
+        }
+        try {
+            val source = File(root, "src").apply { mkdirs() }
+            File(source, "00-序章.md").writeText("# 序章\n")
+            File(source, "01-第1章.md").writeText("# 第 1 章\n")
+            val input = MdBundleWriter.Input(
+                book = MdBook(
+                    bookId = "3c78a38ed674e174",
+                    title = "FDE 的来路",
+                    author = "歪思先森",
+                    source = MdSource.ZIP.name,
+                    rootPath = root.absolutePath,
+                    chapterCount = 2,
+                    sourceFingerprint = "0123456789abcdef",
+                ),
+                chapters = listOf(
+                    MdChapter(
+                        chapterId = "c_aaaaaaaaaaaa",
+                        bookId = "3c78a38ed674e174",
+                        orderSort = 0,
+                        ident = "00-序章.md",
+                        title = "序章",
+                        level = 0,
+                        markdown = "# 序章\n",
+                        html = "<h1>序章</h1>",
+                        anchor = "a1",
+                    ),
+                    MdChapter(
+                        chapterId = "c_bbbbbbbbbbbb",
+                        bookId = "3c78a38ed674e174",
+                        orderSort = 1,
+                        ident = "01-第1章.md",
+                        title = "第 1 章",
+                        level = 1,
+                        markdown = "# 第 1 章\n",
+                        html = "<h1>第 1 章</h1>",
+                        anchor = "a2",
+                    ),
+                ),
+                assets = emptyList(),
+                sourceRoot = source,
+                cover = null,
+            )
+            val bundle = File(root, "book.zip")
+            MdBundleWriter.write(input, bundle)
+
+            val names = entryNames(bundle)
+            assertTrue(
+                "the server refuses a bundle whose source has no SUMMARY.md",
+                names.contains("${MdBundle.SOURCE_DIR}/${MdBundle.SUMMARY}"),
+            )
+            assertFalse(
+                "the synthesized summary leaked onto the device's tree and moved its fingerprint",
+                File(source, MdBundle.SUMMARY).exists(),
+            )
+            val summary = ZipFile(bundle).use { zip ->
+                zip.getInputStream(zip.getEntry("${MdBundle.SOURCE_DIR}/${MdBundle.SUMMARY}"))
+                    .reader(Charsets.UTF_8).readText()
+            }
+            assertTrue(summary, summary.contains("* [序章](00-%E5%BA%8F%E7%AB%A0.md)"))
+            assertTrue(summary, summary.contains("  * [第 1 章](01-%E7%AC%AC1%E7%AB%A0.md)"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

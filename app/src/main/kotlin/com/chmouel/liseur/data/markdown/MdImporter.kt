@@ -28,10 +28,20 @@ class MdImporter(
     private val bridge = MdShelfBridge(bookDao)
     private val importLock = Mutex()
     private val storage get() = File(context.filesDir, "md/books")
-    private data class SummaryItem(val level: Int, val title: String, val target: String)
+    private data class TocItem(val level: Int, val title: String, val target: String)
+    private data class Discovered(val chapters: List<Pair<TocItem, File>>, val title: String?)
 
     companion object {
-        private val SUMMARY_ITEM = Regex("""^(\s*)[*+-]\s+\[([^\]]*)\]\(([^)]+)\)""")
+        // A list item's destination may be followed by a quoted link title
+        // ("navigation label"), which is not part of the path. The path
+        // itself may contain spaces (GitBook ships "Chapter 1.md"), so it is
+        // matched lazily up to the title or the closing parenthesis.
+        private val SUMMARY_ITEM = Regex(
+            """^(\s*)[*+-]\s+\[([^\]]*)\]\(\s*([^)]*?)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)""",
+        )
+        private val NUMBER_PREFIX = Regex("""^(\d+)(?:[\s._\-、，,:：]|$)""")
+        private val ATX_H1 = Regex("""^ {0,3}#\s+(.+?)\s*#*\s*$""")
+        private val ZH_AUTHOR = Regex("""^[*_>\s]*([^\s*_>#]{1,24})\s*著(?:\s*[·•|｜，,].*)?$""")
         private val IMAGE_EXT = setOf("png", "jpg", "jpeg", "gif", "svg", "webp", "bmp")
         private val SKIP_DIRS = setOf(".git", ".github", "tests", "tools", "node_modules")
         private const val MAX_FILES = 10_000
@@ -175,7 +185,7 @@ class MdImporter(
 
     private suspend fun repairBook(book: MdBook, chapters: List<MdChapter>): Boolean {
         val source = File(File(book.rootPath).canonicalFile, "src")
-        val root = bookRoot(source) ?: return false
+        val root = bookRootOf(source) ?: return false
         val paths = root.walkTopDown().filter { it.isFile }.map { relativePath(root, it) }.toList()
         val remap = chapters.mapNotNull { chapter ->
             matchPath(chapter.ident, paths)?.let { chapter.chapterId to chapterId(book.bookId, it) }
@@ -187,7 +197,7 @@ class MdImporter(
         try {
             val tree = File(copy, "src")
             source.copyRecursively(tree)
-            val copyRoot = bookRoot(tree) ?: return false
+            val copyRoot = bookRootOf(tree) ?: return false
             prepare(copy, copyRoot, book.title, book.sourceUrl, book.bookId, remap) { committed = true }
             reattachOrphans(book.bookId)
             return true
@@ -236,7 +246,7 @@ class MdImporter(
                 return@withLock current
             }
             val source = File(directory, "src")
-            if (!File(source, "SUMMARY.md").isFile) return@withLock current
+            if (bookRootOf(source) == null) return@withLock current
             val copy = runCatching { Files.createTempDirectory(storage.toPath(), "import-").toFile() }
                 .getOrNull() ?: return@withLock current
             var committed = false
@@ -275,7 +285,7 @@ class MdImporter(
                 try {
                     val src = File(staging, "src").apply { mkdir() }
                     open().use { unzip(it, src) }
-                    val root = bookRoot(src) ?: error("SUMMARY.md not found")
+                    val root = bookRootOf(src) ?: error("No readable Markdown chapters found")
                     val result = prepare(staging, root, title, sourceUrl) { committed = true }
                     result
                 } catch (error: CancellationException) {
@@ -505,11 +515,6 @@ class MdImporter(
         }
     }
 
-    private fun bookRoot(src: File): File? {
-        if (File(src, "SUMMARY.md").isFile) return src
-        return src.listFiles()?.filter { it.isDirectory && File(it, "SUMMARY.md").isFile }?.singleOrNull()
-    }
-
     private suspend fun prepare(
         staging: File,
         rootDir: File,
@@ -522,15 +527,11 @@ class MdImporter(
         // Canonical once, here: `contained` returns canonical files, so every
         // relative path below has to be measured against the same base.
         val root = rootDir.canonicalFile
-        val summaryFile = File(root, "SUMMARY.md")
-        require(summaryFile.length() <= MAX_SOURCE_BYTES) { "SUMMARY.md is too large" }
-        val items = parseSummary(summaryFile.readText())
-        val chaptersOnDisk = items.mapNotNull { item ->
-            val file = contained(root, item.target)
-            file?.takeIf { it.isFile }?.let { item to it }
-        }
-        require(chaptersOnDisk.isNotEmpty()) { "No readable chapters in SUMMARY.md" }
-        val title = titleHint ?: items.first().title
+        val discovered = discoverChapters(root)
+        val chaptersOnDisk = discovered.chapters
+        val title = titleHint ?: discovered.title
+            ?: root.name.takeIf { it.isNotBlank() && it != "src" }
+            ?: chaptersOnDisk.first().first.title
         // One implementation, in MdBundle: the exported archive carries this
         // value, and a copy here could drift from the one the server compares.
         val fingerprint = MdBundle.sourceFingerprint(root)
@@ -599,9 +600,12 @@ class MdImporter(
         val cover = firstCoverImage(root.walkTopDown().filter { it.isFile }.map {
             it.relativeTo(root).invariantSeparatorsPath
         }.toList())?.let { File(root, it).absolutePath }
+        val author = metadata?.optString("author")?.takeIf(String::isNotBlank)
+            ?: old?.author?.takeIf(String::isNotBlank)
+            ?: inferAuthor(root).orEmpty()
         val book = MdBook(
             bookId, metadata?.optString("title")?.takeIf { titleHint == null && it.isNotBlank() } ?: title,
-            metadata?.optString("author")?.takeIf(String::isNotBlank) ?: old?.author.orEmpty(), if (source?.host in setOf("github.com", "codeload.github.com"))
+            author, if (source?.host in setOf("github.com", "codeload.github.com"))
                 MdSource.GITHUB.name else MdSource.ZIP.name,
             sourceKey, staging.absolutePath, cover, chapters.size, old?.importedAt ?: System.currentTimeMillis(),
             fingerprint,
@@ -634,7 +638,7 @@ class MdImporter(
         return Result.Ok(bookId, chapters.size)
     }
 
-    private suspend fun legacyMatches(previous: MdBook, chapters: List<Pair<SummaryItem, File>>): Boolean {
+    private suspend fun legacyMatches(previous: MdBook, chapters: List<Pair<TocItem, File>>): Boolean {
         val stored = db.chapters().list(previous.bookId)
         if (stored.size != chapters.size) return false
         return stored.zip(chapters).all { (old, next) ->
@@ -651,13 +655,194 @@ class MdImporter(
         return contained(root, if (prefix.isEmpty()) decoded else "$prefix/$decoded")
     }
 
-    private fun parseSummary(text: String): List<SummaryItem> {
+    /**
+     * The chapters a source tree declares or implies.
+     *
+     * SUMMARY.md wins when it yields a readable chapter. Without one (or when
+     * it points at nothing this tree holds), chapters are inferred from the
+     * tree the way GitBook itself does without a SUMMARY: numbered files in
+     * number order, otherwise the top-level Markdown, otherwise a walk of the
+     * folders.
+     */
+    private fun discoverChapters(root: File): Discovered {
+        val summaryFile = File(root, MdBundle.SUMMARY)
+        if (summaryFile.isFile) {
+            require(summaryFile.length() <= MAX_SOURCE_BYTES) { "SUMMARY.md is too large" }
+            val items = parseSummary(summaryFile.readText())
+            val found = items.mapNotNull { item ->
+                contained(root, item.target)?.takeIf { it.isFile }?.let { item to it }
+            }
+            if (found.isNotEmpty()) return Discovered(found, items.firstOrNull()?.title)
+        }
+        val scanned = scanChapters(root)
+        require(scanned.isNotEmpty()) { "No readable Markdown chapters found" }
+        return Discovered(scanned, readmeTitle(root))
+    }
+
+    private fun scanChapters(root: File): List<Pair<TocItem, File>> {
+        val top = markdownFilesAt(root)
+        val numbered = top.mapNotNull { file ->
+            NUMBER_PREFIX.find(file.nameWithoutExtension)?.groupValues?.get(1)?.toLongOrNull()?.let { number ->
+                number to file
+            }
+        }
+        // A numbered top level is the author's own table of contents. It also
+        // keeps the merged full-text file, README and site folders beside the
+        // chapters out of the book.
+        if (numbered.isNotEmpty()) {
+            return numbered
+                .sortedWith(compareBy<Pair<Long, File>> { it.first }.thenBy { it.second.name })
+                .map { (_, file) -> chapterItem(root, file) }
+        }
+        val topChapters = top.filterNot { isMarkdownMetaName(it.nameWithoutExtension) }
+        if (topChapters.isNotEmpty()) {
+            return topChapters
+                .sortedWith { left, right -> naturalCompare(left.name, right.name) }
+                .map { chapterItem(root, it) }
+        }
+        return root.walkTopDown()
+            .onEnter { it == root || shouldEnterMarkdownDir(it) }
+            .filter { it.isFile && it.extension.equals("md", ignoreCase = true) }
+            .filterNot { isMarkdownMetaName(it.nameWithoutExtension) }
+            .toList()
+            .map { it to relativePath(root, it) }
+            .sortedWith { left, right -> naturalCompare(left.second, right.second) }
+            .map { (file, _) -> chapterItem(root, file) }
+    }
+
+    private fun chapterItem(root: File, file: File): Pair<TocItem, File> {
+        val path = relativePath(root, file)
+        val markdown = runCatching { file.readText() }.getOrNull().orEmpty()
+        val title = markdownTitle(markdown)
+            ?: frontMatterValue(markdown, "title")
+            ?: displayTitle(file.nameWithoutExtension)
+        return TocItem(level = 0, title = title, target = path) to file
+    }
+
+    /**
+     * The first ATX level-one heading, skipping YAML front matter and fenced
+     * code. A chapter carries its real title here; the numbered file name is
+     * only a position in the folder.
+     */
+    private fun markdownTitle(markdown: String): String? {
+        var insideFrontMatter = false
+        var first = true
+        var fence: String? = null
+        for (line in markdown.lineSequence()) {
+            val trimmed = line.trim()
+            if (first) {
+                first = false
+                if (trimmed == "---") {
+                    insideFrontMatter = true
+                    continue
+                }
+            }
+            if (insideFrontMatter) {
+                if (trimmed == "---" || trimmed == "...") insideFrontMatter = false
+                continue
+            }
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                val marker = trimmed.take(3)
+                fence = when {
+                    fence == null -> marker
+                    fence == marker -> null
+                    else -> fence
+                }
+                continue
+            }
+            if (fence != null) continue
+            val match = ATX_H1.find(line) ?: continue
+            val title = match.groupValues[1].trim().trimEnd('#').trim()
+            if (title.isNotBlank()) return title
+        }
+        return null
+    }
+
+    /** A title from a file name when the file gives no heading. */
+    private fun displayTitle(name: String): String {
+        val withoutNumber = NUMBER_PREFIX.replace(name, "").ifBlank { name }
+        return withoutNumber.replace('-', ' ').replace('_', ' ').trim().ifBlank { name }
+    }
+
+    private fun readmeOf(root: File): File? = visibleChildren(root).firstOrNull {
+        it.isFile && it.nameWithoutExtension.equals("readme", ignoreCase = true)
+    }
+
+    private fun readmeTitle(root: File): String? {
+        val readme = readmeOf(root) ?: return null
+        val text = runCatching { readme.readText() }.getOrNull() ?: return null
+        return markdownTitle(text)
+    }
+
+    /**
+     * An author from the book's README: its front matter's `author`, or a
+     * Chinese "名字 著" line. Missing is fine — author is metadata, never a
+     * condition for importing the book.
+     */
+    private fun inferAuthor(root: File): String? {
+        val readme = readmeOf(root) ?: return null
+        val text = runCatching { readme.readText() }.getOrNull() ?: return null
+        frontMatterValue(text, "author")?.let { return it }
+        return text.lineSequence().take(40)
+            .map { it.trim() }
+            .firstNotNullOfOrNull { line ->
+                ZH_AUTHOR.matchEntire(line)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+            }
+    }
+
+    private fun frontMatterValue(text: String, key: String): String? {
+        if (!text.startsWith("---")) return null
+        for (line in text.lineSequence().drop(1)) {
+            val trimmed = line.trim()
+            if (trimmed == "---" || trimmed == "...") return null
+            if (trimmed.startsWith("$key:")) {
+                return trimmed.removePrefix("$key:").trim().trim('"', '\'').takeIf { it.isNotBlank() }
+            }
+        }
+        return null
+    }
+
+    /** Digit runs compare by value so `2.md` precedes `10.md`. */
+    private fun naturalCompare(left: String, right: String): Int {
+        var i = 0
+        var j = 0
+        while (i < left.length && j < right.length) {
+            val a = left[i]
+            val b = right[j]
+            if (a.isDigit() && b.isDigit()) {
+                var endA = i
+                var endB = j
+                while (endA < left.length && left[endA].isDigit()) endA++
+                while (endB < right.length && right[endB].isDigit()) endB++
+                val digitsA = left.substring(i, endA).trimStart('0').ifEmpty { "0" }
+                val digitsB = right.substring(j, endB).trimStart('0').ifEmpty { "0" }
+                val byLength = digitsA.length.compareTo(digitsB.length)
+                if (byLength != 0) return byLength
+                val byValue = digitsA.compareTo(digitsB)
+                if (byValue != 0) return byValue
+                i = endA
+                j = endB
+                continue
+            }
+            val byChar = a.lowercaseChar().compareTo(b.lowercaseChar())
+            if (byChar != 0) return byChar
+            i++
+            j++
+        }
+        return when {
+            i == left.length && j == right.length -> 0
+            i == left.length -> -1
+            else -> 1
+        }
+    }
+
+    private fun parseSummary(text: String): List<TocItem> {
         val items = text.lineSequence().mapNotNull { line ->
             val match = SUMMARY_ITEM.find(line) ?: return@mapNotNull null
             val target = match.groupValues[3].trim().removeSurrounding("<", ">").substringBefore('#').substringBefore('?')
             val path = Uri.decode(target)
             if (path.isBlank() || ':' in path || path.startsWith('/')) return@mapNotNull null
-            SummaryItem(match.groupValues[1].length, match.groupValues[2], path)
+            TocItem(match.groupValues[1].length, match.groupValues[2], path)
         }.toList()
         val levels = items.map { it.level }.distinct().sorted()
         return items.map { it.copy(level = levels.binarySearch(it.level)) }

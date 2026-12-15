@@ -312,6 +312,27 @@ internal object MdBundle {
         )
     }
 
+    /**
+     * A SUMMARY.md for a tree that never had one.
+     *
+     * The server accepts a bundle only when its source carries SUMMARY.md, so
+     * a book imported from an ordinary Markdown folder gets one written into
+     * the archive's source tree — never onto the device's own tree, whose
+     * fingerprint must keep matching the folder the reader imported. Chapters
+     * are listed in reading order, indented by their level, with paths
+     * percent-encoded so a space or a Chinese character in a file name stays
+     * one link.
+     */
+    fun synthesizeSummary(chapters: List<MdChapter>): String = buildString {
+        append("# Summary\n\n")
+        chapters.sortedBy { it.orderSort }.forEach { chapter ->
+            val indent = "  ".repeat(chapter.level.coerceAtLeast(0))
+            val title = chapter.title.replace("[", "").replace("]", "")
+            append(indent).append("* [").append(title).append("](")
+                .append(encodePath(chapter.ident)).append(")\n")
+        }
+    }
+
     private val MD_LINK = Regex("""md://([^\s"'#)]+)""")
 
     /** What this build's renderer guarantees; recorded, not interpreted. */
