@@ -137,7 +137,7 @@ console.log('— highlights —');
 console.log('\n— typography —');
 
 const TYPE = {
-  font: 32, line: 1.4, x: 24, top: 8, bottom: 8,
+  font: 32, line: 1.4, x: 24, bottom: 8,
   align: 'justify', weight: 700, letter: 0.05, word: 0.1, para: 0.5, hyphens: 'auto',
 };
 
@@ -148,9 +148,9 @@ const TYPE = {
   check('font size is set', cssVar(dom, '--md-font') === '32px', cssVar(dom, '--md-font'));
   check('line height is set', cssVar(dom, '--md-line') === '1.4', cssVar(dom, '--md-line'));
   check('horizontal margin is set', cssVar(dom, '--md-pad-x') === '24px', cssVar(dom, '--md-pad-x'));
-  check('vertical margins are set',
-    cssVar(dom, '--md-pad-top') === '8px' && cssVar(dom, '--md-pad-bottom') === '8px',
-    `${cssVar(dom, '--md-pad-top')} / ${cssVar(dom, '--md-pad-bottom')}`);
+  // The top margin is a band the screen keeps above the page, not a document
+  // margin, so it stays put while the page scrolls (see MdReaderScreen).
+  check('bottom margin is set', cssVar(dom, '--md-pad-bottom') === '8px', cssVar(dom, '--md-pad-bottom'));
   check('alignment is set', cssVar(dom, '--md-align') === 'justify', cssVar(dom, '--md-align'));
   check('weight is set', cssVar(dom, '--md-weight') === '700', cssVar(dom, '--md-weight'));
   check('letter spacing is set', cssVar(dom, '--md-letter') === '0.05em', cssVar(dom, '--md-letter'));

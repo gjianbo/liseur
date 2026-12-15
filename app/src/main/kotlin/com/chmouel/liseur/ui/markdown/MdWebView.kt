@@ -363,7 +363,6 @@ internal class MdWebView(
             add("\"font\":${t.fontPx}")
             add("\"line\":${t.lineHeight}")
             add("\"x\":${t.padHorizontalDp}")
-            add("\"top\":${t.padTopDp}")
             add("\"bottom\":${t.padBottomDp}")
             add("\"align\":\"${t.textAlign}\"")
             t.fontWeight?.let { add("\"weight\":$it") }
@@ -535,7 +534,6 @@ internal class MdWebView(
             append("--md-font:${t.fontPx}px;")
             append("--md-line:${t.lineHeight};")
             append("--md-pad-x:${t.padHorizontalDp}px;")
-            append("--md-pad-top:${t.padTopDp}px;")
             append("--md-pad-bottom:${t.padBottomDp}px;")
             append("--md-align:${t.textAlign};")
             append("--md-weight:${t.fontWeight ?: 400};")
@@ -554,7 +552,7 @@ internal class MdWebView(
         $faces
         :root { color-scheme: ${if (p.dark) "dark" else "light"}; $vars }
         body {
-            margin: var(--md-pad-top) var(--md-pad-x) var(--md-pad-bottom);
+            margin: 0 var(--md-pad-x) var(--md-pad-bottom);
             font-size: var(--md-font); line-height: var(--md-line);
             text-align: var(--md-align); font-weight: var(--md-weight);
             letter-spacing: var(--md-letter); word-spacing: var(--md-word);
@@ -826,7 +824,6 @@ internal class MdWebView(
                     set('--md-font', t.font + 'px');
                     set('--md-line', String(t.line));
                     set('--md-pad-x', t.x + 'px');
-                    set('--md-pad-top', t.top + 'px');
                     set('--md-pad-bottom', t.bottom + 'px');
                     set('--md-align', t.align);
                     set('--md-weight', t.weight ? String(t.weight) : '400');

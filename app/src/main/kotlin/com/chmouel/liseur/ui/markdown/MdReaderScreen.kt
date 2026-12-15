@@ -25,9 +25,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.List
@@ -330,7 +333,16 @@ internal fun MdReaderScreen(
     }
 
     Box(Modifier.fillMaxSize().background(state.theme.background)) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        // The page runs edge to edge, so the top has to keep its safe area
+        // itself: the display cutout is a physical hole the system never
+        // takes away, and the reading margin is a band the page keeps while
+        // it scrolls — a document margin scrolls away with the first line.
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(top = state.typography.padTopDp.dp),
+        ) {
             val context = LocalContext.current
             val lifecycle = LocalLifecycleOwner.current.lifecycle
             val latestState by rememberUpdatedState(state)

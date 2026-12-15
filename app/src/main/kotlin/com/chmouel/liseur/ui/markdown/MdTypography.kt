@@ -37,6 +37,14 @@ data class MdTypography(
     val fontPx: Double,
     val lineHeight: Double,
     val padHorizontalDp: Double,
+    /**
+     * The reading margin above the page, in dp.
+     *
+     * This one does not travel into the stylesheet: the reader keeps it as a
+     * band above the page instead of as the document's margin, because a
+     * document margin scrolls away with the first line and the text then runs
+     * into the top edge of the screen and under the camera cutout.
+     */
     val padTopDp: Double,
     val padBottomDp: Double,
     /** A CSS `text-align` value. */
