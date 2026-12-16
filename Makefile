@@ -34,13 +34,15 @@ DEV_ACTIVITY := $(DEV_PACKAGE)/$(NAMESPACE).MainActivity
 DEV_APK := app/build/outputs/apk/$(FLAVOR)/dev/app-$(FLAVOR)-dev.apk
 DEV_OPTIMIZED_APK := app/build/outputs/apk/$(FLAVOR)/devOptimized/app-$(FLAVOR)-devOptimized.apk
 
-.PHONY: help build build-all debug release release-apk nightly bundle test test-fast lint check verify-release-tools verify-fdroid-tags e2e ai-stub clean emulator stop shutdown install run run-bg reset locale screenshots screenshots-stale promo-video promo-clips icon feature-graphic store-status dev dev-phone dev-install dev-run dev-optimized dev-optimized-install dev-optimized-run dev-reset dev-clear dev-uninstall dev-logcat dev-locale
+.PHONY: help build build-all debug release release-apk release-local release-all nightly bundle test test-fast lint check verify-release-tools verify-fdroid-tags e2e ai-stub clean emulator stop shutdown install run run-bg reset locale screenshots screenshots-stale promo-video promo-clips icon feature-graphic store-status dev dev-phone dev-install dev-run dev-optimized dev-optimized-install dev-optimized-run dev-reset dev-clear dev-uninstall dev-logcat dev-locale
 
 help:
 	@printf '%s\n' \
 		'make build             Build the debug APK of FLAVOR' \
 		'make release VERSION=patch|minor  Publish a release on GitHub' \
 		'make release-apk       Build the F-Droid/GitHub release APK (foss)' \
+		'make release-local     Build + verify a dated foss release for local testing' \
+		'make release-all       Build + verify both foss and play releases' \
 		'make nightly           Launch GH workflow to build the nightly APK' \
 		'make bundle            Build the release AAB for Google Play' \
 		'make test              Run JVM unit tests' \
@@ -93,6 +95,18 @@ release:
 
 release-apk:
 	$(GRADLE) assembleFossRelease
+
+# Build + verify a release and leave a dated, installable copy in the repo
+# root. Same certificate check as the GitHub workflow; uses a newer JDK when
+# available to dodge the 17.0.8 aarch64 compiler crash.
+#   make release-local              -> foss
+#   make release-local FLAVOR=play  -> play
+#   make release-all                -> both
+release-local:
+	hack/build-release
+
+release-all:
+	hack/build-release --all
 
 nightly:
 	@gh workflow run nightly.yml -f force=true
