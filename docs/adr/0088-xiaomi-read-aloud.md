@@ -1,4 +1,4 @@
-# 87. Xiaomi MiMo is a speech server, with its own protocol
+# 88. Xiaomi MiMo is a speech server, with its own protocol
 
 Status: accepted
 

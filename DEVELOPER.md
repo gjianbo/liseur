@@ -1504,7 +1504,7 @@ changing reader behavior.
     serve, no MP3 fallback. Its setup is its address and key: a blank model
     or voice is `mimo-v2.5-tts` / `mimo_default`, and the provider counts
     as configured without them. See
-    `docs/adr/0087-xiaomi-read-aloud.md`.
+    `docs/adr/0088-xiaomi-read-aloud.md`.
   - api.openai.com voices are the static `OpenAiTts.openAiVoices`; its
     `audio/voices` lists only custom voices and is never asked. The
     monthly `openai-voices` workflow (`hack/openai-voices`) opens a PR
