@@ -1,9 +1,9 @@
 name: Build release APK
 
-# Manually build signed, verified release APKs from any branch and keep them
-# as downloadable artifacts. Builds both flavors (foss + play) in parallel.
-# No version bump, no tag, no GitHub release — use `make release` /
-# release.yml for publishing.
+# Builds signed, verified release APKs when a v* tag is pushed, or manually
+# from any branch. Builds both flavors (foss + play) in parallel and keeps
+# them as downloadable artifacts. No version bump, no GitHub release — use
+# `make release` / release.yml for publishing.
 #
 # Signing uses the organization secrets BDPLAYER_KEYSTORE_BASE64,
 # BDPLAYER_KEY_ALIAS, BDPLAYER_KEY_PASSWORD and BDPLAYER_STORE_PASSWORD.
@@ -12,6 +12,8 @@ name: Build release APK
 # over the existing app without losing data.
 
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       notes:
@@ -106,7 +108,12 @@ jobs:
           NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
-          base="liseur-${FLAVOR}-release-${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag=$(printf '%s' "$GITHUB_REF_NAME" | tr '/' '-')
+            base="liseur-${FLAVOR}-release-${tag}"
+          else
+            base="liseur-${FLAVOR}-release-${GITHUB_SHA::7}"
+          fi
           if [[ -n "$NOTES" ]]; then
             safe=$(printf '%s' "$NOTES" | tr -cs '[:alnum:]-' '-')
             base="${base}-${safe:0:24}"

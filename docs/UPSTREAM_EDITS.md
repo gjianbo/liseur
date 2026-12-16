@@ -266,6 +266,22 @@ switches) use the shared panel instead of a hand-built copy. Every default is
 **Check.** Open an EPUB book, show the chrome: the scrubber looks and behaves
 exactly as before.
 
+### 12. The upstream Release workflow stays upstream
+
+| | |
+|---|---|
+| File | `.github/workflows/release.yml` |
+| Where | `jobs.release.if` |
+| Marker | `FORK(gjianbo/liseur)` comment above the line |
+
+The release job is `if: github.repository == 'chmouel/liseur'`, like
+`cut-release.yml` and `nightly.yml` already are. A `v*` tag in the fork now
+triggers only `build-release-apk.yml`; the upstream path would fail anyway on
+the missing `LISEUR_*` secrets and the absent `release` environment.
+
+**Check.** Push a `v*` tag in the fork: Build release APK runs; Release is
+skipped.
+
 ### Additional registrations
 
 | Upstream file | Registration | Check after a merge |

@@ -36,6 +36,10 @@ concurrency:
 jobs:
   release:
     name: Build and publish the release
+    # FORK(gjianbo/liseur): the fork's signed APK build is build-release-apk.yml.
+    # This path needs the LISEUR_* secrets and the release environment, so it
+    # is skipped rather than failing on every v* tag.
+    if: github.repository == 'chmouel/liseur'
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 30
