@@ -23,6 +23,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MdProgress::class,
         MdBookmark::class,
         MdNote::class,
+        // FORK(gjianbo/liseur): the explanations already paid for. Derived from a
+        // book like every other table here, so it cascades when the book goes and
+        // is never backed up or synced.
+        MdExplainAnswer::class,
         // FORK(gjianbo/liseur): Markdown sync state. Its own tables rather than
         // columns on the ones above, because they are per account and the books
         // are not — signing an account out must not touch the library.
@@ -31,7 +35,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MdSyncSeed::class,
         MdSyncPushed::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class MdDatabase : RoomDatabase() {
@@ -41,6 +45,7 @@ abstract class MdDatabase : RoomDatabase() {
     abstract fun notes(): MdNoteDao
     abstract fun progress(): MdProgressDao
     abstract fun bookmarks(): MdBookmarkDao
+    abstract fun explainAnswers(): MdExplainAnswerDao
     abstract fun sync(): MdSyncDao
 
     companion object {
@@ -171,8 +176,33 @@ abstract class MdDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explanations the reader already paid for.
+         *
+         * One new table, nothing touched: it starts empty, because a book
+         * explained before this upgrade simply gets explained again the first
+         * time its passage is reopened, which is what it would have done anyway.
+         */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `md_explain_answer` (" +
+                        "`book_id` TEXT NOT NULL, `chapter_id` TEXT NOT NULL, " +
+                        "`answer_key` TEXT NOT NULL, `selection` TEXT NOT NULL, " +
+                        "`answer` TEXT NOT NULL, `updated_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`book_id`, `chapter_id`, `answer_key`), " +
+                        "FOREIGN KEY(`book_id`) REFERENCES `md_book`(`book_id`) " +
+                        "ON UPDATE NO ACTION ON DELETE CASCADE )",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_md_explain_answer_book_id` " +
+                        "ON `md_explain_answer` (`book_id`)",
+                )
+            }
+        }
+
         internal val MIGRATIONS = arrayOf(
-            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
         )
 
         fun create(context: Context): MdDatabase =

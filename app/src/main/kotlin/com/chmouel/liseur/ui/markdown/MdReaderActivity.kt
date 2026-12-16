@@ -23,14 +23,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.firstOrNull
 import com.chmouel.liseur.R
+import com.chmouel.liseur.companion.MdExplainer
+import com.chmouel.liseur.companion.MdContextChapter
+import com.chmouel.liseur.companion.MdContextIndex
 import com.chmouel.liseur.tts.SpeechTranslation
 import com.chmouel.liseur.tts.ReadAloudVoiceSheet
 import com.chmouel.liseur.tts.SpeechReadAloud
@@ -76,6 +82,7 @@ import com.chmouel.liseur.reader.annotations.lookUpExternally
 import com.chmouel.liseur.reader.annotations.openDictionaryEntry
 import com.chmouel.liseur.reader.OpenBookHandle
 import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
+import com.chmouel.liseur.reader.readAloudAway
 import com.chmouel.liseur.reader.annotations.shareText
 import com.chmouel.liseur.reader.chrome.resolveScreenBrightness
 import com.chmouel.liseur.reader.dictionary.DefinitionQuery
@@ -89,13 +96,22 @@ import com.chmouel.liseur.ui.reading.rememberCurrentMinutesOfDay
 import com.chmouel.liseur.ui.theme.LiseurTheme
 import com.chmouel.liseur.ui.theme.SystemBarIcons
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.readium.r2.shared.publication.Locator
+import org.readium.r2.shared.publication.Publication
 import org.readium.r2.shared.util.toUrl
 import java.io.File
 import kotlin.math.roundToInt
 
 /** Which step gave up when a book could not be narrated. */
 private const val READ_ALOUD = "md-read-aloud"
+
+/** How long the page has to answer whether the spoken sentence is on it. */
+private const val SPOKEN_PROBE_MS = 400L
+
+/** The chapter id a narration locator names: its href's file name without the extension. */
+private fun narrationChapterId(locator: Locator): String? =
+    locator.href.toString().substringAfterLast('/').removeSuffix(".xhtml").takeIf { it.isNotEmpty() }
 
 /**
  * Reader for Markdown books. Separate from [com.chmouel.liseur.reader.ReaderActivity]
@@ -274,7 +290,6 @@ class MdReaderActivity : ComponentActivity() {
         var noteFor by remember { mutableStateOf<NoteTarget?>(null) }
         var showTranslation by remember { mutableStateOf<String?>(null) }
         var showExplanation by remember { mutableStateOf(false) }
-        var showRecap by remember { mutableStateOf(false) }
         var showBookInfo by remember { mutableStateOf(false) }
         // A picture the reader tapped, opened the way the EPUB reader opens one.
         var viewedImage by remember { mutableStateOf<ViewedImage?>(null) }
@@ -297,6 +312,14 @@ class MdReaderActivity : ComponentActivity() {
         // the chapter still moves the page: the screen keys its jump on this.
         var speechTicks by remember { mutableIntStateOf(0) }
         var spokenRef by remember { mutableStateOf<MdAnchorRef?>(null) }
+        // Whether the reader took the page away from the voice: the page stays
+        // where they put it until the sentence being read is on screen again.
+        var followDetached by remember { mutableStateOf(false) }
+        // Whether the voice's sentence is on the page in front while it is
+        // paused; null until the page has been asked.
+        var pausedShowing by remember { mutableStateOf<Boolean?>(null) }
+        // The live page, for the narration's questions about what is on screen.
+        var pageWeb by remember { mutableStateOf<MdWebView?>(null) }
         // Which time the passage appears, so a search result opens the one that
         // was tapped rather than the first.
         var jumpOccurrence by remember { mutableIntStateOf(0) }
@@ -308,17 +331,35 @@ class MdReaderActivity : ComponentActivity() {
         val highlightPalette = appSettings?.highlightPalette ?: HighlightPalette()
         // Explains a selected passage with the chapter it sits in as context.
         val explainer = remember(bookId) {
-            com.chmouel.liseur.companion.MdExplainer(
+            MdExplainer(
                 scope = scope,
                 server = container.companionServer,
+                bookId = bookId,
+                store = container.mdExplainAnswers,
             )
         }
-        // Summarises the chapter on screen, once, when the reader asks.
-        val recap = remember(bookId) {
-            com.chmouel.liseur.companion.MdRecap(
-                scope = scope,
-                server = container.companionServer,
-            )
+        // The book as one set of passages, so a question about a term can be
+        // answered from the chapter that defined it. Built off the main thread:
+        // a technical book is megabytes of source.
+        // What the index actually reads: the number, the title and the source.
+        // Keyed on that rather than on the chapter rows, so a chapter whose HTML
+        // was rendered again for the same source does not rebuild the index.
+        val contextSource = remember(chapters) {
+            chapters.map { Triple(it.orderSort, it.title, it.markdown) }
+        }
+        val contextIndex by produceState<MdContextIndex?>(initialValue = null, contextSource) {
+            value = if (contextSource.isEmpty()) {
+                null
+            } else {
+                withContext(Dispatchers.Default) {
+                    MdContextIndex.of(
+                        // The number the reader sees in the footer: chapters count from 1.
+                        contextSource.map { (order, title, markdown) ->
+                            MdContextChapter(order + 1, title, markdown)
+                        },
+                    )
+                }
+            }
         }
 
         LaunchedEffect(bookId) {
@@ -349,6 +390,11 @@ class MdReaderActivity : ComponentActivity() {
         }
 
         val current = chapters.firstOrNull { it.chapterId == currentId } ?: chapters.firstOrNull()
+        val readAloudUi by container.readAloud.session.collectAsState()
+        val narrationHere = readAloudUi?.takeIf { it.bookId == bookId }
+        val listeningPlaying = narrationHere?.playing == true
+        val utterance = narrationHere?.utterance
+        val spokenChapterId = utterance?.let(::narrationChapterId)
         /**
          * Says that the narration could not take this book, and why in the log:
          * the reader is told it did not work, and only the log can tell which
@@ -363,21 +409,26 @@ class MdReaderActivity : ComponentActivity() {
             ).show()
         }
 
+        /** Opens the book's narration package, or null after saying why it could not be opened. */
+        suspend fun openNarrationPublication(): Publication? {
+            val currentBook = book ?: run { sayReadAloudUnavailable("no book open"); return null }
+            val packageFile = container.mdPublication.packageOf(currentBook, chapters)
+                ?: run { sayReadAloudUnavailable("packaging ${chapters.size} chapters"); return null }
+            val asset = container.assetRetriever
+                .retrieve(packageFile.toUrl(isDirectory = false))
+                .getOrNull() ?: run { sayReadAloudUnavailable("no asset for ${packageFile.name}"); return null }
+            return container.publicationOpener
+                .open(asset, allowUserInteraction = false)
+                .getOrNull() ?: run { sayReadAloudUnavailable("Readium refused ${packageFile.name}"); return null }
+        }
+
         /**
          * Hands the book to the shared narration: packaged as a publication,
          * opened and held, then started at [place] — or at the head of the
          * chapter on screen when the caller has no place in mind.
          */
         suspend fun narrateFrom(place: Locator?, translation: SpeechTranslation?) {
-            val currentBook = book ?: return sayReadAloudUnavailable("no book open")
-            val packageFile = container.mdPublication.packageOf(currentBook, chapters)
-                ?: return sayReadAloudUnavailable("packaging ${chapters.size} chapters")
-            val asset = container.assetRetriever
-                .retrieve(packageFile.toUrl(isDirectory = false))
-                .getOrNull() ?: return sayReadAloudUnavailable("no asset for ${packageFile.name}")
-            val publication = container.publicationOpener
-                .open(asset, allowUserInteraction = false)
-                .getOrNull() ?: return sayReadAloudUnavailable("Readium refused ${packageFile.name}")
+            val publication = openNarrationPublication() ?: return
             val from = place ?: run {
                 val here = currentId
                 val link = publication.readingOrder
@@ -391,16 +442,57 @@ class MdReaderActivity : ComponentActivity() {
             container.readAloud.start(OpenBookHandle(bookId, publication, onClosed = {}), from, intent, translation)
         }
 
+        /**
+         * Reads aloud from the words [ref] names in [chapterId]: the locator's
+         * cssSelector starts the narration's content iterator at that block,
+         * and its sentence is found again by the quote.
+         */
+        suspend fun narrateFromRef(chapterId: String, ref: MdAnchorRef) {
+            val publication = openNarrationPublication() ?: return
+            val link = publication.readingOrder.firstOrNull { it.href.toString().endsWith("/$chapterId.xhtml") }
+                ?: return sayReadAloudUnavailable("no place for chapter $chapterId")
+            val base = publication.locatorFromLink(link)
+                ?: return sayReadAloudUnavailable("no place for chapter $chapterId")
+            val locations = ref.selector?.let { selector ->
+                base.locations.copy(
+                    otherLocations = base.locations.otherLocations + (ExactLocatorAnchor.CSS_SELECTOR to selector),
+                )
+            } ?: base.locations
+            val from = base.copy(
+                locations = locations,
+                text = Locator.Text(highlight = ref.highlight, before = ref.before, after = ref.after),
+            )
+            container.readAloud.start(OpenBookHandle(bookId, publication, onClosed = {}), from, intent, null)
+        }
+
+        /** Reads aloud from the page in front: its top visible block's words stand in for a selection. */
+        suspend fun narrateFromVisible() {
+            val position = latestPosition
+            val chapterId = current?.chapterId
+            if (position != null && chapterId != null && position.chapterId == chapterId && position.ref.hasQuote) {
+                narrateFromRef(chapterId, position.ref)
+            } else {
+                narrateFrom(null, null)
+            }
+        }
+
+        suspend fun spokenOnPage(ref: MdAnchorRef): Boolean {
+            val web = pageWeb ?: return false
+            return withTimeoutOrNull(SPOKEN_PROBE_MS) { web.spokenVisibleAwait(ref) } ?: false
+        }
+
         fun openChapter(
             target: String,
             anchor: String? = null,
             text: String? = null,
             ref: MdAnchorRef = MdAnchorRef(),
             occurrence: Int = 0,
+            fromVoice: Boolean = false,
         ) {
             val id = target.substringBefore('#')
             if (chapters.none { it.chapterId == id }) return
             val fragment = target.substringAfter('#', "")
+            if (!fromVoice && listeningPlaying) followDetached = true
             currentId = id
             jumpAnchor = anchor ?: fragment.takeIf(String::isNotBlank)?.let { "h:$it" }
             jumpToText = text
@@ -412,41 +504,46 @@ class MdReaderActivity : ComponentActivity() {
         // Where the voice is, in the page's words: the locator names a chapter
         // and a block, and the reader's own quote anchor already knows how to
         // land on that.
-        LaunchedEffect(bookId) {
-            // The session emits for every change of state, not only for a new
-            // sentence: pausing, resuming and the wait before the first word all
-            // repeat the sentence that is already on screen. Following those
-            // again would scroll a reader who paused and moved on back to the
-            // voice, so only a sentence that differs is followed.
-            var lastHeard: Locator? = null
-            container.readAloud.session.collect { spoken ->
-                // Another book may be the one being read, or this one's voice
-                // may have stopped. Either way this page keeps no tint: the
-                // tint says "being read now", and that would be a lie.
-                if (spoken?.bookId != bookId) {
-                    spokenRef = null
-                    lastHeard = null
-                    return@collect
-                }
-                val utterance = spoken.utterance ?: return@collect
-                if (utterance == lastHeard) return@collect
-                lastHeard = utterance
-                val chapterOf = utterance.href.toString().substringAfterLast('/')
-                    .removeSuffix(".xhtml")
-                if (chapterOf.isNotEmpty() && chapterOf != currentId) openChapter(chapterOf)
-                speechTicks++
-                jumpAnchor = "speech:$speechTicks"
-                jumpToText = utterance.text.highlight
-                val heard = MdAnchorRef(
-                    selector = utterance.locations.otherLocations[ExactLocatorAnchor.CSS_SELECTOR] as? String,
-                    before = utterance.text.before,
-                    highlight = utterance.text.highlight,
-                    after = utterance.text.after,
-                )
-                jumpRef = heard
-                spokenRef = heard
-                jumpOccurrence = 0
+        LaunchedEffect(listeningPlaying) { if (listeningPlaying) followDetached = false }
+        LaunchedEffect(utterance, listeningPlaying, pageWeb, selected == null) {
+            val spoken = utterance
+            if (readAloudUi?.bookId != bookId || spoken == null) {
+                spokenRef = null
+                followDetached = false
+                pausedShowing = null
+                return@LaunchedEffect
             }
+            val heard = MdAnchorRef(
+                selector = spoken.locations.otherLocations[ExactLocatorAnchor.CSS_SELECTOR] as? String,
+                before = spoken.text.before,
+                highlight = spoken.text.highlight,
+                after = spoken.text.after,
+            )
+            spokenRef = heard
+            if (!listeningPlaying) {
+                // Paused: nothing follows; whether the reader is away is read
+                // off whether the sentence is on the page in front.
+                pausedShowing = spokenOnPage(heard)
+                return@LaunchedEffect
+            }
+            pausedShowing = null
+            if (selected != null) return@LaunchedEffect
+            val onPage = spokenChapterId == currentId && spokenOnPage(heard)
+            if (followDetached) {
+                // The voice reached the page the reader is on: follow it again.
+                if (onPage) followDetached = false
+                return@LaunchedEffect
+            }
+            if (onPage) return@LaunchedEffect
+            // The voice moved to a sentence off the page: go after it.
+            if (spokenChapterId != null && spokenChapterId != currentId) {
+                openChapter(spokenChapterId, fromVoice = true)
+            }
+            speechTicks++
+            jumpAnchor = "speech:$speechTicks"
+            jumpToText = spoken.text.highlight
+            jumpRef = heard
+            jumpOccurrence = 0
         }
         val assetDir = File(book?.rootPath.orEmpty(), "assets")
         // Read outside the action lambda: a Toast is not composed, so its text
@@ -507,6 +604,28 @@ class MdReaderActivity : ComponentActivity() {
                 },
             )
         }
+        val readAloudConfigured by container.readAloud.configured.collectAsState()
+        val awayFromVoice = readAloudAway(
+            voice = spokenRef != null,
+            playing = listeningPlaying,
+            followDetached = followDetached,
+            pausedShowing = pausedShowing,
+        )
+        val returnToVoice: () -> Unit = {
+            followDetached = false
+            val spoken = utterance
+            val heard = spokenRef
+            if (spoken != null && heard != null) {
+                if (spokenChapterId != null && spokenChapterId != currentId) {
+                    openChapter(spokenChapterId, fromVoice = true)
+                }
+                speechTicks++
+                jumpAnchor = "speech:$speechTicks"
+                jumpToText = spoken.text.highlight
+                jumpRef = heard
+                jumpOccurrence = 0
+            }
+        }
         MdReaderScreen(
             state = MdReaderUiState(
                 title = book?.title ?: "",
@@ -544,19 +663,29 @@ class MdReaderActivity : ComponentActivity() {
                         reading?.record(position.chapterId, position.anchor, bookProgress, position.ref)
                     }
                 }
+                if (position.chapterId == current?.chapterId) {
+                    val ref = spokenRef
+                    if (ref != null) {
+                        scope.launch {
+                            val visible = withTimeoutOrNull(SPOKEN_PROBE_MS) {
+                                pageWeb?.spokenVisibleAwait(ref)
+                            } ?: false
+                            val playingNow = container.readAloud.session.value
+                                ?.takeIf { it.bookId == bookId }?.playing == true
+                            if (playingNow) {
+                                if (visible) followDetached = false
+                            } else {
+                                pausedShowing = visible
+                            }
+                        }
+                    }
+                }
             },
             bookmarked = isBookmarkedHere(bookmarks, current?.chapterId, latestPosition?.anchor),
             onOpenSearch = { showSearch = "" },
             chapterProgress = (latestPosition?.fraction ?: 0.0).toFloat(),
             turnStyle = turnStyle,
             footerFields = footerFields,
-            onOpenRecap = {
-                // The chapter's own Markdown, not the HTML: a summary of the
-                // prose is what the reader asked for, and tags are noise to it.
-                current?.let { chapter ->
-                    showRecap = recap.ask(chapter.title, chapter.markdown)
-                }
-            },
             onOpenContents = {
                 // A jump is a request for the passage picked next: clearing it
                 // here is what lets the reader open the same mark twice.
@@ -572,27 +701,23 @@ class MdReaderActivity : ComponentActivity() {
                 // sentence failed would otherwise answer with the old toast's
                 // silence.
                 container.readAloud.dismissProblem(bookId)
-                scope.launch { narrateFrom(null, null) }
+                scope.launch { narrateFromVisible() }
             },
-            readAloudPlayer = { modifier ->
+            readAloudPlayer = { modifier, controls ->
                 container.readAloud.Player(
                     bookId = bookId,
                     theme = theme,
-                    controls = true,
-                    // This page is the only one reading it, so it is never away
-                    // from the voice it is following.
-                    away = false,
-                    onReturnToVoice = {},
-                    // Both are for a reader who has scrolled away from the
-                    // voice. This page follows the voice itself and never
-                    // reports being away, so the narration would never draw
-                    // them; saying so with null beats a callback that cannot
-                    // run. Reading from here is the menu's Read aloud.
-                    onReadFromHere = null,
+                    controls = controls,
+                    away = awayFromVoice,
+                    onReturnToVoice = returnToVoice,
+                    onReadFromHere = { scope.launch { narrateFromVisible() } },
                     modifier = modifier,
                     start = { place, translation -> scope.launch { narrateFrom(place, translation) } },
                 )
             },
+            readAloudConfigured = readAloudConfigured,
+            onReaderScroll = { if (listeningPlaying) followDetached = true },
+            onPage = { pageWeb = it },
             onDeleteBook = { deleteConfirm = true },
             onOpenImage = { src, alt -> viewedImage = openImage(src, alt, assetDir) },
             onAction = { action ->
@@ -665,13 +790,29 @@ class MdReaderActivity : ComponentActivity() {
                         selected?.let { showTranslation = it }
                         selected = null
                     }
+                    MdSelectionAction.ReadAloud -> {
+                        val ref = if (selectedRef.hasQuote) selectedRef else selectedRef.copy(highlight = selected.orEmpty())
+                        val chapterId = current?.chapterId
+                        selected = null
+                        if (chapterId != null) {
+                            scope.launch { narrateFromRef(chapterId, ref) }
+                        }
+                    }
                     MdSelectionAction.Explain -> {
                         val text = selected
                         if (text != null && current != null) {
                             // The whole chapter is the context: Markdown has no
                             // per-paragraph position, and a document's chapter is
-                            // what the passage's meaning leans on.
-                            explainer.ask(text, current.markdown)
+                            // what the passage's meaning leans on. Whatever earlier
+                            // chapters said about it goes along, labelled.
+                            explainer.ask(
+                                text,
+                                current.markdown,
+                                chapterId = current.chapterId,
+                                related = contextIndex
+                                    ?.related(text, beforeChapter = current.orderSort + 1)
+                                    .orEmpty(),
+                            )
                             explainAnchor = selectedAnchor
                             explainRef = selectedRef
                             showExplanation = true
@@ -868,6 +1009,7 @@ class MdReaderActivity : ComponentActivity() {
                         }
                     }
                 },
+                onAskQuestion = explainer::askQuestion,
             )
         }
 
@@ -899,16 +1041,6 @@ class MdReaderActivity : ComponentActivity() {
             )
         }
 
-        if (showRecap) {
-            MdRecapSheet(
-                recap = recap,
-                onDismiss = { showRecap = false },
-                onCopy = { text ->
-                    getSystemService(ClipboardManager::class.java)
-                        ?.setPrimaryClip(ClipData.newPlainText(null, text))
-                },
-            )
-        }
 
         // Everything that moves the reader around the book: contents, bookmarks,
         // highlights and notes, in one screen with four tabs — the same shape as

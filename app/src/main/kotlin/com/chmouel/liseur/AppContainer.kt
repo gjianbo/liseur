@@ -199,6 +199,10 @@ class AppContainer(
     val mdAnnotations: com.chmouel.liseur.data.markdown.MdAnnotationRepository by lazy {
         com.chmouel.liseur.data.markdown.MdAnnotationRepository(mdDatabase)
     }
+    /** Where the reader's explanations are kept, so a passage is explained once. */
+    val mdExplainAnswers: com.chmouel.liseur.data.markdown.MdExplainAnswers by lazy {
+        com.chmouel.liseur.data.markdown.MdExplainAnswers(mdDatabase.explainAnswers())
+    }
     /**
      * Builds the archive a Markdown book is uploaded as.
      *

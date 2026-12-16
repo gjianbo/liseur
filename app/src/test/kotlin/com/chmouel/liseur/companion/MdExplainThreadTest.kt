@@ -93,4 +93,31 @@ class MdExplainThreadTest {
         assertEquals(4, sent.size)
         assertEquals("a new answer", sent[2].content)
     }
+
+    @Test
+    fun aQuestionInTheReadersOwnWordsIsTheNextTurn() {
+        val thread = thread()
+        val asked = "why does this need a lock?"
+
+        val sent = thread.messages(asked)
+
+        assertEquals(asked, sent.last().content)
+        assertEquals("user", sent.last().role)
+        // The chapter was already sent by the first turn, so it is not here again.
+        assertFalse(sent.last().content.contains("<document>"))
+    }
+
+    @Test
+    fun aTypedQuestionKeepsWhatItAnswered() {
+        val thread = thread()
+        thread.followed("why does this need a lock?", "because two writers share it")
+        thread.followed("and on the second writer?", "it waits")
+
+        val sent = thread.messages("what about the third?")
+
+        // Both questions travel with their answers, in order, as a chat expects.
+        assertTrue(sent.any { it.content == "why does this need a lock?" })
+        assertTrue(sent.any { it.content == "because two writers share it" })
+        assertTrue(sent.any { it.content == "and on the second writer?" })
+    }
 }

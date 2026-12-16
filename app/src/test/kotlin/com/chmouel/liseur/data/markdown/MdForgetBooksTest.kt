@@ -116,6 +116,27 @@ class MdForgetBooksTest {
     }
 
     @Test
+    fun `a book's saved explanations go with it`() = runBlocking {
+        seed()
+        md.explainAnswers().save(
+            MdExplainAnswer(
+                bookId = "b1",
+                chapterId = "c1",
+                answerKey = "a key",
+                selection = "the passage",
+                answer = "what it means",
+                updatedAt = 1000,
+            ),
+        )
+
+        importer.forgetBooks(listOf(MdShelfBridge.urlFor("b1")))
+
+        // Answers are derived from the book like its marks are: a removed book
+        // must not leave answers about its text behind.
+        assertNull(md.explainAnswers().answer("b1", "c1", "a key"))
+    }
+
+    @Test
     fun `a directory outside our storage is not removed`() = runBlocking {
         // rootPath is data, and data can be wrong: a row edited to point at the
         // reader's own documents must not take them with it.

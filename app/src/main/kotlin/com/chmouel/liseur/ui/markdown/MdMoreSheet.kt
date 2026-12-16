@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.DeleteForever
-import androidx.compose.material.icons.outlined.Subject
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -66,7 +65,6 @@ internal fun MdMoreSheet(
     /** The scroll step in milliseconds: smaller is faster. */
     onSlower: () -> Unit,
     onFaster: () -> Unit,
-    onRecap: () -> Unit,
     onSearch: () -> Unit,
     onBookInfo: () -> Unit,
     onSettings: () -> Unit,
@@ -120,12 +118,6 @@ internal fun MdMoreSheet(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
                 Column {
-                    MdMoreRow(
-                        icon = Icons.Outlined.Subject,
-                        title = stringResource(R.string.md_recap_action),
-                        subtitle = stringResource(R.string.md_more_recap_detail),
-                        onClick = onRecap,
-                    )
                     MdMoreRow(
                         icon = Icons.Default.Search,
                         title = stringResource(R.string.reader_search),

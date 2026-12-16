@@ -23,6 +23,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 internal data class MdPagePosition(
     val chapterId: String,
@@ -294,6 +296,17 @@ internal class MdWebView(
 
     fun findText(text: String, occurrence: Int = 0) =
         view.evaluateJavascript("window.MD_FIND?.(${quoted(text)}, $occurrence)", null)
+
+    /** Whether the sentence [ref] names is on screen, answered on the main thread. */
+    fun spokenVisible(ref: MdAnchorRef, onResult: (Boolean) -> Unit) {
+        try {
+            view.evaluateJavascript(
+                "window.MD_SPEAK_VISIBLE ? window.MD_SPEAK_VISIBLE(${refJson(ref)}) : false",
+            ) { value -> onResult(value?.trim() == "true") }
+        } catch (_: Exception) {
+            onResult(false)
+        }
+    }
 
     fun clearSelection() = view.evaluateJavascript("window.getSelection()?.removeAllRanges()", null)
 
@@ -1174,6 +1187,21 @@ internal class MdWebView(
                 window.MD_SPEAK_CLEAR = function () {
                     if (window.CSS && CSS.highlights) CSS.highlights.delete('md-speech');
                 };
+                window.MD_SPEAK_VISIBLE = function (ref) {
+                    if (!ref) return false;
+                    var range = rangeFor('', ref.selector, ref.before, ref.highlight, ref.after);
+                    if (!range) return false;
+                    try {
+                        var rects = range.getClientRects();
+                        for (var i = 0; i < rects.length; i++) {
+                            var rect = rects[i];
+                            if (rect.width > 0 && rect.height > 0 && rect.bottom > 0 &&
+                                rect.top < window.innerHeight && rect.right > 0 &&
+                                rect.left < window.innerWidth) return true;
+                        }
+                    } catch (e) {}
+                    return false;
+                };
                 document.addEventListener('selectionchange', function () {
                     var selection = window.getSelection();
                     if (!selection || selection.isCollapsed || !selection.rangeCount) {
@@ -1343,3 +1371,7 @@ internal class MdWebView(
         """
     }
 }
+
+/** Suspends until the page says whether [ref] is on screen. */
+internal suspend fun MdWebView.spokenVisibleAwait(ref: MdAnchorRef): Boolean =
+    suspendCancellableCoroutine { cont -> spokenVisible(ref) { if (cont.isActive) cont.resume(it) } }

@@ -97,6 +97,7 @@ sealed interface MdSelectionAction {
     data class Highlight(val tint: com.chmouel.liseur.reader.annotations.HighlightTint) : MdSelectionAction
     data object Translate : MdSelectionAction
     data object Explain : MdSelectionAction
+    data object ReadAloud : MdSelectionAction
     data object Dictionary : MdSelectionAction
     /** The bar was dismissed without picking an action (tap outside). */
     data object Dismiss : MdSelectionAction

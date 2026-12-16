@@ -7,28 +7,43 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chmouel.liseur.R
@@ -52,6 +67,7 @@ fun MdExplainSheet(
     onDismiss: () -> Unit,
     onCopy: (String) -> Unit,
     onSaveNote: (String) -> Unit,
+    onAskQuestion: (String) -> Unit,
 ) {
     val panel by explainer.panel.collectAsState()
     MdAnswerSheet(
@@ -64,6 +80,7 @@ fun MdExplainSheet(
         onCopy = onCopy,
         onSaveNote = onSaveNote,
         onFollowUp = explainer::followUp,
+        onAskQuestion = onAskQuestion,
     )
 }
 
@@ -87,13 +104,26 @@ internal fun MdAnswerSheet(
     onCopy: (String) -> Unit,
     onSaveNote: ((String) -> Unit)? = null,
     onFollowUp: ((MdFollowUp) -> Unit)? = null,
+    onAskQuestion: ((String) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val blocks = panel?.blocks.orEmpty().filter { it.isNotBlank() }
-    val answer = blocks.joinToString("\n\n")
+    // A question keeps its place before the answer starts arriving: dropping the
+    // empty block would hide what the reader just asked until the first token.
+    val blocks = panel?.blocks.orEmpty().filter { it.text.isNotBlank() || it.question.isNotBlank() }
+    val answer = blocks.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n")
     val idle = panel != null && !panel.busy && panel.view != MdExplainView.Setup
-    val canAsk = idle && onFollowUp != null && blocks.isNotEmpty()
+    // The chips and the field stay in place while an answer streams, greyed out:
+    // removing them would move the sheet under the reader's thumb mid-answer.
+    val canAsk = panel != null && panel.view != MdExplainView.Setup && blocks.isNotEmpty()
     val canKeep = idle && answer.isNotBlank()
+    val scroll = rememberScrollState()
+    // A chip or a question appends below what the reader was reading, so the new
+    // answer is off screen until it is scrolled to: asking and reading nothing
+    // would look like the tap did not take.
+    LaunchedEffect(blocks.size) {
+        withFrameNanos { }
+        scroll.animateScrollTo(scroll.maxValue)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -104,7 +134,10 @@ internal fun MdAnswerSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 200.dp, max = 560.dp)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
+                // The field is at the bottom of the sheet, which is where the
+                // keyboard arrives: without this it opens over the question.
+                .imePadding()
                 .padding(horizontal = 24.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -118,13 +151,16 @@ internal fun MdAnswerSheet(
                 }
             } else {
                 blocks.forEach { block ->
-                    SelectionContainer {
-                        Text(
-                            text = block,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.2f,
-                            ),
-                        )
+                    if (block.question.isNotBlank()) Question(block.question)
+                    if (block.text.isNotBlank()) {
+                        SelectionContainer {
+                            Text(
+                                text = block.text,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.2f,
+                                ),
+                            )
+                        }
                     }
                 }
                 (panel?.view as? MdExplainView.Failed)?.let { Failed(it, onRetry = onRetry) }
@@ -138,10 +174,14 @@ internal fun MdAnswerSheet(
                     MdFollowUp.entries.forEach { kind ->
                         AssistChip(
                             onClick = { onFollowUp?.invoke(kind) },
+                            enabled = idle,
                             label = { Text(stringResource(kind.label())) },
                         )
                     }
                 }
+                // The chips are the questions nearly every reader has; this is
+                // the one they actually have, in their own words.
+                onAskQuestion?.let { AskRow(onSend = it, enabled = idle) }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -177,6 +217,52 @@ private fun Selection(text: String) {
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
+}
+
+/** What the reader asked in their own words, above the answer it produced. */
+@Composable
+private fun Question(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.primary,
+    )
+}
+
+/** One line to type a question on, sent by the keyboard or the button. */
+@Composable
+private fun AskRow(onSend: (String) -> Unit, enabled: Boolean) {
+    var draft by remember { mutableStateOf("") }
+    val send = {
+        val text = draft.trim()
+        if (enabled && text.isNotEmpty()) {
+            onSend(text)
+            draft = ""
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            modifier = Modifier.weight(1f),
+            enabled = enabled,
+            placeholder = { Text(stringResource(R.string.md_explain_ask_hint)) },
+            textStyle = MaterialTheme.typography.bodyMedium,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { send() }),
+        )
+        FilledIconButton(onClick = send, enabled = enabled && draft.isNotBlank()) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.Send,
+                contentDescription = stringResource(R.string.md_explain_ask_send),
+            )
+        }
+    }
 }
 
 @Composable

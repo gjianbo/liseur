@@ -104,7 +104,6 @@ import com.chmouel.liseur.ui.LocalEInk
 /** Actions the selection bar can carry that this reader has no answer for. */
 private val UNSUPPORTED = listOf(
     SelectionAction.SAVE_VOCABULARY,
-    SelectionAction.READ_ALOUD,
     SelectionAction.CITATION,
     SelectionAction.OPEN_WITH,
     SelectionAction.WEB_SEARCH,
@@ -192,16 +191,22 @@ internal fun MdReaderScreen(
     /** Reads the chapter aloud, and on through the book. */
     onReadAloud: () -> Unit,
     /**
-     * The narration's controls, drawn above the footer while the voice is on
-     * this page. A slot so this screen stays out of the shared narration's
-     * types, the way the dictionary's action already is.
+     * The narration's player, drawn over the page: its cards whether the chrome
+     * is up or not, its controls only with the chrome. A slot so this screen
+     * stays out of the shared narration's types, the way the dictionary's
+     * action already is.
      */
-    readAloudPlayer: @Composable (Modifier) -> Unit = {},
+    readAloudPlayer: @Composable (Modifier, Boolean) -> Unit = { _, _ -> },
+    /** Whether the narration is set up, so a selection can read aloud from the chosen words. */
+    readAloudConfigured: Boolean = false,
+    /** A drag, a scrubber move: the reader took the page, so the voice stops following it. */
+    onReaderScroll: () -> Unit = {},
+    /** The live page, for the narration's questions about what is on screen. */
+    onPage: (MdWebView?) -> Unit = {},
     onDeleteBook: () -> Unit,
     /** A tapped picture, by its source in the page and its alternative text. */
     onOpenImage: (String, String) -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenRecap: () -> Unit,
     /** How far through the chapter on screen, 0..1. */
     chapterProgress: Float,
     onAction: (MdSelectionAction) -> Unit,
@@ -221,6 +226,7 @@ internal fun MdReaderScreen(
     ImmersiveMode(hideSystemBars = !chrome)
     // The footer's slider moves the page, and only the page can: it is built below.
     val seek = remember { mutableStateOf<((Float) -> Unit)?>(null) }
+    val latestReaderScroll by rememberUpdatedState(onReaderScroll)
     BackHandler(auto > 0) { auto = 0 }
 
     // The turn: the chapter being left is photographed and carried off the
@@ -349,6 +355,9 @@ internal fun MdReaderScreen(
             val currentAction by rememberUpdatedState(onAction)
             val currentLink by rememberUpdatedState(onSelectChapter)
             val positionChanged by rememberUpdatedState(onPosition)
+            val latestPage by rememberUpdatedState(onPage)
+            val touchSlop = remember { android.view.ViewConfiguration.get(context).scaledTouchSlop }
+            val touchStart = remember { floatArrayOf(0f, 0f) }
             var renderer by remember { mutableIntStateOf(0) }
             key(renderer) {
                 val web = remember(context) {
@@ -379,6 +388,7 @@ internal fun MdReaderScreen(
                     ).also { built ->
                         turnWeb = built
                         seek.value = { fraction -> built.scrollToFraction(fraction.toDouble()) }
+                        latestPage(built)
                     }
                 }
                 val onTouch = rememberUpdatedState { if (auto > 0) auto = 0 }
@@ -398,7 +408,18 @@ internal fun MdReaderScreen(
                         factory = {
                             web.view.apply {
                                 setOnTouchListener { _, event ->
-                                    if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) onTouch.value()
+                                    when (event.actionMasked) {
+                                        android.view.MotionEvent.ACTION_DOWN -> {
+                                            onTouch.value()
+                                            touchStart[0] = event.x
+                                            touchStart[1] = event.y
+                                        }
+                                        android.view.MotionEvent.ACTION_MOVE -> {
+                                            val dx = kotlin.math.abs(event.x - touchStart[0])
+                                            val dy = kotlin.math.abs(event.y - touchStart[1])
+                                            if (dx > touchSlop || dy > touchSlop) latestReaderScroll()
+                                        }
+                                    }
                                     turnHoldsPage.value
                                 }
                             }
@@ -439,7 +460,9 @@ internal fun MdReaderScreen(
                         if (event == Lifecycle.Event.ON_PAUSE) web.checkpoint()
                     }
                     lifecycle.addObserver(observer)
-                    onDispose { lifecycle.removeObserver(observer) }
+                    onDispose {
+                        lifecycle.removeObserver(observer)
+                    }
                 }
                 DisposableEffect(auto > 0) {
                     val window = (context as? android.app.Activity)?.window
@@ -547,6 +570,9 @@ internal fun MdReaderScreen(
                             onCopy = { run(MdSelectionAction.Copy) },
                             onTranslate = { run(MdSelectionAction.Translate) },
                             onCompanion = { run(MdSelectionAction.Explain) },
+                            onReadAloud = if (readAloudConfigured) {
+                                { run(MdSelectionAction.ReadAloud) }
+                            } else null,
                             layout = layout,
                         ),
                         activeTint = null,
@@ -653,17 +679,25 @@ internal fun MdReaderScreen(
             Column {
                 // Above the footer, so a reader who paused finds play
                 // where they left it, as the EPUB reader does.
-                readAloudPlayer(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+                readAloudPlayer(Modifier.fillMaxWidth().padding(horizontal = 12.dp), true)
                 MdReaderScrubber(
                     state = state,
                     chapterProgress = chapterProgress,
                     footerFields = footerFields,
-                    onSeekFraction = { fraction -> seek.value?.invoke(fraction) },
+                    onSeekFraction = { fraction -> latestReaderScroll(); seek.value?.invoke(fraction) },
                     onSelectChapter = onSelectChapter,
                     onChapterTurn = { forward -> beginTurn(forward) },
                     onGoTo = { onOpenContents() },
                 )
             }
+        }
+        // With the chrome down the player's cards (a problem, a wait) still
+        // show, as the EPUB reader's do; only its controls wait for the chrome.
+        if (!chrome) {
+            readAloudPlayer(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 12.dp),
+                false,
+            )
         }
     }
     if (menuOpen) {
@@ -672,7 +706,6 @@ internal fun MdReaderScreen(
             onAutoScroll = { on -> auto = if (on) 42 else 0 },
             onSlower = { auto = (auto - 15).coerceAtLeast(15) },
             onFaster = { auto = (auto + 15).coerceAtMost(180) },
-            onRecap = { menuOpen = false; onOpenRecap() },
             onSearch = { menuOpen = false; onOpenSearch() },
             onBookInfo = { menuOpen = false; onOpenBookInfo() },
             onReadAloud = { menuOpen = false; onReadAloud() },

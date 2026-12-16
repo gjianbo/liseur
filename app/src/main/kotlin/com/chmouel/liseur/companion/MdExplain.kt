@@ -38,15 +38,31 @@ sealed interface MdExplainView {
  */
 data class MdExplainPanel(
     val selection: String,
-    val blocks: List<String> = emptyList(),
+    val blocks: List<MdExplainBlock> = emptyList(),
     val view: MdExplainView = MdExplainView.Working,
 ) {
     /** The answer itself, which is what a follow-up rewrites. */
-    val answer: String get() = blocks.firstOrNull().orEmpty()
+    val answer: String get() = blocks.firstOrNull()?.text.orEmpty()
 
     /** True while a request runs, so the sheet can hold its buttons. */
     val busy: Boolean get() = view == MdExplainView.Working
+
+    /** The block being written, set to [text]: streaming into it, or settling it. */
+    fun replacingLast(text: String, view: MdExplainView = this.view): MdExplainPanel {
+        val tail = (blocks.lastOrNull() ?: MdExplainBlock("")).copy(text = text)
+        return copy(blocks = blocks.dropLast(1) + tail, view = view)
+    }
 }
+
+/**
+ * One block of an answer, and the question it answers.
+ *
+ * [question] is blank for the answer to the selected passage, which the sheet
+ * already shows above it, and for the three chips, whose labels say what they
+ * asked. A question the reader typed is shown, because an answer with nothing
+ * above it reads as if it answered the passage.
+ */
+data class MdExplainBlock(val text: String, val question: String = "")
 
 /**
  * What a partially streamed answer shows, or null when it shows nothing yet.
@@ -95,11 +111,20 @@ internal class MdExplainThread {
 
     /** The turns a follow-up sends: the first exchange, then the ones since. */
     fun messages(kind: MdFollowUp): List<ChatMessage> =
-        first + history() + MdExplainPrompt.followUp(kind)
+        messages(kind.instruction)
+
+    /** The turns any ask sends, whether a chip or a question the reader typed. */
+    fun messages(instruction: String): List<ChatMessage> =
+        first + history() + ChatMessage("user", instruction)
 
     /** Records a follow-up and what it answered, dropping the oldest turn first. */
     fun followed(kind: MdFollowUp, text: String) {
-        turns = (turns + (kind.instruction to text)).takeLast(MAX_TURNS)
+        followed(kind.instruction, text)
+    }
+
+    /** Records any ask and what it answered, dropping the oldest turn first. */
+    fun followed(instruction: String, text: String) {
+        turns = (turns + (instruction to text)).takeLast(MAX_TURNS)
     }
 
     private fun history(): List<ChatMessage> = buildList {
@@ -116,7 +141,7 @@ internal class MdExplainThread {
          * one passage, not a chat: beyond a few rewrites the chapter context has
          * been squeezed out of the window and the turns only cost tokens.
          */
-        const val MAX_TURNS = 4
+        const val MAX_TURNS = 8
     }
 }
 
@@ -135,6 +160,10 @@ internal class MdExplainThread {
 class MdExplainer(
     private val scope: CoroutineScope,
     private val server: CompanionServer,
+    /** The book these passages belong to, which is how an answer is found again. */
+    private val bookId: String = "",
+    /** Where answers already paid for are kept; null asks the model every time. */
+    private val store: MdExplainStore? = null,
 ) {
     private val _panel = MutableStateFlow<MdExplainPanel?>(null)
     val panel: StateFlow<MdExplainPanel?> = _panel.asStateFlow()
@@ -143,59 +172,92 @@ class MdExplainer(
     @Volatile private var turn = 0
 
     /** The passage and its chapter, kept so [retry] can ask the first question again. */
-    private var asked: Pair<String, String>? = null
+    private var asked: MdAsked? = null
 
     /** The conversation: the chapter is sent by its first turn, never again. */
     private val thread = MdExplainThread()
 
-    /** What [retry] asks again: null for the first question, else the follow-up. */
-    private var lastKind: MdFollowUp? = null
+    /** What [retry] asks again: null for the first question, else the last ask. */
+    private var lastAsk: MdAsk? = null
 
     /** The blocks to put back if the request in flight fails. */
-    private var before: List<String> = emptyList()
+    private var before: List<MdExplainBlock> = emptyList()
 
     /** Explains [selection] with the chapter [document] as its context. */
-    fun ask(selection: String, document: String) {
+    fun ask(
+        selection: String,
+        document: String,
+        chapterId: String = "",
+        /** Passages of earlier chapters that bear on the selection; empty when none matched. */
+        related: List<MdRelated> = emptyList(),
+    ) {
         val picked = selection.trim()
         if (picked.isEmpty()) return
         job?.cancel()
-        asked = picked to document
-        lastKind = null
+        val question = MdAsked(picked, document, chapterId, related)
+        asked = question
+        lastAsk = null
         before = emptyList()
-        _panel.value = MdExplainPanel(picked, blocks = listOf(""), view = MdExplainView.Working)
+        _panel.value = MdExplainPanel(picked, blocks = listOf(MdExplainBlock("")), view = MdExplainView.Working)
         val current = ++turn
-        job = scope.launch { askFirst(current, picked, document) }
+        job = scope.launch { askFirst(current, question) }
     }
 
     /** Continues the conversation: rewrites the answer, or adds to it. */
     fun followUp(kind: MdFollowUp) {
+        send(MdAsk(kind.instruction, question = "", replaces = kind.replaces))
+    }
+
+    /**
+     * Asks the reader's own question about the passage, and adds the answer below.
+     *
+     * The question is a turn of the same conversation, so the chapter the first
+     * answer was given stays in context and is not sent again. It appends rather
+     * than replaces: the answer it joins is what the reader was reading when the
+     * question came to them.
+     */
+    fun askQuestion(question: String) {
+        val text = question.trim()
+        if (text.isEmpty()) return
+        send(MdAsk(text, question = text, replaces = false))
+    }
+
+    /** Sends one ask over the conversation that is already open. */
+    private fun send(ask: MdAsk) {
         val panel = _panel.value ?: return
         if (!thread.started || panel.busy) return
         val previous = thread.previous
         if (previous.isBlank()) return
         job?.cancel()
-        lastKind = kind
+        lastAsk = ask
         before = panel.blocks
         // An empty block is opened at the end and filled as the answer streams:
         // replacing drops the old answer, appending keeps it above the new one.
-        val base = if (kind.replaces) emptyList() else panel.blocks
-        _panel.value = panel.copy(blocks = base + "", view = MdExplainView.Working)
+        val base = if (ask.replaces) emptyList() else panel.blocks
+        _panel.value = panel.copy(
+            blocks = base + MdExplainBlock("", ask.question),
+            view = MdExplainView.Working,
+        )
         val current = ++turn
-        job = scope.launch { askFollowUp(current, kind, previous) }
+        job = scope.launch { askFollowUp(current, ask.instruction) }
     }
 
     fun retry() {
-        val kind = lastKind
-        if (kind != null) {
-            followUp(kind)
+        val ask = lastAsk
+        if (ask != null) {
+            send(ask)
             return
         }
-        val (selection, document) = asked ?: return
+        val question = asked ?: return
         job?.cancel()
         before = emptyList()
-        _panel.value = MdExplainPanel(selection, blocks = listOf(""), view = MdExplainView.Working)
+        _panel.value = MdExplainPanel(
+            question.selection,
+            blocks = listOf(MdExplainBlock("")),
+            view = MdExplainView.Working,
+        )
         val current = ++turn
-        job = scope.launch { askFirst(current, selection, document) }
+        job = scope.launch { askFirst(current, question) }
     }
 
     fun close() {
@@ -204,7 +266,7 @@ class MdExplainer(
         _panel.value = null
     }
 
-    private suspend fun askFirst(current: Int, selection: String, document: String) {
+    private suspend fun askFirst(current: Int, question: MdAsked) {
         var chosen: CompanionChoice? = null
         var requests = 0
         try {
@@ -214,8 +276,27 @@ class MdExplainer(
                 return
             }
             val detail = server.detail.firstOrNull() ?: CompanionDetail.NORMAL
-            val questions = MdExplainPrompt.messages(selection, document, detail)
+            val questions = MdExplainPrompt.messages(
+                question.selection,
+                question.document,
+                detail,
+                question.related,
+            )
             thread.start(questions)
+            val key = explainCacheKey(question.selection, chosen.model, detail, question.related)
+            // A cache that cannot answer is not a failure: the request below is
+            // what the reader asked for, and a database problem must not stand
+            // between them and the answer.
+            val kept = runCatching { store?.answer(bookId, question.chapterId, key) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            if (kept != null) {
+                // Asking again is asking what was already answered: the chapter
+                // stays where it was, and the follow-ups continue from it.
+                thread.answered(kept)
+                settle(current, kept)
+                return
+            }
             val reply = server.streamReply(
                 chosen,
                 questions,
@@ -225,6 +306,9 @@ class MdExplainer(
             val answer = cleaned(reply)
             thread.answered(answer)
             settle(current, answer)
+            // Kept after the answer is on screen, and never allowed to fail it:
+            // the reader has their explanation either way.
+            runCatching { store?.save(bookId, question.chapterId, key, question.selection, answer) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: TranslationError.NotSetUp) {
@@ -234,7 +318,7 @@ class MdExplainer(
         }
     }
 
-    private suspend fun askFollowUp(current: Int, kind: MdFollowUp, previous: String) {
+    private suspend fun askFollowUp(current: Int, instruction: String) {
         var chosen: CompanionChoice? = null
         var requests = 0
         try {
@@ -245,12 +329,12 @@ class MdExplainer(
             }
             val reply = server.streamReply(
                 chosen,
-                thread.messages(kind),
+                thread.messages(instruction),
                 beforeRequest = { requests++ },
                 onPartial = { partial -> stream(current, partial) },
             )
             val answer = cleaned(reply)
-            thread.followed(kind, answer)
+            thread.followed(instruction, answer)
             settle(current, answer)
         } catch (e: CancellationException) {
             throw e
@@ -272,22 +356,12 @@ class MdExplainer(
 
     private fun stream(current: Int, partial: String) {
         val shown = explainPartial(partial) ?: return
-        _panel.update { panel ->
-            if (current != turn || panel == null) {
-                panel
-            } else {
-                panel.copy(blocks = panel.blocks.dropLast(1) + shown, view = MdExplainView.Working)
-            }
-        }
+        _panel.update { panel -> if (current == turn && panel != null) panel.replacingLast(shown) else panel }
     }
 
     private fun settle(current: Int, answer: String) {
         _panel.update { panel ->
-            if (current != turn || panel == null) {
-                panel
-            } else {
-                panel.copy(blocks = panel.blocks.dropLast(1) + answer, view = MdExplainView.Idle)
-            }
+            if (current == turn && panel != null) panel.replacingLast(answer, MdExplainView.Idle) else panel
         }
     }
 
@@ -296,7 +370,7 @@ class MdExplainer(
         error: Exception,
         chosen: CompanionChoice?,
         requests: Int,
-        restore: List<String>,
+        restore: List<MdExplainBlock>,
     ) {
         Log.w(TAG, "Markdown explanation failed: ${error.javaClass.simpleName}")
         val failure = CompanionError.failureOf(error)
@@ -320,3 +394,17 @@ class MdExplainer(
         const val TAG = "MdExplainer"
     }
 }
+
+/**
+ * One ask over an open conversation: what to send, the question to show above
+ * its answer, and whether it rewrites the block on screen or joins it.
+ */
+private data class MdAsk(val instruction: String, val question: String, val replaces: Boolean)
+
+/** The first question: the passage, its chapter, the chapter's id, and any earlier passage. */
+private data class MdAsked(
+    val selection: String,
+    val document: String,
+    val chapterId: String,
+    val related: List<MdRelated>,
+)

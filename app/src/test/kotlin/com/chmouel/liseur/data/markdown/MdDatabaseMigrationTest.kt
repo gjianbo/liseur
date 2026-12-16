@@ -155,6 +155,29 @@ class MdDatabaseMigrationTest {
         }
     }
 
+    /**
+     * The upgrade that brings the answer cache.
+     *
+     * One new table and nothing touched. It starts empty on purpose: a passage
+     * explained before this upgrade is explained again the first time it is
+     * reopened, which is what the reader would have got anyway.
+     */
+    @Test
+    fun `the answer cache arrives empty and keeps the library`() {
+        helper.createDatabase(TEST_DB, 6).use { old -> book(old) }
+
+        helper.runMigrationsAndValidate(TEST_DB, 7, true, *MdDatabase.MIGRATIONS).use { db ->
+            db.query("SELECT title FROM md_book WHERE book_id = 'b1'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("A book", it.getString(0))
+            }
+            db.query("SELECT COUNT(*) FROM md_explain_answer").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+    }
+
     private companion object {
         const val TEST_DB = "mdbooks-migration-test.db"
     }

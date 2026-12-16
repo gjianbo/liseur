@@ -1893,9 +1893,7 @@
     <string name="companion_action">Спросить помощника</string>
     <string name="md_explain_action">Объяснение ИИ</string>
     <string name="md_explain_loading">Читаю эту главу…</string>
-    <string name="md_recap_action">Краткий пересказ главы</string>
     <string name="md_chapter_of">Глава %1$d из %2$d</string>
-    <string name="md_more_recap_detail">О чём была эта глава</string>
     <string name="md_more_delete">Удалить эту книгу</string>
     <string name="md_more_read_aloud_detail">Читает отсюда до конца книги</string>
     <string name="md_read_aloud_unavailable">Эту книгу пока нельзя прочитать вслух</string>
@@ -1907,6 +1905,8 @@
     <string name="md_explain_plainer">Проще</string>
     <string name="md_explain_example">Пример</string>
     <string name="md_explain_shorter">Короче</string>
+    <string name="md_explain_ask_hint">Спросить об этом фрагменте</string>
+    <string name="md_explain_ask_send">Отправить вопрос</string>
     <string name="md_explain_copy">Копировать</string>
     <string name="md_highlight_saved">Выделено</string>
     <string name="md_bookmark_updated">Закладка обновлена</string>

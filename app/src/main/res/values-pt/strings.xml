@@ -1811,9 +1811,7 @@
     <string name="companion_action">Perguntar ao assistente</string>
     <string name="md_explain_action">Explicação com IA</string>
     <string name="md_explain_loading">Lendo este capítulo…</string>
-    <string name="md_recap_action">Resumo do capítulo</string>
     <string name="md_chapter_of">Capítulo %1$d de %2$d</string>
-    <string name="md_more_recap_detail">O que este capítulo disse</string>
     <string name="md_more_delete">Remover este livro</string>
     <string name="md_more_read_aloud_detail">Lê daqui até ao fim do livro</string>
     <string name="md_read_aloud_unavailable">Este livro ainda não pode ser lido em voz alta</string>
@@ -1825,6 +1823,8 @@
     <string name="md_explain_plainer">Mais simples</string>
     <string name="md_explain_example">Exemplo</string>
     <string name="md_explain_shorter">Mais curto</string>
+    <string name="md_explain_ask_hint">Perguntar sobre esta passagem</string>
+    <string name="md_explain_ask_send">Enviar pergunta</string>
     <string name="md_explain_copy">Copiar</string>
     <string name="md_highlight_saved">Realçado</string>
     <string name="md_bookmark_updated">Marcador atualizado</string>

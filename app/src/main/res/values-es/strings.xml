@@ -1755,9 +1755,7 @@
     <string name="companion_action">Preguntar al compañero</string>
     <string name="md_explain_action">Explicación con IA</string>
     <string name="md_explain_loading">Leyendo este capítulo…</string>
-    <string name="md_recap_action">Resumen del capítulo</string>
     <string name="md_chapter_of">Capítulo %1$d de %2$d</string>
-    <string name="md_more_recap_detail">Qué dijo este capítulo</string>
     <string name="md_more_delete">Eliminar este libro</string>
     <string name="md_more_read_aloud_detail">Lee desde aquí hasta el final del libro</string>
     <string name="md_read_aloud_unavailable">Este libro aún no se puede leer en voz alta</string>
@@ -1769,6 +1767,8 @@
     <string name="md_explain_plainer">Más sencillo</string>
     <string name="md_explain_example">Ejemplo</string>
     <string name="md_explain_shorter">Más corto</string>
+    <string name="md_explain_ask_hint">Preguntar sobre este pasaje</string>
+    <string name="md_explain_ask_send">Enviar pregunta</string>
     <string name="md_explain_copy">Copiar</string>
     <string name="md_highlight_saved">Resaltado</string>
     <string name="md_bookmark_updated">Marcador actualizado</string>
