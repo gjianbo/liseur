@@ -117,6 +117,17 @@ class MlKitTranslationTest {
     }
 
     @Test
+    fun `the built-in English model is ready without being listed as downloaded`() = runBlocking {
+        // getDownloadedModels() lists remote models only; English ships in the
+        // SDK. A Chinese book translating into it must not be told to download.
+        val engine = FakeEngine(mutableSetOf("zh"))
+        val service = MlKitTranslationService(engine, onWifi = { true })
+        assertEquals(PairState.Ready, service.targets("zh-Hans")["en"])
+        assertEquals("[zh>en] 你好", service.translate("你好", "zh-Hans", "en"))
+        assertEquals(0, engine.downloads)
+    }
+
+    @Test
     fun `a download makes the pair ready`() = runBlocking {
         val engine = FakeEngine(mutableSetOf("en"))
         val service = MlKitTranslationService(engine, onWifi = { true })

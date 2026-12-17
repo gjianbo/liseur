@@ -135,7 +135,11 @@ internal class MlKitTranslationService(
         } catch (e: TranslationError) {
             codes
         }
-        return MlKitLanguages.targets(codes, have, source)
+        // English ships inside ML Kit, so getDownloadedModels() does not list
+        // it; counting it as present is what lets a Chinese document translate
+        // into the built-in English model, and a Chinese model translate
+        // English into Chinese.
+        return MlKitLanguages.targets(codes, have + BUILT_IN, source)
     }
 
     override suspend fun sources(): Set<String> = MlKitLanguages.sources(codes)
@@ -189,7 +193,9 @@ internal class MlKitTranslationService(
     /** The ML Kit pair for [source] into [target], once both models are on the phone. Never downloads. */
     private suspend fun ready(source: String?, target: String): Pair<String, String> {
         val pair = MlKitLanguages.pair(codes, source, target) ?: throw TranslationError.Unsupported()
-        val have = downloaded()
+        // English is built into ML Kit and never appears in the downloaded
+        // list; treat it as present so the built-in model is usable.
+        val have = downloaded() + BUILT_IN
         if (pair.first !in have || pair.second !in have) throw TranslationError.NotDownloaded()
         return pair
     }
