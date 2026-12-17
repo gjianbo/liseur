@@ -38,6 +38,10 @@ own way when the host is one of its three, exactly as Gradium is
   key: a blank model or voice is `mimo-v2.5-tts` / `mimo_default`, and the
   provider counts as configured on its address, not on a saved model and
   voice.
+- MiMo synthesis has a 15–45 second whole-call timeout, scaled by input
+  length. A stalled call releases the serial synthesis slot and reports a
+  network error to the existing retry policy (ADR 0054). Model-list calls
+  and other speech providers retain their own timeouts.
 - 401/403 is a refused key, 429 a rate limit, a body naming the voice a
   missing voice; a 404 on the model list is a server that answered, so the
   key check still passes there.

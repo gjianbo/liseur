@@ -32,8 +32,8 @@ that menu. It goes.
 ### A question the reader types
 
 Under the three buttons, one line to type on. It is a turn of the same
-conversation: the chapter stays where the first answer left it and is never
-resent, and the answer *appends* rather than replaces, because the answer it
+conversation: only the first request carries chapter context. Follow-ups
+carry the selection and recent turns, and the answer *appends* rather than replaces, because the answer it
 joins is what the reader was reading when the question came to them. The
 question is shown above its answer — an answer with nothing above it reads as
 if it explained the passage.
@@ -46,7 +46,7 @@ replaces.
 ### An answer already paid for is kept
 
 `md_explain_answer` in `mdbooks.db` (version 7), keyed by book, chapter and a
-SHA-256 of the passage, the model and the answer length. It cascades with its
+SHA-256 of the service, server, model and exact opening messages. It cascades with its
 book like every other derived table, and is not backed up or synced.
 
 The read happens before the request: a hit fills the panel and starts the
@@ -90,9 +90,7 @@ Indexing costs one pass over the book's text when a Markdown book opens. A
 technical book is megabytes of source; it runs on `Dispatchers.Default` and the
 index is dropped when the reader leaves the book.
 
-A kept answer is given to the reader as it was written. If the book changed
-under it, the answer is about text that is no longer there — accepted, because
-the passage is part of the key and a changed passage misses.
+A change to the provider or to text included in the opening messages invalidates the cache key.
 
 ## Tests
 
@@ -146,8 +144,9 @@ Emulator (liseur_phone_api36), `hack/ai-stub --port 8790`, a three-chapter book:
   icon: the sheet opened with the answer, the three chips and the ask field.
 - Typed a question: it appeared above its answer at once, the chips and the
   field stayed in place but greyed, and the follow-up request was
-  `system, user(document), assistant, user(question)` — the chapter was not
-  sent again.
+  `system, user(document), assistant, user(question)`. That capture exposed a
+  replay of the chapter; the current follow-up replaces `user(document)` with
+  `user(selection)`.
 - Closing the sheet and selecting the same words again showed the answer with
   no request: the request count stayed put.
 - The request for that selection carried three `<related>` blocks — chapter 1's
@@ -174,3 +173,64 @@ What the device caught that the tests did not: the related labels said
 - `MdExplainThread.MAX_TURNS` is 8, not 4: a reader who asks five questions
   about one passage still has the first exchange in the window.
 
+## Follow-up: the label is on every screen
+
+The explain action shares the companion lookup's PersonSearch icon. On a phone
+it was drawn icon-only (`wide = screenWidthDp >= 600` gave it the word), so a
+reader who knew the EPUB reader's "ask companion" saw only that icon and took it
+for the lookup — the reader reported there was no "AI explain" in the bar at
+all. The action row scrolls (SelectionPopup wraps it in `horizontalScroll`), so
+the word costs nothing: the COMPANION action is `SelectionActionStyle.BOTH` on
+every screen and reads "AI explain" beside its icon.
+
+## Follow-up: AI explain requests no thinking
+
+A reader's request: AI explain should not make the model think first, always, not
+as a setting. Every explain request is now sent with `noThinking = true`; the
+server companion passes it to `OpenAiChatClient.chat(forceNoThinking = true)`,
+which climbs `Thinking.EVERYWHERE` — every field known to turn thinking off, for
+any host — on its own remembered rung. It covers the Chinese providers too
+(SiliconFlow and DashScope take `enable_thinking`, Ark takes a `thinking`
+block). Providers can ignore or reject these fields; the fallback sends no field.
+This does not opt normal translation requests into the explanation ladder.
+
+While a request is in flight and no answer text has arrived, the sheet shows a
+spinner, the words "Generating a reply…" (`md_explain_generating`) and
+placeholder lines. The passage is the question; the first request also includes bounded chapter context.
+
+
+## Follow-up: the AI explain action is a person-with-AI icon
+
+The Markdown selection bar shows the explain action as an icon-only button: a
+person outline beside the letters AI (`SelectionActionIcon.PERSON_AI`), with
+the `md_explain_action` string kept as its accessibility label. The word next
+to the icon is gone again, and the icon no longer borrows the EPUB companion
+lookup's PersonSearch (person plus magnifier) — that read as "look up a
+character", not "explain this passage". The icon is Markdown-only; the EPUB
+reader keeps its companion icon and label.
+
+## Follow-up: the EPUB reader opens the same explainer
+
+The reader asked for the EPUB reader to explain a selected passage the way the
+Markdown reader does. The same `MdExplainer`, prompt and sheet now serve both.
+
+- `SelectionAction.EXPLAIN` is the new bar entry — `SelectionActionIcon.PERSON_AI`,
+  icon-only by default — placed right after `COMPANION` so a saved layout gains
+  it before its first default successor. The Markdown reader keeps its COMPANION
+  slot as the explain action and hides EXPLAIN.
+- The document half for an EPUB is `epubChapterText(publication, place)`: the
+  content service's text elements for the file the selection sits in, stopping
+  at the next file. There is no `<related>` list: `MdContextIndex` reads
+  Markdown headings and code fences, which an EPUB chapter does not have.
+- No answer cache for EPUB: `md_explain_answer` lives in `mdbooks.db` and is
+  keyed by a Markdown book id. Every EPUB explain asks the model.
+- Save note goes through the companion's note path, as the companion sheet's
+  answers do.
+
+`EpubExplainContextTest` covers the chapter text; `SelectionActionLayoutTest`
+pins the default EXPLAIN entry.
+
+**Device check.** Emulator, the sample `en.epub`: long-pressed "anyone" → the
+selection bar showed the person-AI icon → the sheet opened on the selection,
+streamed an answer, the 更白话 chip rewrote it, and 保存为笔记 wrote a NOTE on
+the passage. The Markdown reader still shows a single AI 解释 icon.

@@ -282,6 +282,65 @@ the missing `LISEUR_*` secrets and the absent `release` environment.
 **Check.** Push a `v*` tag in the fork: Build release APK runs; Release is
 skipped.
 
+### 13. The EPUB selection bar carries the AI explain action
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/reader/annotations/SelectionActionLayout.kt` |
+| Where | `SelectionAction`, the entry between `COMPANION` and `SEARCH` |
+| Marker | `FORK(gjianbo/liseur)` comment above the line |
+
+`EXPLAIN("explain", SelectionActionIcon.PERSON_AI)` — an icon-only entry in the
+default bar.
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/reader/annotations/SelectionPopup.kt` |
+| Where | `SelectionActions.onExplain`; the `ActionButtons` callback and `SelectionAction.label` `when`s |
+| Marker | `FORK(gjianbo/liseur)` above the field |
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/reader/ReaderScreen.kt` |
+| Where | the `explainer`/`explainPanel` state after `effectScope`; `onExplain` in `selectionActionsFor`; the `MdExplainSheet` block after `CompanionPanelHost` |
+| Import | `com.chmouel.liseur.companion.MdExplainer`, `com.chmouel.liseur.companion.epubChapterText`, `com.chmouel.liseur.ui.markdown.MdExplainSheet` |
+| Marker | `FORK(gjianbo/liseur)` above the state |
+
+**Why.** The EPUB reader should explain a passage the way the Markdown reader
+does — same prompt, sheet, follow-ups and ask field — and the selection bar is
+where both readers offer it. `epubChapterText` reads the chapter from the
+content service; a Markdown chapter comes from `md_chapter.markdown`.
+
+**Check.** Select a passage in an EPUB, tap the person-AI icon: the same
+explain sheet opens with the chapter as context. The Markdown reader still
+shows one explain action (its COMPANION slot) and hides EXPLAIN.
+
+### 14. An EPUB passage gives translation a source when the book does not
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/reader/ReaderScreen.kt` |
+| Where | `translatePassage?.let`, the `declared = ...` argument of `translate.Sheet` |
+| Import | `com.chmouel.liseur.data.markdown.MdLanguage`, `com.chmouel.liseur.translate.TranslationLanguages` |
+| Marker | `FORK(gjianbo/liseur)` above the argument |
+
+The chapter is read once for the open sheet, and the argument starts from the
+passage's own script (`MdLanguage.translationSource`) with that chapter
+language behind it. It falls back to the declared list when the script cannot
+tell (Latin, or too short a selection).
+
+**Why.** A book with no `dc:language`, or with several, leaves the sheet no
+source. A server that detects language can cope, but a translation engine that
+expects a direction (the Tencent engine behind SiliconFlow, for one) is sent a
+source-less prompt and answers with the passage unchanged. The Markdown reader
+already derives its source from the selection; this gives EPUB the same
+starting point.
+
+**Check.** Select Chinese text in an EPUB whose `dc:language` is absent or
+lists several languages, translate it: the sheet shows a Chinese source and
+the translation follows. A Latin passage still asks for a source when the book
+declares none.
+
 ### Additional registrations
 
 | Upstream file | Registration | Check after a merge |
