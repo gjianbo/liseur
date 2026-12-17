@@ -136,9 +136,11 @@ internal fun TranslationSheet(
     val configured by remember(service) { service?.configured ?: kotlinx.coroutines.flow.flowOf(null) }
         .collectAsState(initial = null)
 
-    val book = remember(declared) { TranslationLanguages.source(declared) }
+    // Named apart from the `book` facts supplier below: this is the language
+    // the book declared, not a way to ask what the book says about itself.
+    val bookSource = remember(declared) { TranslationLanguages.source(declared) }
     var pickedSource by rememberSaveable { mutableStateOf<String?>(null) }
-    val source = pickedSource ?: book
+    val source = pickedSource ?: bookSource
     val target = stored?.let { TranslationLanguages.target(it.tag, ui) }
     var picking by rememberSaveable { mutableStateOf<Picking?>(null) }
     // Null when closed; true opens it on the Services page.

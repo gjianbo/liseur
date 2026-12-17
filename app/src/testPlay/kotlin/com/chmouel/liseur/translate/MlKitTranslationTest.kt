@@ -122,7 +122,9 @@ class MlKitTranslationTest {
         // SDK. A Chinese book translating into it must not be told to download.
         val engine = FakeEngine(mutableSetOf("zh"))
         val service = MlKitTranslationService(engine, onWifi = { true })
-        assertEquals(PairState.Ready, service.targets("zh-Hans")["en"])
+        val targets = service.targets("zh-Hans")
+        assertEquals(PairState.Ready, targets["en"])
+        assertEquals(TranslationStep.Translate, TranslationStep.languages(true, false, "zh-Hans", "en", targets))
         assertEquals("[zh>en] 你好", service.translate("你好", "zh-Hans", "en"))
         assertEquals(0, engine.downloads)
     }
