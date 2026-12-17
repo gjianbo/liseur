@@ -1,6 +1,5 @@
 package com.chmouel.liseur.companion
 
-import com.chmouel.liseur.data.settings.CompanionDetail
 import java.security.MessageDigest
 
 /**
@@ -21,25 +20,18 @@ interface MdExplainStore {
     suspend fun save(bookId: String, chapterId: String, key: String, selection: String, answer: String)
 }
 
-/**
- * What an answer is the answer to: this passage, at this length, from this model,
- * with these earlier passages sent along.
- *
- * The related passages are part of the question: the same words asked before the
- * index was ready and after it are not the same request, and the weaker answer
- * must not stand in for the one with the context. Hashed rather than stored as
- * text because the passage can be a paragraph and it is only ever compared.
- */
-internal fun explainCacheKey(
-    selection: String,
-    model: String,
-    detail: CompanionDetail,
-    related: List<MdRelated> = emptyList(),
-): String {
+/** Hashes the provider, model and opening messages. */
+internal fun explainCacheKey(choice: CompanionChoice, messages: List<ChatMessage>): String {
     val digest = MessageDigest.getInstance("SHA-256")
-    val context = related.joinToString("\u0001") { "${it.chapter}\u0002${it.title}\u0002${it.text}" }
-    val bytes = digest.digest(
-        "${detail.name}\u0000$model\u0000${selection.trim()}\u0000$context".toByteArray(Charsets.UTF_8),
-    )
-    return bytes.joinToString("") { "%02x".format(it) }
+    fun add(value: String) {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        digest.update("${bytes.size}:".toByteArray(Charsets.US_ASCII))
+        digest.update(bytes)
+    }
+    listOf(choice.service, choice.serverId, choice.url, choice.model).forEach(::add)
+    messages.forEach {
+        add(it.role)
+        add(it.content)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }

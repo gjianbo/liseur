@@ -1,5 +1,6 @@
 package com.chmouel.liseur.companion
 
+import com.chmouel.liseur.data.settings.CompanionDetail
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -12,13 +13,10 @@ import org.junit.Test
  */
 class MdExplainThreadTest {
 
-    private val opening = listOf(
-        ChatMessage("system", "you explain things"),
-        ChatMessage("user", "<document>chapter</document>\n<selection>passage</selection>"),
-    )
+    private val mOpening = MdExplainPrompt.followUpOpening("passage", CompanionDetail.NORMAL)
 
     private fun thread() = MdExplainThread().apply {
-        start(opening)
+        start(mOpening)
         answered("the first answer")
     }
 
@@ -26,7 +24,7 @@ class MdExplainThreadTest {
     fun aFollowUpSendsTheFirstExchangeAndTheAsk() {
         val sent = thread().messages(MdFollowUp.PLAINER)
 
-        assertEquals(opening, sent.take(2))
+        assertEquals(mOpening, sent.take(2))
         assertEquals("assistant", sent[2].role)
         assertEquals("the first answer", sent[2].content)
         assertEquals("user", sent[3].role)
@@ -36,10 +34,15 @@ class MdExplainThreadTest {
 
     @Test
     fun theChapterIsNotSentAgain() {
-        val added = thread().messages(MdFollowUp.SHORTER).drop(opening.size)
+        val related = listOf(MdRelated(1, "Retries", "earlier chapter context"))
+        val first = MdExplainPrompt.messages("passage", "current chapter context", related = related)
+        val sent = thread().messages(MdFollowUp.SHORTER)
 
-        assertFalse(added.any { it.content.contains("<document>") })
-        assertFalse(added.any { it.content.contains("<selection>") })
+        assertTrue(first.last().content.contains("current chapter context"))
+        assertTrue(first.last().content.contains("earlier chapter context"))
+        assertFalse(sent.any { it.content.contains("current chapter context") })
+        assertFalse(sent.any { it.content.contains("earlier chapter context") })
+        assertTrue(sent[1].content.contains("<selection>\npassage\n</selection>"))
     }
 
     @Test
@@ -50,6 +53,14 @@ class MdExplainThreadTest {
         // "shorter" cuts what was said last, not the answer the example illustrates.
         assertEquals("an example", thread.previous)
         assertEquals("an example", thread.messages(MdFollowUp.SHORTER)[4].content)
+    }
+
+    @Test
+    fun rewritingKeepsEarlierAnswersAndTheLatestQuestion() {
+        val first = MdExplainBlock("first answer")
+        val panel = MdExplainPanel("passage", listOf(first, MdExplainBlock("long answer", "why?")))
+        val rewritten = panel.beginFollowUp("", replaces = true).replacingLast("short answer", MdExplainView.Idle)
+        assertEquals(listOf(first, MdExplainBlock("short answer", "why?")), rewritten.blocks)
     }
 
     @Test
@@ -86,7 +97,7 @@ class MdExplainThreadTest {
     fun startingAgainForgetsTheConversation() {
         val thread = thread()
         thread.followed(MdFollowUp.EXAMPLE, "an example")
-        thread.start(opening)
+        thread.start(mOpening)
         thread.answered("a new answer")
 
         val sent = thread.messages(MdFollowUp.PLAINER)

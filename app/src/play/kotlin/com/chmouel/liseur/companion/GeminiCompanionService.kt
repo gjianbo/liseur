@@ -72,6 +72,7 @@ internal class GeminiCompanionService(
         messages: List<ChatMessage>,
         beforeRequest: () -> Unit,
         onPartial: (String) -> Unit,
+        noThinking: Boolean,
     ): String {
         val key = account.key() ?: throw TranslationError.NotSetUp()
         return client.chatStreaming(

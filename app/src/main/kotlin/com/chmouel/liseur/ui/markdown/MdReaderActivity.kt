@@ -299,6 +299,9 @@ class MdReaderActivity : ComponentActivity() {
         // The words the explained passage sits on, so keeping the answer as a
         // note does not make a mark that cannot be found after a re-render.
         var explainRef by remember { mutableStateOf(MdAnchorRef()) }
+        // The chapter the question was asked in: a note saved from the answer
+        // belongs there even if read-aloud has turned the page since.
+        var explainChapter by remember { mutableStateOf<MdChapter?>(null) }
         var readNoteId by remember { mutableStateOf<String?>(null) }
         var showSettings by remember { mutableStateOf(false) }
         var showContents by remember { mutableStateOf(false) }
@@ -815,6 +818,7 @@ class MdReaderActivity : ComponentActivity() {
                             )
                             explainAnchor = selectedAnchor
                             explainRef = selectedRef
+                            explainChapter = current
                             showExplanation = true
                         }
                         selected = null
@@ -891,19 +895,15 @@ class MdReaderActivity : ComponentActivity() {
             )
         }
 
-        // Reuse upstream's translation sheet — it asks the reader's own
-        // configured service, so no provider/model is hardcoded here. A
-        // Markdown book declares no languages, so the chapter's script stands
-        // in for them, and the book's own url is what per-book translation
-        // preferences and glossaries are keyed by.
         showTranslation?.let { passage ->
             val language = MdLanguage.guess(current?.markdown.orEmpty())
+            val source = MdLanguage.translationSource(passage, language)
             val title = book?.title
             val author = book?.author
             val chapter = current?.title
             container.translate.Sheet(
                 passage = passage,
-                declared = listOfNotNull(language),
+                declared = listOfNotNull(source),
                 onDismiss = { showTranslation = null },
                 bookUrl = MdShelfBridge.urlFor(bookId),
                 book = {
@@ -991,7 +991,7 @@ class MdReaderActivity : ComponentActivity() {
                         ?.setPrimaryClip(ClipData.newPlainText(null, text))
                 },
                 onSaveNote = { text ->
-                    val chapter = current
+                    val chapter = explainChapter
                     val passage = explainer.panel.value?.selection
                     if (chapter != null && !passage.isNullOrBlank() && explainAnchor.isNotBlank()) {
                         scope.launch {

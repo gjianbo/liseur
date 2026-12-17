@@ -127,7 +127,8 @@ class SelectionActionLayoutTest {
         val actions = layout.entries.map { it.action }
         assertEquals(listOf(SelectionAction.SHARE, SelectionAction.SEARCH, SelectionAction.NOTE),
             actions.filter { it in setOf(SelectionAction.SHARE, SelectionAction.SEARCH, SelectionAction.NOTE) })
-        assertEquals(actions.indexOf(SelectionAction.SEARCH) - 1, actions.indexOf(SelectionAction.COMPANION))
+        assertEquals(actions.indexOf(SelectionAction.SEARCH) - 1, actions.indexOf(SelectionAction.EXPLAIN))
+        assertEquals(actions.indexOf(SelectionAction.EXPLAIN) - 1, actions.indexOf(SelectionAction.COMPANION))
         assertEquals(actions.indexOf(SelectionAction.COMPANION) - 1, actions.indexOf(SelectionAction.SAVE_VOCABULARY))
         assertEquals(actions.indexOf(SelectionAction.SAVE_VOCABULARY) - 1, actions.indexOf(SelectionAction.LOOK_UP))
     }
@@ -164,6 +165,20 @@ class SelectionActionLayoutTest {
         assertEquals(SelectionAction.OPEN_LIBRARY, layout.shown.last().action)
         val hidden = layout.withStyle(SelectionAction.NOTE.id, SelectionActionStyle.HIDDEN)
         assertEquals(SelectionAction.NOTE, hidden.hidden.first().action)
+    }
+
+    @Test fun `the person-AI icon survives layout persistence`() {
+        val layout = SelectionActionLayout.default
+            .withIcon(SelectionAction.COMPANION.id, SelectionActionIcon.PERSON_AI)
+            .withStyle(SelectionAction.COMPANION.id, SelectionActionStyle.ICON)
+        assertEquals(SelectionActionIcon.PERSON_AI, layout.entries.first { it.action == SelectionAction.COMPANION }.customIcon)
+        assertEquals(layout, SelectionActionLayout.parse(layout.serialize()))
+    }
+
+    @Test fun `the AI explain action is a person-AI icon in the default bar`() {
+        val entry = SelectionActionLayout.default.entries.first { it.action == SelectionAction.EXPLAIN }
+        assertEquals(SelectionActionStyle.ICON, entry.style)
+        assertEquals(SelectionActionIcon.PERSON_AI, entry.defaultIcon)
     }
 
     @Test fun `citation omits missing fields`() {

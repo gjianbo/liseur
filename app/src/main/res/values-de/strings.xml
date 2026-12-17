@@ -1766,7 +1766,6 @@
     <string name="translation_consent_agree">Zustimmen und verwenden</string>
     <string name="companion_action">Lesebegleiter fragen</string>
     <string name="md_explain_action">KI-Erklärung</string>
-    <string name="md_explain_loading">Dieses Kapitel wird gelesen…</string>
     <string name="md_chapter_of">Kapitel %1$d von %2$d</string>
     <string name="md_more_delete">Dieses Buch entfernen</string>
     <string name="md_more_read_aloud_detail">Liest von hier bis zum Ende des Buches</string>
@@ -1779,6 +1778,7 @@
     <string name="md_explain_plainer">Einfacher</string>
     <string name="md_explain_example">Beispiel</string>
     <string name="md_explain_shorter">Kürzer</string>
+    <string name="md_explain_generating">Antwort wird erzeugt…</string>
     <string name="md_explain_ask_hint">Zu dieser Stelle fragen</string>
     <string name="md_explain_ask_send">Frage senden</string>
     <string name="md_explain_copy">Kopieren</string>

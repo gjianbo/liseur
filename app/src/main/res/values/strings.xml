@@ -1826,7 +1826,6 @@
     <string name="companion_action">Ask companion</string>
     <!-- Markdown reader: the floating bar and the passage explanation. -->
     <string name="md_explain_action">AI explain</string>
-    <string name="md_explain_loading">Reading this chapter…</string>
     <string name="md_chapter_of">Chapter %1$d of %2$d</string>
     <string name="md_more_delete">Remove this book</string>
     <string name="md_more_read_aloud_detail">Reads from here, and on through the book</string>
@@ -1839,6 +1838,7 @@
     <string name="md_explain_plainer">Plainer</string>
     <string name="md_explain_example">Example</string>
     <string name="md_explain_shorter">Shorter</string>
+    <string name="md_explain_generating">Generating a reply…</string>
     <string name="md_explain_ask_hint">Ask about this passage</string>
     <string name="md_explain_ask_send">Send question</string>
     <string name="md_explain_copy">Copy</string>

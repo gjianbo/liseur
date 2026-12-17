@@ -44,6 +44,7 @@ internal interface CompanionService {
         messages: List<ChatMessage>,
         beforeRequest: () -> Unit,
         onPartial: (String) -> Unit,
+        noThinking: Boolean = false,
     ): String = chat(choice).reply(messages, beforeRequest)
 
     @Composable

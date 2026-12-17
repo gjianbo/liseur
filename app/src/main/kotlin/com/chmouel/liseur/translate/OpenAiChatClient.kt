@@ -138,6 +138,7 @@ class OpenAiChatClient(
         beforeRequest: suspend () -> Unit = {},
         onTemperatureRefused: suspend () -> Unit = {},
         onPartial: ((String) -> Unit)? = null,
+        forceNoThinking: Boolean = false,
     ): String {
         val body = JSONObject()
             .put("model", model)
@@ -147,7 +148,9 @@ class OpenAiChatClient(
             "messages",
             JSONArray().apply { messages.forEach { (role, content) -> put(JSONObject().put("role", role).put("content", content)) } },
         )
-        return OpenAiChat.answer(send(base, apiKey, model, body, onTemperatureRefused, beforeRequest, onPartial = onPartial))
+        return OpenAiChat.answer(
+            send(base, apiKey, model, body, onTemperatureRefused, beforeRequest, onPartial = onPartial, forceNoThinking = forceNoThinking),
+        )
     }
 
     private suspend fun send(
@@ -159,11 +162,20 @@ class OpenAiChatClient(
         beforeRequest: suspend () -> Unit = {},
         allowTransportRetry: Boolean = true,
         onPartial: ((String) -> Unit)? = null,
+        forceNoThinking: Boolean = false,
     ): String {
         val hadTemperature = body.has("temperature")
+        // A forced no-thinking request climbs its own ladder and remembers its own
+        // rung, so it does not spend what a translation or lookup learned here.
+        val key = if (forceNoThinking) "$base|$model|no-thinking" else "$base|$model"
+        val ways = if (forceNoThinking) {
+            (thinking(base) + Thinking.EVERYWHERE).distinctBy { it.toString() }
+        } else {
+            thinking(base)
+        }
         val reply = Thinking.climb(
-            "$base|$model",
-            thinking(base),
+            key,
+            ways,
             { it is ChatReply.Failure && Thinking.refused(it.code, it.body) },
             { it is ChatReply.Text },
         ) { way ->

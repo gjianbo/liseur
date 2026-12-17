@@ -431,7 +431,11 @@ class OpenAiTtsClient(
     ): SpeechAudio {
         val body = XiaomiTts.body(text, voice, model).toString()
         val request = request(XiaomiTts.chatUrl(base), apiKey, xiaomi = true).post(body.toRequestBody(JSON)).build()
-        val envelope = execute(request) { response ->
+        val call = client.newCall(request)
+        val timeout = XiaomiTts.callTimeoutMillis(text.length)
+        val configured = client.callTimeoutMillis.toLong()
+        call.timeout().timeout(if (configured > 0) minOf(configured, timeout) else timeout, TimeUnit.MILLISECONDS)
+        val envelope = execute(call) { response ->
             if (!response.isSuccessful) throw errorFor(response)
             boundedText(response, MAX_ENVELOPE_BYTES) ?: throw SpeechError.InvalidResponse("response too large")
         }
@@ -562,8 +566,10 @@ class OpenAiTtsClient(
         return builder
     }
 
-    private suspend fun <T> execute(request: Request, parse: (Response) -> T): T {
-        val call = client.newCall(request)
+    private suspend fun <T> execute(request: Request, parse: (Response) -> T): T =
+        execute(client.newCall(request), parse)
+
+    private suspend fun <T> execute(call: Call, parse: (Response) -> T): T {
         // A blocking execute() would carry on after its coroutine was
         // cancelled; an enqueued call is cancelled with it.
         return suspendCancellableCoroutine { continuation ->

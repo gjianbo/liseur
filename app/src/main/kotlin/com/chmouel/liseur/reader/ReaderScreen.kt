@@ -292,7 +292,9 @@ import com.chmouel.liseur.reader.progress.SectionScreenProgress
 import com.chmouel.liseur.reader.progress.SectionScreens
 import com.chmouel.liseur.companion.CharacterPane
 import com.chmouel.liseur.companion.CompanionPeekBar
+import com.chmouel.liseur.companion.MdExplainer
 import com.chmouel.liseur.companion.NoteTarget
+import com.chmouel.liseur.companion.epubChapterText
 import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
 import com.chmouel.liseur.reader.progress.OpeningRestoration
 import com.chmouel.liseur.reader.progress.OpeningRestorationVerdict
@@ -306,6 +308,7 @@ import com.chmouel.liseur.ui.BusyIndicator
 import com.chmouel.liseur.ui.contentWidthCap
 import com.chmouel.liseur.ui.widthClass
 import com.chmouel.liseur.ui.windowWidth
+import com.chmouel.liseur.ui.markdown.MdExplainSheet
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -898,6 +901,21 @@ internal fun ReaderScreen(
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { translate.refresh() }
     }
     val effectScope = rememberCoroutineScope()
+    // FORK(gjianbo/liseur): the EPUB reader's AI explain action (UPSTREAM_EDITS.md §13)
+    // The passage explainer: the same state machine and sheet the Markdown
+    // reader opens, fed the chapter the selected passage sits in.
+    val explainer = remember(publication) {
+        MdExplainer(scope = effectScope, server = context.container.companionServer)
+    }
+    val explainPanel by explainer.panel.collectAsStateWithLifecycle()
+    // The passage the answer is about, so saving it as a note can find the mark again.
+    var explainSelection by remember { mutableStateOf<ActiveSelection?>(null) }
+    // Names the latest explain request: a chapter read that lands after another
+    // selection was explained must not answer for it.
+    var explainRequest by remember { mutableIntStateOf(0) }
+    // The chapter text already read for an explanation, by href: the content
+    // walk starts at the first chapter and a reader asks about a chapter twice.
+    val explainChapters = remember(publication) { mutableMapOf<String, String>() }
     var pendingPositionEvent by remember { mutableStateOf<NavigatorPositionEvent?>(null) }
     var pendingPositionEventAt by remember { mutableLongStateOf(0L) }
     // A scroll the poll has held but nobody has reported to the view
@@ -5406,6 +5424,49 @@ internal fun ReaderScreen(
                     }
                 }
             },
+            onExplain = {
+                act { live ->
+                    val href = live.locator.href.toString()
+                    val nav = navigator.takeIf { tappedSelection == null }
+                    val translated = pageTranslated
+                    val opened = openedBookOrbit
+                    explainSelection = live
+                    val request = ++explainRequest
+                    effectScope.launch {
+                        // A fresh selection saved from the explain sheet becomes a passage
+                        // note, so it needs the range CFI a mark made here would carry:
+                        // read it now, while the selection is still on the page.
+                        val cfi = if (nav != null && opened != null && live.existing == null && !translated) {
+                            try {
+                                BookOrbitSelectionCfi.capture(
+                                    nav, opened, checkBookOrbitContext, originalBookOrbitDocument,
+                                )
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                Log.w("bookorbit-annotation", "selection capture failed", error)
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        if (request != explainRequest) return@launch
+                        if (nav != null && navigatorNow !== nav) return@launch
+                        if (live !== tappedSelection && live !== selection && live !== automaticSelection) {
+                            return@launch
+                        }
+                        if (pageTranslated != translated) return@launch
+                        explainSelection = live.copy(
+                            bookOrbitCfi = cfi?.takeIf { BookOrbitAnnotationCfi.sameText(it.text, live.text) }?.cfi,
+                        )
+                        dismissSelection()
+                        val document = explainChapters[href]
+                            ?: epubChapterText(publication, live.locator)?.also { explainChapters[href] = it }
+                        if (request != explainRequest) return@launch
+                        explainer.ask(live.text, document.orEmpty(), chapterId = href)
+                    }
+                }
+            },
             onLookUp = { act { lookUpSelection(it) } },
             onShare = {
                 act { live ->
@@ -5836,6 +5897,25 @@ internal fun ReaderScreen(
         definitionOverlay()
 
         companion?.let { CompanionPanelHost(it, navigatorNow, ::go, effectScope, onProgressAction) }
+
+        if (explainPanel != null) {
+            MdExplainSheet(
+                explainer = explainer,
+                onDismiss = {
+                    explainSelection = null
+                    explainRequest++
+                },
+                onCopy = { text -> context.copySelection(text) },
+                onSaveNote = companion?.let { c ->
+                    { text ->
+                        explainSelection?.let { live ->
+                            c.saveNote(text, NoteTarget(live.locator, live.existing?.id, live.bookOrbitCfi))
+                        }
+                    }
+                },
+                onAskQuestion = explainer::askQuestion,
+            )
+        }
 
         dictionaryTranslation?.let { passage ->
             translate.Sheet(

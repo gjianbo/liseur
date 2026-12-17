@@ -11,7 +11,10 @@ enum class SelectionAction(
 ) {
     NOTE("note", SelectionActionIcon.NOTE), LOOK_UP("look_up", SelectionActionIcon.BOOK),
     SAVE_VOCABULARY("save_vocabulary", SelectionActionIcon.BOOKMARK),
-    COMPANION("companion", SelectionActionIcon.COMPANION), SEARCH("search", SelectionActionIcon.SEARCH),
+    COMPANION("companion", SelectionActionIcon.COMPANION),
+    // FORK(gjianbo/liseur): the EPUB reader's AI explain action (UPSTREAM_EDITS.md §13)
+    EXPLAIN("explain", SelectionActionIcon.PERSON_AI),
+    SEARCH("search", SelectionActionIcon.SEARCH),
     DELETE("delete", SelectionActionIcon.DELETE), TRANSLATE("translate", SelectionActionIcon.TRANSLATE),
     READ_ALOUD("read_aloud", SelectionActionIcon.READ_ALOUD), SHARE("share", SelectionActionIcon.SHARE),
     COPY("copy", SelectionActionIcon.COPY, SelectionActionStyle.HIDDEN),
@@ -26,6 +29,7 @@ enum class SelectionAction(
 
 enum class SelectionActionIcon(val id: String) {
     NOTE("note"), BOOK("book"), COMPANION("companion"), SEARCH("search"),
+    PERSON_AI("person_ai"),
     DELETE("delete"), TRANSLATE("translate"), READ_ALOUD("read_aloud"), SHARE("share"),
     COPY("copy"), QUOTE("quote"), OPEN_WITH("open_with"), GLOBE("globe"),
     STAR("star"), BOOKMARK("bookmark"), HEART("heart"), CHECK("check"),

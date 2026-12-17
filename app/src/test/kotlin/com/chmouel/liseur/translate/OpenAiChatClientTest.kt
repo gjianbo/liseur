@@ -293,6 +293,38 @@ class OpenAiChatClientTest {
     }
 
     @Test
+    fun `a Chinese refusal message counts as a refusal of the way asked`() {
+        assertTrue(Thinking.refused(400, "当前模型不支持思考模式"))
+        assertTrue(Thinking.refused(400, "该模型不支持推理"))
+        assertFalse(Thinking.refused(400, "invalid api key"))
+    }
+
+
+    @Test
+    fun `a forced no-thinking request climbs every way on an unknown host`(): Unit = runBlocking {
+        Thinking.forget()
+        server.enqueue(json("""{"error":{"message":"unknown field enable_thinking"}}""", 400))
+        server.enqueue(json(completion("Il pleut.")))
+
+        assertEquals(
+            "Il pleut.",
+            client.chat(base, "k", "m", listOf("user" to "It rains."), forceNoThinking = true),
+        )
+
+        val first = JSONObject(server.takeRequest().body!!.utf8())
+        assertFalse(first.getBoolean("enable_thinking"))
+        val second = JSONObject(server.takeRequest().body!!.utf8())
+        assertEquals("disabled", second.getJSONObject("thinking").getString("type"))
+
+        server.enqueue(json(completion("Il neige.")))
+        assertEquals("Il neige.", client.translate(base, "k", "m", "en", "fr", "It snows."))
+        val translation = JSONObject(server.takeRequest().body!!.utf8())
+        for (key in listOf("thinking", "enable_thinking", "reasoning", "reasoning_effort")) {
+            assertFalse(translation.has(key))
+        }
+    }
+
+    @Test
     fun `a model that refuses a way of not thinking is asked the next, and that one is kept`(): Unit = runBlocking {
         Thinking.forget()
         val ways = listOf(JSONObject().put("thinking", "off"), JSONObject().put("reasoning_effort", "low"))

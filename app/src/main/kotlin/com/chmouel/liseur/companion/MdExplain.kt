@@ -7,6 +7,8 @@ import com.chmouel.liseur.translate.TranslationPrompt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,11 +43,20 @@ data class MdExplainPanel(
     val blocks: List<MdExplainBlock> = emptyList(),
     val view: MdExplainView = MdExplainView.Working,
 ) {
-    /** The answer itself, which is what a follow-up rewrites. */
+    /** The first visible answer. */
     val answer: String get() = blocks.firstOrNull()?.text.orEmpty()
 
     /** True while a request runs, so the sheet can hold its buttons. */
     val busy: Boolean get() = view == MdExplainView.Working
+
+    internal fun beginFollowUp(question: String, replaces: Boolean): MdExplainPanel {
+        val next = if (replaces) {
+            blocks.dropLast(1) + MdExplainBlock("", blocks.lastOrNull()?.question.orEmpty())
+        } else {
+            blocks + MdExplainBlock("", question)
+        }
+        return copy(blocks = next, view = MdExplainView.Working)
+    }
 
     /** The block being written, set to [text]: streaming into it, or settling it. */
     fun replacingLast(text: String, view: MdExplainView = this.view): MdExplainPanel {
@@ -90,9 +101,6 @@ internal class MdExplainThread {
     private var first: List<ChatMessage> = emptyList()
     private var answer: String = ""
     private var turns: List<Pair<String, String>> = emptyList()
-
-    /** Whether there is an exchange to follow up on. */
-    val started: Boolean get() = first.isNotEmpty()
 
     /** What a follow-up acts on: the newest answer, which is the last thing said. */
     val previous: String get() = turns.lastOrNull()?.second ?: answer
@@ -153,9 +161,7 @@ internal class MdExplainThread {
  * about one passage: the chapter it sits in travels as context, and the
  * answer is prose. There is no catalogue and no search round.
  *
- * The chapter is sent once. A follow-up travels as the previous answer plus
- * one instruction, so asking "plainer?" costs a turn rather than a second
- * request with the whole chapter in it.
+ * Only the first request includes chapter context. Follow-ups carry the selection and recent exchanges.
  */
 class MdExplainer(
     private val scope: CoroutineScope,
@@ -176,6 +182,7 @@ class MdExplainer(
 
     /** The conversation: the chapter is sent by its first turn, never again. */
     private val thread = MdExplainThread()
+    private var mThreadChoice: CompanionChoice? = null
 
     /** What [retry] asks again: null for the first question, else the last ask. */
     private var lastAsk: MdAsk? = null
@@ -194,6 +201,7 @@ class MdExplainer(
         val picked = selection.trim()
         if (picked.isEmpty()) return
         job?.cancel()
+        mThreadChoice = null
         val question = MdAsked(picked, document, chapterId, related)
         asked = question
         lastAsk = null
@@ -225,21 +233,16 @@ class MdExplainer(
     /** Sends one ask over the conversation that is already open. */
     private fun send(ask: MdAsk) {
         val panel = _panel.value ?: return
-        if (!thread.started || panel.busy) return
+        val choice = mThreadChoice ?: return
+        if (panel.busy) return
         val previous = thread.previous
         if (previous.isBlank()) return
         job?.cancel()
         lastAsk = ask
         before = panel.blocks
-        // An empty block is opened at the end and filled as the answer streams:
-        // replacing drops the old answer, appending keeps it above the new one.
-        val base = if (ask.replaces) emptyList() else panel.blocks
-        _panel.value = panel.copy(
-            blocks = base + MdExplainBlock("", ask.question),
-            view = MdExplainView.Working,
-        )
+        _panel.value = panel.beginFollowUp(ask.question, ask.replaces)
         val current = ++turn
-        job = scope.launch { askFollowUp(current, ask.instruction) }
+        job = scope.launch { askFollowUp(current, choice, ask.instruction) }
     }
 
     fun retry() {
@@ -263,6 +266,7 @@ class MdExplainer(
     fun close() {
         turn++
         job?.cancel()
+        mThreadChoice = null
         _panel.value = null
     }
 
@@ -282,18 +286,22 @@ class MdExplainer(
                 detail,
                 question.related,
             )
-            thread.start(questions)
-            val key = explainCacheKey(question.selection, chosen.model, detail, question.related)
+            val key = explainCacheKey(chosen, questions)
             // A cache that cannot answer is not a failure: the request below is
             // what the reader asked for, and a database problem must not stand
             // between them and the answer.
             val kept = runCatching { store?.answer(bookId, question.chapterId, key) }
+                .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
                 ?.takeIf { it.isNotBlank() }
+            currentCoroutineContext().ensureActive()
+            if (current != turn) return
+            thread.start(MdExplainPrompt.followUpOpening(question.selection, detail))
             if (kept != null) {
                 // Asking again is asking what was already answered: the chapter
                 // stays where it was, and the follow-ups continue from it.
                 thread.answered(kept)
+                mThreadChoice = chosen
                 settle(current, kept)
                 return
             }
@@ -302,13 +310,18 @@ class MdExplainer(
                 questions,
                 beforeRequest = { requests++ },
                 onPartial = { partial -> stream(current, partial) },
+                noThinking = true,
             )
             val answer = cleaned(reply)
+            currentCoroutineContext().ensureActive()
+            if (current != turn) return
             thread.answered(answer)
+            mThreadChoice = chosen
             settle(current, answer)
             // Kept after the answer is on screen, and never allowed to fail it:
             // the reader has their explanation either way.
             runCatching { store?.save(bookId, question.chapterId, key, question.selection, answer) }
+                .onFailure { if (it is CancellationException) throw it }
         } catch (e: CancellationException) {
             throw e
         } catch (e: TranslationError.NotSetUp) {
@@ -318,28 +331,23 @@ class MdExplainer(
         }
     }
 
-    private suspend fun askFollowUp(current: Int, instruction: String) {
-        var chosen: CompanionChoice? = null
+    private suspend fun askFollowUp(current: Int, chosen: CompanionChoice, instruction: String) {
         var requests = 0
         try {
-            chosen = server.current()
-            if (chosen == null) {
-                show(current, MdExplainView.Setup)
-                return
-            }
             val reply = server.streamReply(
                 chosen,
                 thread.messages(instruction),
                 beforeRequest = { requests++ },
                 onPartial = { partial -> stream(current, partial) },
+                noThinking = true,
             )
             val answer = cleaned(reply)
+            currentCoroutineContext().ensureActive()
+            if (current != turn) return
             thread.followed(instruction, answer)
             settle(current, answer)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: TranslationError.NotSetUp) {
-            show(current, MdExplainView.Setup)
         } catch (e: Exception) {
             // The answer being rewritten stays on screen: losing it would make a
             // failed "plainer?" worse than not asking.

@@ -70,6 +70,15 @@ object XiaomiTts {
     /** The audio format asked for: a WAV header says the rate, so it is converted from whatever Xiaomi answers. */
     const val FORMAT = "wav"
 
+    private const val MIN_CALL_TIMEOUT_MS = 15_000L
+    private const val MAX_CALL_TIMEOUT_MS = 45_000L
+    private const val BASE_CALL_TIMEOUT_MS = 10_000L
+    private const val CALL_TIMEOUT_PER_CHAR_MS = 60L
+
+    internal fun callTimeoutMillis(textLength: Int): Long =
+        (BASE_CALL_TIMEOUT_MS + textLength * CALL_TIMEOUT_PER_CHAR_MS)
+            .coerceIn(MIN_CALL_TIMEOUT_MS, MAX_CALL_TIMEOUT_MS)
+
     fun isXiaomi(base: HttpUrl): Boolean = base.scheme == "https" && HOSTS.any { base.host.equals(it, ignoreCase = true) }
 
     /** Its models as the reader offers them, every one of which speaks. */

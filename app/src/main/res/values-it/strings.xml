@@ -1754,7 +1754,6 @@
     <string name="translation_consent_agree">Accetta e usa</string>
     <string name="companion_action">Chiedi al compagno</string>
     <string name="md_explain_action">Spiegazione IA</string>
-    <string name="md_explain_loading">Lettura di questo capitolo…</string>
     <string name="md_chapter_of">Capitolo %1$d di %2$d</string>
     <string name="md_more_delete">Rimuovi questo libro</string>
     <string name="md_more_read_aloud_detail">Legge da qui fino alla fine del libro</string>
@@ -1767,6 +1766,7 @@
     <string name="md_explain_plainer">Più semplice</string>
     <string name="md_explain_example">Esempio</string>
     <string name="md_explain_shorter">Più breve</string>
+    <string name="md_explain_generating">Generazione della risposta…</string>
     <string name="md_explain_ask_hint">Chiedi su questo passaggio</string>
     <string name="md_explain_ask_send">Invia domanda</string>
     <string name="md_explain_copy">Copia</string>

@@ -109,6 +109,16 @@ internal object MdExplainPrompt {
     fun attribute(text: String): String =
         text.replace("\"", "'").replace('<', '\u2039').replace('>', '\u203A').take(MAX_TITLE)
 
+    fun followUpOpening(selection: String, detail: CompanionDetail): List<ChatMessage> {
+        val picked = safe(cut(selection.trim(), MAX_SELECTION))
+        val instruction = "Answer the follow-up using the selection and previous answers. " +
+            "If those are insufficient, say what context is missing."
+        return listOf(
+            ChatMessage("system", "${system(detail)}\n$instruction"),
+            ChatMessage("user", "$SELECTION_OPEN\n$picked\n$SELECTION_CLOSE\n\nExplain the selection."),
+        )
+    }
+
     fun messages(
         selection: String,
         document: String,

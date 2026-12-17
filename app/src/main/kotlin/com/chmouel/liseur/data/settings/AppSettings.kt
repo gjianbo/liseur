@@ -1316,6 +1316,7 @@ class AppSettingsRepository(
             val edit = ServerEdit.of(p) ?: return@edit
             if (edit.servers.none { it.id == id && it.url == url }) return@edit
             val previous = edit.companionStates[id] ?: ServerCompanionState()
+            if (noTemperature && trimmed != previous.model) return@edit
             val state = ServerCompanionState(
                 model = trimmed,
                 noTemperature = trimmed != null && (noTemperature || (trimmed == previous.model && previous.noTemperature)),

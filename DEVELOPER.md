@@ -1738,10 +1738,10 @@ changing reader behavior.
   Temperature is 0 unless Advanced options set it.
 - `Thinking` disables thinking (translation and companion) on known
   hosts (Z.ai, OpenAI, Gemini, Groq, DeepInfra, OpenRouter) with a
-  ladder of fields; a 400/422 naming thinking or reasoning tries the next
-  rung, then none. Only a success remembers the rung, in memory. Every
-  attempt checks the service generation and counts against the
-  companion's request bound.
+  ladder of fields; a 400/422 naming thinking or reasoning (or 思考/推理)
+  tries the next rung, then none. Only a success remembers the rung, in
+  memory. Every attempt checks the service generation and counts against
+  the companion's request bound.
 - A TranslateGemma server model gets its trained single user message
   without earlier text.
 - `TranslationError` separates refusal, empty, quota, malformed, refused

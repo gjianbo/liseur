@@ -3,13 +3,18 @@ package com.chmouel.liseur.tts
 import java.net.InetAddress
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
 import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
 import okio.Buffer
 import org.json.JSONObject
 import org.junit.After
@@ -324,10 +329,16 @@ class OpenAiTtsClientTest {
     }
 
     /** A client whose requests to [host] reach the mock server instead, so a hosted service can be played. */
-    private fun clientFor(host: String) = OpenAiTtsClient(
-        okhttp3.OkHttpClient.Builder()
+    private fun clientFor(
+        host: String,
+        callTimeoutMillis: Long = 0,
+        onRequest: (timeoutMillis: Long) -> Unit = {},
+    ) = OpenAiTtsClient(
+        OkHttpClient.Builder()
+            .callTimeout(callTimeoutMillis, TimeUnit.MILLISECONDS)
             .followRedirects(false)
             .addInterceptor { chain ->
+                onRequest(TimeUnit.NANOSECONDS.toMillis(chain.call().timeout().timeoutNanos()))
                 val url = chain.request().url
                 val moved = if (url.host == host) {
                     url.newBuilder().scheme("http").host(server.hostName).port(server.port).build()
@@ -942,6 +953,54 @@ class OpenAiTtsClientTest {
     private val json = okhttp3.Headers.headersOf("Content-Type", "application/json")
 
     @Test
+    fun `whole call timeout applies only to Xiaomi synthesis and scales with text length`(): Unit = runBlocking {
+        val timeouts = mutableListOf<Long>()
+        val client = clientFor(xiaomi.host, 180_000, timeouts::add)
+        val audio = xiaomiAnswer(WavPcmTest.wav(24_000, 1, byteArrayOf(1, 0)))
+        repeat(3) { server.enqueue(MockResponse(body = audio, headers = json)) }
+        server.enqueue(MockResponse(body = "{\"data\":[]}"))
+        server.enqueue(pcm(byteArrayOf(1, 0)))
+
+        for (length in listOf(30, 200, 600)) {
+            client.synthesize(xiaomi, "k", "字".repeat(length), "v", XiaomiTts.MODEL)
+        }
+        client.allModels(xiaomi, "k")
+        client.synthesize(base, "k", "t", "v", "kokoro")
+
+        assertEquals(listOf(15_000L, 22_000L, 45_000L, 180_000L, 180_000L), timeouts)
+    }
+
+    @Test
+    fun `a stalled Xiaomi audio body times out and the cache retries the same text`(): Unit = runBlocking {
+        val client = clientFor(xiaomi.host, callTimeoutMillis = 500)
+        val expected = byteArrayOf(1, 0)
+        val envelope = xiaomiAnswer(WavPcmTest.wav(24_000, 1, expected))
+        server.enqueue(
+            MockResponse.Builder().addHeader("Content-Type", "application/json").body(envelope)
+                .bodyDelay(5, TimeUnit.SECONDS).build(),
+        )
+        server.enqueue(MockResponse(body = envelope, headers = json))
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val cache = SpeechCache(
+                scope,
+                synthesize = { text: String -> client.synthesize(xiaomi, "k", text, "v", XiaomiTts.MODEL) },
+                maxConcurrent = 1,
+                nowMillis = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
+            )
+            val speech = withTimeout(4_000) { cache.claim("Keep reading.").await() }
+            assertArrayEquals(expected, speech.pcm)
+            assertEquals(2, server.requestCount)
+            repeat(2) {
+                val messages = JSONObject(server.takeRequest().body!!.utf8()).getJSONArray("messages")
+                assertEquals("Keep reading.", messages.getJSONObject(1).getString("content"))
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `xiaomi speaks a chat completion, with the style in the user turn and the sentence in the assistant's`(): Unit = runBlocking {
         val wav = WavPcmTest.wav(rate = 24_000, channels = 1, data = byteArrayOf(1, 0, 2, 0))
         server.enqueue(MockResponse(body = xiaomiAnswer(wav), headers = json))
@@ -1006,4 +1065,3 @@ class OpenAiTtsClientTest {
         expect<SpeechError.RateLimited> { client.synthesize(xiaomi, "k", "t", "v", XiaomiTts.MODEL) }
     }
 }
-

@@ -87,6 +87,16 @@ class TranslationLanguagesTest {
     }
 
     @Test
+    fun `search accepts Chinese English aliases and language tags`() {
+        val tags = listOf("de", "en", "zh-Hant")
+        for (query in listOf("英文", "英语", " English ", "EN")) {
+            assertEquals(listOf("en"), TranslationLanguages.search(tags, query, Locale.SIMPLIFIED_CHINESE))
+        }
+        assertEquals(listOf("zh-Hant"), TranslationLanguages.search(tags, "ZH-hant", Locale.SIMPLIFIED_CHINESE))
+        assertEquals(listOf("en"), TranslationLanguages.search(tags, "ENGLISH", Locale.forLanguageTag("tr")))
+    }
+
+    @Test
     fun `flags follow clear script or region tags and leave shared languages neutral`() {
         assertEquals("🇨🇳", TranslationLanguages.flag("zh-Hans"))
         assertNull(TranslationLanguages.flag(TranslationLanguages.of("zh_TW")!!))

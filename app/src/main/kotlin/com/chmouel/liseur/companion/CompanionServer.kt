@@ -93,10 +93,11 @@ class CompanionServer internal constructor(
         messages: List<ChatMessage>,
         beforeRequest: () -> Unit,
         onPartial: (String) -> Unit,
+        noThinking: Boolean = false,
     ): String {
         val service = services.firstOrNull { it.id == choice.service } ?: throw TranslationError.NotSetUp()
         if (current() != choice) throw TranslationError.Changed()
-        return service.streamReply(choice, messages, beforeRequest, onPartial)
+        return service.streamReply(choice, messages, beforeRequest, onPartial, noThinking)
     }
 
     /** Has the companion use [service]; a listed server is chosen through [ServerCompanionService.select]. */

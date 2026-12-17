@@ -1,5 +1,6 @@
 package com.chmouel.liseur.data.markdown
 
+import com.chmouel.liseur.translate.TranslationStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -45,6 +46,30 @@ class MdLanguageTest {
         // English, French and German share a script: no letter count tells them apart.
         assertNull(MdLanguage.guess("This is an English paragraph, long enough to be counted as a sample of the text."))
         assertNull(MdLanguage.guess("Ceci est un paragraphe en français, assez long pour être compté comme un échantillon."))
+    }
+
+    @Test
+    fun latinSelectionInChineseChapterUsesServerDetectionOrAsksForSource() {
+        val passage = "Direct Preference"
+        val source = MdLanguage.translationSource(passage, "zh-Hans")
+        assertNull(source)
+        assertEquals(TranslationStep.Translate, TranslationStep.of(passage, true, true, source, "zh-Hans", null))
+        assertEquals(TranslationStep.NeedsSource, TranslationStep.of(passage, true, false, source, "zh-Hans", null))
+    }
+
+    @Test
+    fun aShortChineseSelectionUsesTheCompatibleChapterLanguage() {
+        val passage = "中文"
+        val source = MdLanguage.translationSource(passage, "zh-Hans")
+        assertEquals("zh-Hans", source)
+        assertEquals(TranslationStep.Same, TranslationStep.of(passage, true, true, source, "zh-Hans", null))
+    }
+
+    @Test
+    fun aRecognizableSelectionOverridesTheChapterLanguage() {
+        assertEquals("ja", MdLanguage.translationSource("これは日本語です", "zh-Hans"))
+        assertEquals("ko", MdLanguage.translationSource("안녕하세요", "zh-Hans"))
+        assertEquals("ja", MdLanguage.translationSource("漢字", "ja"))
     }
 
     @Test

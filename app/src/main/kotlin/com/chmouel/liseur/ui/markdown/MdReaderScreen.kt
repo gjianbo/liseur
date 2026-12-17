@@ -70,7 +70,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -94,6 +93,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.chmouel.liseur.reader.annotations.HighlightPalette
 import com.chmouel.liseur.reader.annotations.SelectionAction
+import com.chmouel.liseur.reader.annotations.SelectionActionIcon
 import com.chmouel.liseur.reader.annotations.SelectionActionLayout
 import com.chmouel.liseur.reader.annotations.SelectionActionStyle
 import com.chmouel.liseur.reader.annotations.SelectionActions
@@ -104,6 +104,7 @@ import com.chmouel.liseur.ui.LocalEInk
 /** Actions the selection bar can carry that this reader has no answer for. */
 private val UNSUPPORTED = listOf(
     SelectionAction.SAVE_VOCABULARY,
+    SelectionAction.EXPLAIN,
     SelectionAction.CITATION,
     SelectionAction.OPEN_WITH,
     SelectionAction.WEB_SEARCH,
@@ -534,11 +535,7 @@ internal fun MdReaderScreen(
                         web.clearSelection()
                     }
                     val explain = stringResource(R.string.md_explain_action)
-                    // A phone bar is full at seven icons: the word pushes share and
-                    // copy off the edge, and the bar does not scroll. Only a screen
-                    // with room for it gets the label.
-                    val wide = LocalConfiguration.current.screenWidthDp >= 600
-                    val layout = remember(selectionLayout, explain, wide) {
+                    val layout = remember(selectionLayout, explain) {
                         val copy = if (selectionLayout.hidden.any { it.action == SelectionAction.COPY }) {
                             selectionLayout.withStyle(SelectionAction.COPY.id, SelectionActionStyle.ICON)
                         } else {
@@ -546,18 +543,14 @@ internal fun MdReaderScreen(
                         }
                         // The Markdown reader explains the passage where the EPUB
                         // reader asks its companion about a character: same action,
-                        // different promise, so the button says what it does and
-                        // carries the word beside the icon a reader would have to guess.
-                        // The layout is the EPUB reader's, and a reader may have put actions
-                        // in it that this reader does not do. A button that does nothing
-                        // when tapped is worse than one that is not there.
+                        // different icon. A reader may have put actions in the layout
+                        // that this reader does not do; hide them instead of leaving
+                        // a button that does nothing when tapped.
                         UNSUPPORTED.fold(copy) { layout, action ->
                             layout.withStyle(action.id, SelectionActionStyle.HIDDEN)
                         }.withLabel(SelectionAction.COMPANION.id, explain)
-                            .withStyle(
-                                SelectionAction.COMPANION.id,
-                                if (wide) SelectionActionStyle.BOTH else SelectionActionStyle.ICON,
-                            )
+                            .withIcon(SelectionAction.COMPANION.id, SelectionActionIcon.PERSON_AI)
+                            .withStyle(SelectionAction.COMPANION.id, SelectionActionStyle.ICON)
                     }
                     SelectionPopup(
                         offset = IntOffset(x, y),

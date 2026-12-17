@@ -647,8 +647,7 @@ internal fun LanguagePicker(
     var query by rememberSaveable { mutableStateOf("") }
     val ordered = remember(languages, pinned, ui) { languages?.let { TranslationLanguages.ordered(it, pinned, ui) } }
     val shown = remember(ordered, query, ui) {
-        val wanted = query.trim().lowercase(ui)
-        ordered?.filter { wanted.isEmpty() || TranslationLanguages.name(it, ui).lowercase(ui).contains(wanted) || it.lowercase() == wanted }
+        ordered?.let { TranslationLanguages.search(it, query, ui) }
     }
     val windowHeight = LocalWindowInfo.current.containerSize.height
     val height = with(LocalDensity.current) { windowHeight.toDp() } * PICKER_HEIGHT

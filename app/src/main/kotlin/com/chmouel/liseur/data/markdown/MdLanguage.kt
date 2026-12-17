@@ -1,5 +1,7 @@
 package com.chmouel.liseur.data.markdown
 
+import java.lang.Character.UnicodeScript
+
 /**
  * Which language a Markdown book is written in, as far as its script tells.
  *
@@ -23,6 +25,7 @@ object MdLanguage {
 
     /** The share of kana or Hangul that makes a page Japanese or Korean, in percent. */
     private const val SCRIPT_MARK = 5
+    private const val MIN_SELECTION_LETTERS = 4
 
     /**
      * Letters only Ukrainian, Belarusian, Serbian or Macedonian writes, which
@@ -31,8 +34,33 @@ object MdLanguage {
      */
     private const val OTHER_CYRILLIC = "іїєґўђћљњџѓќѕ"
 
+    private val CHAPTER_SCRIPTS = mapOf(
+        "zh-Hans" to setOf(UnicodeScript.HAN),
+        "ja" to setOf(UnicodeScript.HAN, UnicodeScript.HIRAGANA, UnicodeScript.KATAKANA),
+        "ko" to setOf(UnicodeScript.HAN, UnicodeScript.HANGUL),
+        "ru" to setOf(UnicodeScript.CYRILLIC),
+        "ar" to setOf(UnicodeScript.ARABIC),
+        "he" to setOf(UnicodeScript.HEBREW),
+        "th" to setOf(UnicodeScript.THAI),
+    )
+
     /** A BCP-47 tag for [text], or null when its script cannot tell. */
-    fun guess(text: String): String? {
+    fun guess(text: String): String? = guess(text, MIN_LETTERS)
+
+    fun translationSource(selection: String, chapterLanguage: String?): String? {
+        val scripts = selection.asSequence().filter(Char::isLetter)
+            .map { UnicodeScript.of(it.code) }.toSet()
+        if (scripts.isEmpty()) return null
+        if (scripts == setOf(UnicodeScript.HAN) && (chapterLanguage == "ja" || chapterLanguage == "ko")) {
+            return chapterLanguage
+        }
+        val guessed = guess(selection, MIN_SELECTION_LETTERS)
+        if (guessed != null) return guessed
+        if (chapterLanguage == "ru" && selection.any { it.lowercaseChar() in OTHER_CYRILLIC }) return null
+        return chapterLanguage?.takeIf { CHAPTER_SCRIPTS[it]?.containsAll(scripts) == true }
+    }
+
+    private fun guess(text: String, minLetters: Int): String? {
         var letters = 0
         var han = 0
         var kana = 0
@@ -59,7 +87,7 @@ object MdLanguage {
                 else -> Unit
             }
         }
-        if (letters < MIN_LETTERS) return null
+        if (letters < minLetters) return null
         // Japanese and Korean mix another script in, so counting the dominant
         // one would file a Japanese page under Chinese and a Korean one too.
         if (share(kana, letters) >= SCRIPT_MARK) return "ja"

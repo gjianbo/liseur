@@ -86,13 +86,15 @@ internal class ServerCompanionService(
         messages: List<ChatMessage>,
         beforeRequest: () -> Unit,
         onPartial: (String) -> Unit,
-    ): String = chatReply(choice, messages, beforeRequest, onPartial)
+        noThinking: Boolean,
+    ): String = chatReply(choice, messages, beforeRequest, onPartial, noThinking)
 
     private suspend fun chatReply(
         choice: CompanionChoice,
         messages: List<ChatMessage>,
         beforeRequest: () -> Unit,
         onPartial: ((String) -> Unit)? = null,
+        noThinking: Boolean = false,
     ): String {
         val base = OpenAiTts.baseUrl(choice.url) ?: throw TranslationError.NotSetUp()
         if (connections.localNetwork.blocks(base.toString())) throw TranslationError.LocalNetworkBlocked()
@@ -105,6 +107,7 @@ internal class ServerCompanionService(
             messages.map { it.role to it.content },
             onPartial = onPartial,
             temperature = 0.0.takeUnless { noTemperature },
+            forceNoThinking = noThinking,
             beforeRequest = {
                 if (generation.value != choice.generation) throw TranslationError.Changed()
                 beforeRequest()

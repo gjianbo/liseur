@@ -1,16 +1,20 @@
 package com.chmouel.liseur.ui.markdown
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -66,7 +71,7 @@ fun MdExplainSheet(
     explainer: MdExplainer,
     onDismiss: () -> Unit,
     onCopy: (String) -> Unit,
-    onSaveNote: (String) -> Unit,
+    onSaveNote: ((String) -> Unit)? = null,
     onAskQuestion: (String) -> Unit,
 ) {
     val panel by explainer.panel.collectAsState()
@@ -88,12 +93,7 @@ fun MdExplainSheet(
  * One answer to read, and whatever can be done with it.
  *
  * The passage sits on top as the reader picked it, quiet and in italics, and
- * the answer below it in the reading type — the same shape the translation
- * sheet uses, so a passage can be read, translated, explained and recapped
- * without the reader learning four layouts.
- *
- * The answer is a list of blocks: "plainer" and "shorter" replace the first,
- * "example" appends one, and a recap is the first block on its own.
+ * the answer below it in the reading type. Rewrites replace the latest block.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -144,7 +144,7 @@ internal fun MdAnswerSheet(
             panel?.selection?.takeIf { it.isNotBlank() }?.let { Selection(it) }
             if (blocks.isEmpty()) {
                 when (val view = panel?.view) {
-                    null, MdExplainView.Working -> Loading()
+                    null, MdExplainView.Working -> Loading(skeleton = true)
                     MdExplainView.Setup -> Message(stringResource(R.string.md_explain_setup))
                     is MdExplainView.Failed -> Failed(view, onRetry = onRetry)
                     MdExplainView.Idle -> Unit
@@ -266,15 +266,38 @@ private fun AskRow(onSend: (String) -> Unit, enabled: Boolean) {
 }
 
 @Composable
-private fun Loading() {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-        Text(
-            text = stringResource(R.string.md_explain_loading),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+private fun Loading(skeleton: Boolean = false) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Say what is happening, not what is being read: the chapter is context,
+        // not what goes to the model, and "reading this chapter" read as if the
+        // whole chapter were being handed over.
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text(
+                text = stringResource(R.string.md_explain_generating),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (skeleton) {
+            SkeletonLine(1f)
+            SkeletonLine(0.96f)
+            SkeletonLine(0.88f)
+            SkeletonLine(0.55f)
+        }
     }
+}
+
+/** One grey bar where a line of the answer will be. */
+@Composable
+private fun SkeletonLine(fraction: Float) {
+    Box(
+        Modifier
+            .fillMaxWidth(fraction)
+            .height(14.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+    )
 }
 
 @Composable

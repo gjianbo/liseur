@@ -1686,7 +1686,6 @@
     <string name="translation_consent_agree">同意并使用</string>
     <string name="companion_action">询问阅读伴侣</string>
     <string name="md_explain_action">AI 解释</string>
-    <string name="md_explain_loading">正在读这一章…</string>
     <string name="md_chapter_of">第 %1$d 章，共 %2$d 章</string>
     <string name="md_more_delete">删除这本书</string>
     <string name="md_more_read_aloud_detail">从这里开始读，一直读到全书结束</string>
@@ -1699,6 +1698,7 @@
     <string name="md_explain_plainer">更白话</string>
     <string name="md_explain_example">举个例子</string>
     <string name="md_explain_shorter">再短点</string>
+    <string name="md_explain_generating">正在生成回复…</string>
     <string name="md_explain_ask_hint">就这段再问一句</string>
     <string name="md_explain_ask_send">发送问题</string>
     <string name="md_explain_copy">复制</string>

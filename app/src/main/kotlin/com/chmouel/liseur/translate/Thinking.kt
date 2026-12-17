@@ -20,7 +20,12 @@ internal object Thinking {
     /** A refusal of the way asked, rather than of the request: what the next rung is asked after. */
     fun refused(code: Int, message: String?): Boolean =
         code in setOf(400, 422) &&
-            (message?.contains("thinking", ignoreCase = true) == true || message?.contains("reasoning", ignoreCase = true) == true)
+            (
+                message?.contains("thinking", ignoreCase = true) == true ||
+                    message?.contains("reasoning", ignoreCase = true) == true ||
+                    // Chinese providers say it in Chinese: 不支持思考模式, 不支持推理.
+                    message?.contains("思考") == true || message?.contains("推理") == true
+                )
 
     /** The fields that ask an OpenAI-compatible server at [base] not to think; empty where none is known. */
     fun openAiCompatible(base: HttpUrl): List<JSONObject> = when (base.host) {
@@ -38,6 +43,16 @@ internal object Thinking {
         "openrouter.ai" -> listOf(JSONObject().put("reasoning", JSONObject().put("effort", "none")))
         else -> emptyList()
     }
+
+    /** Fallback fields used for Markdown AI explanations. */
+    val EVERYWHERE: List<JSONObject> = listOf(
+        JSONObject().put("enable_thinking", false),
+        JSONObject().put("thinking", JSONObject().put("type", "disabled")),
+        JSONObject().put("reasoning_effort", "none"),
+        JSONObject().put("reasoning", JSONObject().put("effort", "none")),
+        JSONObject().put("reasoning_effort", "minimal"),
+        JSONObject().put("reasoning_effort", "low"),
+    )
 
     /** The Gemini API's thinking configurations, in the order [openAiCompatible] asks its endpoint. */
     val GEMINI: List<JSONObject> = listOf(

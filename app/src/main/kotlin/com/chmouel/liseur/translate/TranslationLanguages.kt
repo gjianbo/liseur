@@ -78,6 +78,19 @@ internal object TranslationLanguages {
     /** [tag]'s name in English, for a prompt: "Portuguese (Brazil)". */
     fun englishName(tag: String): String = Locale.forLanguageTag(tag).getDisplayName(Locale.ENGLISH).ifBlank { tag }
 
+    fun search(tags: List<String>, query: String, ui: Locale): List<String> {
+        val text = query.trim()
+        if (text.isEmpty()) return tags
+        val localized = text.lowercase(ui)
+        val english = text.lowercase(Locale.ENGLISH)
+        return tags.filter { tag ->
+            tag.equals(text, ignoreCase = true) ||
+                name(tag, ui).lowercase(ui).contains(localized) ||
+                englishName(tag).lowercase(Locale.ENGLISH).contains(english) ||
+                (tag == "en" && ui.language == "zh" && text in setOf("英文", "英語", "英语"))
+        }
+    }
+
     /**
      * A flag for [tag], as an emoji: its country of origin (`en` → `GB`,
      * `es` → `ES`, `pt` → `PT`, `zh` → `CN`), or the one the tag names

@@ -708,10 +708,23 @@ class ServerSettingsTest {
     }
 
     @Test
+    fun `temperature feedback from an old reply keeps the newly chosen model`() = runTest {
+        val repo = repo()
+        val id = repo.add("OpenRouter", OPENROUTER)
+        repo.setCompanionServerModel(OPENROUTER, "old-model")
+        repo.setCompanionServerModel(OPENROUTER, "new-model")
+        repo.setCompanionServerModel(OPENROUTER, "old-model", noTemperature = true)
+        assertEquals(ServerCompanionState("new-model"), repo.settings.first().companionStates[id])
+        repo.setCompanionServerModel(OPENROUTER, "new-model", noTemperature = true)
+        assertEquals(ServerCompanionState("new-model", true), repo.settings.first().companionStates[id])
+    }
+
+    @Test
     fun `a new address takes character profiles with it, and deleting it forgets them`() = runTest {
         val repo = repo()
         val id = repo.add("Kokoro", KOKORO)
         repo.selectCompanionServer(id)
+        repo.setCompanionServerModel(KOKORO, "llama")
         repo.setCompanionServerModel(KOKORO, "llama", noTemperature = true)
 
         repo.updateServer(id, "Kokoro", MOVED)
