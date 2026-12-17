@@ -33,10 +33,10 @@
     <string name="translation_mlkit_page_action">Traducir la página desde aquí con Google</string>
     <string name="translation_mlkit_credit">Traducido por Google</string>
     <string name="translation_mlkit_download_title">¿Descargar idiomas?</string>
-    <string name="translation_mlkit_download_body">Para traducir en este teléfono, el traductor de Google necesita: %1$s. Cada idioma ocupa unos 30 MB y solo se descarga por Wi-Fi.</string>
-    <string name="translation_mlkit_download_wifi">Conéctate primero a una red Wi-Fi. Los idiomas solo se descargan por Wi-Fi.</string>
+    <string name="translation_mlkit_download_body">Para traducir en este teléfono, el traductor de Google necesita: %1$s. Cada idioma ocupa unos 30 MB.</string>
+    <string name="translation_mlkit_download_mobile">¿Descargar %1$s con datos móviles? Cada modelo de idioma ocupa unos 30 MB.</string>
     <string name="translation_mlkit_downloading">Descargando…</string>
-    <string name="translation_mlkit_download_failed">La descarga ha fallado. Comprueba la conexión Wi-Fi y vuelve a intentarlo.</string>
+    <string name="translation_mlkit_download_failed">La descarga ha fallado. Comprueba la conexión y vuelve a intentarlo.</string>
     <string name="translation_mlkit_download_space">No hay suficiente espacio libre en este teléfono para estos idiomas.</string>
     <string name="translation_mlkit_download_confirm">Descargar</string>
     <string name="translation_mlkit_help">ML Kit de Google traduce en este teléfono, así que el texto de los libros no se envía a Google. ML Kit sí envía a Google datos de diagnóstico y de uso, como errores y tiempos.</string>
@@ -47,7 +47,7 @@
     <string name="translation_mlkit_delete">Eliminar %1$s</string>
     <string name="licences_intro">Liseur está construido a partir de componentes libres y de código abierto, salvo la traducción ML Kit de Google en esta edición de Google Play, que Google ofrece bajo sus propias condiciones.</string>
     <string name="translation_mlkit_acknowledgement">Las traducciones usan la tecnología de Google Traductor, que se ejecuta en este teléfono mediante ML Kit de Google.</string>
-    <string name="translation_mlkit_consent">El texto de los libros se queda en este teléfono. Al elegirlo, ML Kit de Google empieza a enviar a Google datos de diagnóstico y uso sobre sí mismo, con un identificador de esta instalación. Los idiomas también se descargan de Google, solo con tu permiso y solo por Wi-Fi.</string>
+    <string name="translation_mlkit_consent">El texto de los libros se queda en este teléfono. Al elegirlo, ML Kit de Google empieza a enviar a Google datos de diagnóstico y uso sobre sí mismo, con un identificador de esta instalación. Los idiomas también se descargan de Google, solo con tu permiso. Con datos móviles se te pedirá confirmar la descarga de unos 30 MB por idioma.</string>
     <string name="translation_mlkit_languages">Idiomas</string>
     <string name="translation_mlkit_languages_summary">En este teléfono: %1$d. Disponibles: %2$d.</string>
     <string name="translation_mlkit_languages_downloading">Descargando %1$s…</string>
@@ -55,14 +55,13 @@
     <string name="translation_mlkit_languages_no_match">Ningún idioma coincide.</string>
     <string name="translation_mlkit_languages_on_phone">En este teléfono</string>
     <string name="translation_mlkit_languages_available">Disponibles para descargar</string>
-    <string name="translation_mlkit_languages_footer">Los idiomas se descargan solo por Wi-Fi. El texto de los libros nunca sale de este teléfono.</string>
+    <string name="translation_mlkit_languages_footer">Los idiomas se descargan por Wi-Fi o, con tu confirmación, por datos móviles. El texto del libro nunca sale de este teléfono.</string>
     <string name="translation_mlkit_try_again">Reintentar</string>
     <string name="translation_mlkit_language_size">Unos 30 MB</string>
     <string name="translation_mlkit_language_built_in">Integrado</string>
     <string name="translation_mlkit_language_target">Tu idioma de traducción</string>
     <string name="translation_mlkit_language_waiting">En espera…</string>
     <string name="translation_mlkit_language_deleting">Eliminando…</string>
-    <string name="translation_mlkit_language_wifi">Conéctate antes a una red Wi-Fi.</string>
     <string name="translation_mlkit_language_space">No hay suficiente espacio libre.</string>
     <string name="translation_mlkit_language_failed">La descarga ha fallado. Inténtalo de nuevo.</string>
     <string name="translation_mlkit_language_delete_failed">No se pudo eliminar. Inténtalo de nuevo.</string>
@@ -196,7 +195,7 @@
     <string name="drive_sync_connecting">Conectando con Google Drive…</string>
     <string name="drive_sync_needs_reconnect_detail">La autorización de Google Drive caducó o fue revocada. Vuelve a conectarte para reanudar la sincronización.</string>
     <string name="drive_sync_switch_title">¿Sincronizar con %1$s?</string>
-    <string name="drive_sync_switch_body_summary">Liseur sincronizará tu biblioteca local con %1$s: %2$s, %3$s, %4$s y %5$s.</string>
+    <string name="drive_sync_switch_body_summary">Liseur sincronizará tu biblioteca local con %1$s: %2$s, %3$s y %4$s.</string>
     <string name="drive_sync_switch_body_keep_previous">Tu cuenta anterior (%1$s) seguirá en pausa en este dispositivo y conservará su progreso de sincronización.</string>
     <string name="drive_sync_switch_body_disconnect_server">Se desconectará tu servidor de libros actual. Se conservarán los libros descargados, el historial de lectura y los catálogos de solo exploración.</string>
     <string name="drive_sync_switch_confirm">Sincronizar con esta cuenta</string>
@@ -207,6 +206,7 @@
     <string name="drive_sync_error_auth_failed">No se pudo autorizar Google Drive.</string>
     <string name="drive_sync_error_token_rejected">Google Drive rechazó el token de autorización.</string>
     <string name="drive_sync_error_unreachable">No se pudo conectar con Google Drive. Comprueba tu conexión e inténtalo de nuevo.</string>
+    <string name="drive_sync_invalid_file">Liseur no ha podido verificar un archivo de sincronización de Google Drive. Hay cambios pendientes.</string>
     <string name="drive_sync_error_activate_failed">No se pudo activar la cuenta de Google Drive.</string>
     <plurals name="drive_sync_books_count">
         <item quantity="one">%d libro</item>
@@ -219,10 +219,6 @@
     <plurals name="drive_sync_sessions_count">
         <item quantity="one">%d sesión de lectura</item>
         <item quantity="other">%d sesiones de lectura</item>
-    </plurals>
-    <plurals name="drive_sync_vocabulary_count">
-        <item quantity="one">%d palabra guardada</item>
-        <item quantity="other">%d palabras guardadas</item>
     </plurals>
     <plurals name="drive_sync_pending_uploads_count">
         <item quantity="one">%d subida pendiente</item>
@@ -288,4 +284,13 @@
     <string name="drive_sync_delete_from_library_warning_local">“%1$s” se quitará de tu biblioteca sincronizada en Google Drive y su EPUB subido irá a la papelera de Google Drive. El archivo local de este dispositivo no se tocará.</string>
     <string name="drive_sync_delete_from_library_confirm">Eliminar de la biblioteca sincronizada</string>
     <string name="drive_sync_delete_from_library_failed">No se pudo eliminar de la biblioteca sincronizada. Inténtalo de nuevo.</string>
+    <plurals name="rating_milestone">
+        <item quantity="one">%1$d hora de lectura</item>
+        <item quantity="many">%1$d horas de lectura</item>
+        <item quantity="other">%1$d horas de lectura</item>
+    </plurals>
+    <string name="rating_subtitle">Un pequeño logro con Liseur</string>
+    <string name="rating_message">Gracias por leer con Liseur. Tu reseña en Google Play ayuda a otros lectores a descubrir la aplicación.</string>
+    <string name="rating_review">Escribir una reseña en Google Play</string>
+    <string name="rating_decline">Ahora no</string>
 </resources>

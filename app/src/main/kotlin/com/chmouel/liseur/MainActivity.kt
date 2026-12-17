@@ -59,6 +59,8 @@ import com.chmouel.liseur.domain.ResumeCandidate
 import com.chmouel.liseur.domain.shouldResume
 import com.chmouel.liseur.providers.ServicesEntry
 import com.chmouel.liseur.providers.ServicesScreen
+import com.chmouel.liseur.insights.LocalCrashPrompt
+import com.chmouel.liseur.insights.hasPendingCrashReport
 import com.chmouel.liseur.reader.ReaderActivity
 import com.chmouel.liseur.ui.launchPicker
 import kotlinx.coroutines.launch
@@ -81,13 +83,14 @@ import com.chmouel.liseur.ui.library.BookDetailsScreen
 import com.chmouel.liseur.ui.library.BookDetailsUiState
 import com.chmouel.liseur.ui.library.BookDetailsViewModel
 import com.chmouel.liseur.ui.library.canDownload
-import com.chmouel.liseur.translate.WholeBookTranslationScreen
 import com.chmouel.liseur.ui.library.BrowseLibrariesRoute
 import com.chmouel.liseur.ui.library.ConfirmLocalDeleteDialog
 import com.chmouel.liseur.ui.library.ConfirmRemoveDownloadDialog
 import com.chmouel.liseur.ui.library.ConfirmRemoveFromLibraryDialog
 import com.chmouel.liseur.ui.library.ConfirmServerDeleteDialog
 import com.chmouel.liseur.ui.library.LibraryScreen
+import com.chmouel.liseur.ui.library.RatingPrompt
+import com.chmouel.liseur.ui.library.ratingAction
 import com.chmouel.liseur.ui.markdown.MdLinkImportDialog
 import com.chmouel.liseur.ui.library.rememberBookFileActions
 import com.chmouel.liseur.ui.library.SeriesPickerSheet
@@ -244,6 +247,7 @@ class MainActivity : ComponentActivity() {
                     eInk = LocalEInk.current,
                     colorEInk = settings.colorEInk,
                 ) {
+                    LocalCrashPrompt()
                     val resolution by launchModel.ready.collectAsStateWithLifecycle()
                     LiseurApp(
                         settingsState,
@@ -304,6 +308,8 @@ class MainActivity : ComponentActivity() {
     private suspend fun resumeLastBook(leftFromReader: Boolean) {
         val container = container
         if (!container.appSettings.current().resumeLastBook) return
+        // Reopening the same book could crash again before the report can be reviewed.
+        if (hasPendingCrashReport()) return
         val book = container.database.bookDao().mostRecentlyOpened()
         val stored = book?.let { container.database.readingProgressDao().get(it.url) }
         val candidate = book?.openableUri()?.let { fileUrl ->
@@ -331,7 +337,6 @@ class MainActivity : ComponentActivity() {
 
 private const val SOURCE_URL = "https://github.com/chmouel/liseur"
 private const val SPONSOR_URL = "https://github.com/sponsors/chmouel"
-private const val PLAY_LISTING = "https://play.google.com/store/apps/details?id=com.chmouel.liseur"
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -558,6 +563,12 @@ private fun LiseurApp(
     }
 
     val atLibraryRoot = backStack.toList() == listOf(Route.Library)
+    if (atLibraryRoot && launch == null && !libraryState.loading && !libraryState.libraryIsEmpty &&
+        !libraryState.isSearchActive && !libraryState.filters.archived && libraryState.pendingUploads.isEmpty() &&
+        (!pagerActive || currentSwipeTab == MainTab.HOME || currentSwipeTab == MainTab.LIBRARY)
+    ) {
+        RatingPrompt()
+    }
     val shownTab = when {
         pagerActive && atLibraryRoot -> {
             // Stats and Settings have no LibraryScreen to set libraryBar, so always
@@ -1230,6 +1241,9 @@ private fun LiseurApp(
                                 scope.launch { readerPreferences.setNightSchedule(start, end) }
                             },
                             onCustomAccent = { scope.launch { readerPreferences.setCustomAccent(it) } },
+                            onDimImagesInDark = {
+                                scope.launch { readerPreferences.setDimImagesInDark(it) }
+                            },
                             onFont = { scope.launch { readerPreferences.setFont(it) } },
                             onFontSize = { scope.launch { readerPreferences.setFontSize(it) } },
                             onLineHeight = { scope.launch { readerPreferences.setLineHeight(it) } },
@@ -1240,7 +1254,9 @@ private fun LiseurApp(
                             onSyncVerticalMargins = {
                                 scope.launch { readerPreferences.setSyncVerticalMargins(it) }
                             },
-                            onBrightness = { scope.launch { readerPreferences.setBrightness(it) } },
+                            onBrightness = { slot, value ->
+                                scope.launch { readerPreferences.setBrightness(slot, value) }
+                            },
                             onColumnMode = { scope.launch { readerPreferences.setColumnMode(it) } },
                             onFooterMode = { scope.launch { readerPreferences.setFooterMode(it) } },
                             onFooterField = { slot, field ->
@@ -1349,15 +1365,7 @@ private fun LiseurApp(
                                 runCatching { context.startActivity(Intent.createChooser(send, null)) }
                             },
                             onReport = { context.openLink("$SOURCE_URL/issues/new/choose".toUri()) },
-                            onRate = if (BuildConfig.FLAVOR == "play") {
-                                {
-                                    val uri = "market://details?id=com.chmouel.liseur".toUri()
-                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                                        .onFailure { context.openLink(PLAY_LISTING.toUri()) }
-                                }
-                            } else {
-                                null
-                            },
+                            onRate = ratingAction(context),
                         )
                     }
 
@@ -1721,7 +1729,6 @@ private fun LibraryRoute(
     }
 
     var seriesSheetBook by remember { mutableStateOf<com.chmouel.liseur.data.db.Book?>(null) }
-    var seriesTranslationBook by remember { mutableStateOf<com.chmouel.liseur.data.db.Book?>(null) }
     var seriesServerDelete by remember { mutableStateOf<com.chmouel.liseur.data.db.Book?>(null) }
     var seriesLocalDelete by remember { mutableStateOf<com.chmouel.liseur.data.db.Book?>(null) }
     var seriesRemoveDownload by remember { mutableStateOf<com.chmouel.liseur.data.db.Book?>(null) }
@@ -1797,7 +1804,7 @@ private fun LibraryRoute(
                 onEditDetails = { onEditBookDetails(book); seriesSheetBook = null },
                 onShareFile = { bookFiles.share(book); seriesSheetBook = null },
                 onSaveCopy = { bookFiles.save(book); seriesSheetBook = null },
-                onOpenTranslation = { seriesTranslationBook = book; seriesSheetBook = null },
+                onOpenTranslationSettings = onOpenTranslation,
                 // Refiling from inside a series is chiefly how a volume
                 // that landed on the wrong shelf gets off it, so it is
                 // offered here as well as on the shelf.
@@ -1818,14 +1825,6 @@ private fun LibraryRoute(
                     viewModel.uploadToServer(book)
                     seriesSheetBook = null
                 },
-            )
-        }
-        seriesTranslationBook?.let { book ->
-            WholeBookTranslationScreen(
-                bookUrl = book.url,
-                onDismiss = { seriesTranslationBook = null },
-                onBack = { seriesTranslationBook = null; seriesSheetBook = book },
-                onOpenSettings = { seriesTranslationBook = null; onOpenTranslation() },
             )
         }
         seriesSheetRefile?.let { book ->
@@ -1900,8 +1899,6 @@ private fun LibraryRoute(
     val translate = context.container.translate
     val translateReady by translate.ready.collectAsStateWithLifecycle()
     val translationChosen by translate.chosen.collectAsStateWithLifecycle()
-    val usageReporting = context.container.usageReporting
-    val usageReportingEnabled by usageReporting.enabled.collectAsStateWithLifecycle()
     var settingUpTranslation by rememberSaveable { mutableStateOf(false) }
     if (settingUpTranslation) {
         translate.SetupSheet(onDismiss = { settingUpTranslation = false }, onMore = onOpenTranslation)
@@ -1951,8 +1948,6 @@ private fun LibraryRoute(
             )
         },
         onOpenTranslationSettings = onOpenTranslation,
-        usageReportingEnabled = usageReportingEnabled,
-        onSetUsageReportingEnabled = usageReporting::setEnabled,
         onSetUpTranslation = { settingUpTranslation = true }.takeIf {
             com.chmouel.liseur.translate.shouldOfferTranslationSetup(
                 translate.offersSetup,

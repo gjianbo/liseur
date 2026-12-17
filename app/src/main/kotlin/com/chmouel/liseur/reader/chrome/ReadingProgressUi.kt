@@ -40,14 +40,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,7 +83,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onLongClick
@@ -1024,8 +1030,10 @@ fun ReadingScrubber(
                             onLongClick = { goTo(GoToOpening.CHAPTERS) },
                         )
                     }
+                    val sliderState = remember { SliderState(value) }
+                    sliderState.value = value
                     Slider(
-                        value = value,
+                        state = sliderState,
                         onValueChange = { raw ->
                             val inset = with(density) { SCRUBBER_THUMB_INSET.toPx() }
                             val usable = trackWidth - inset * 2
@@ -1321,6 +1329,55 @@ internal fun ChromePill(
     )
 }
 
+@Composable
+internal fun ExtendSelectionPill(
+    theme: ReaderTheme,
+    excerpt: String?,
+    atTop: Boolean,
+    onMove: () -> Unit,
+    onReturn: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    ChromePill(theme = theme, modifier = modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        ) {
+            if (excerpt != null) {
+                IconButton(onClick = onReturn) {
+                    Icon(Icons.AutoMirrored.Outlined.Undo, stringResource(R.string.selection_return_to_start))
+                }
+            }
+            val moveLabel = stringResource(if (atTop) R.string.selection_move_down else R.string.selection_move_up)
+            Row(
+                Modifier.weight(1f, fill = false)
+                    .clickable(onClickLabel = moveLabel, role = Role.Button, onClick = onMove)
+                    .heightIn(min = 48.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(stringResource(R.string.selection_hold_other_end), style = MaterialTheme.typography.labelLarge)
+                    if (excerpt != null) {
+                        Text(excerpt, style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Icon(
+                    if (atTop) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(onClick = onCancel) {
+                Icon(Icons.Default.Close, stringResource(R.string.selection_cancel))
+            }
+        }
+    }
+}
+
 /**
  * A panel of controls docked over the bottom of the page, for what is
  * too much for a [ChromePill]: a pill's round ends turn more than one
@@ -1366,10 +1423,14 @@ private fun Modifier.chapterTicks(ticks: List<Float>, color: Color): Modifier =
         // The track is inset by the thumb radius on both sides.
         val inset = SCRUBBER_THUMB_INSET.toPx()
         val usable = size.width - inset * 2
-        val height = 10.dp.toPx()
+        val height = 6.dp.toPx()
+        var lastMark = inset
+        val minSpacing = 24.dp.toPx()
         ticks.forEach { tick ->
             if (tick <= 0.01f || tick >= 0.99f) return@forEach
             val x = inset + usable * tick
+            if (x - lastMark < minSpacing) return@forEach
+            lastMark = x
             drawLine(
                 color = color,
                 start = Offset(x, (size.height - height) / 2),

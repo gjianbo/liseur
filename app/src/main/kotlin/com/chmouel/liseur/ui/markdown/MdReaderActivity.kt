@@ -12,6 +12,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -84,6 +85,7 @@ import com.chmouel.liseur.reader.OpenBookHandle
 import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
 import com.chmouel.liseur.reader.readAloudAway
 import com.chmouel.liseur.reader.annotations.shareText
+import com.chmouel.liseur.reader.chrome.UltraDimOverlay
 import com.chmouel.liseur.reader.chrome.resolveScreenBrightness
 import com.chmouel.liseur.reader.dictionary.DefinitionQuery
 import com.chmouel.liseur.reader.dictionary.DefinitionSheet
@@ -187,11 +189,13 @@ class MdReaderActivity : ComponentActivity() {
             // is a multiplier, not pixels) into the ones a stylesheet wants.
             val typography = MdTypography.of(readerPrefs ?: ReaderPrefs(), userFonts)
             // Same rule as the EPUB reader: a page the reader dimmed must not
-            // come back bright just because it is a Markdown book.
-            LaunchedEffect(readerPrefs?.brightness) {
+            // come back bright just because it is a Markdown book. The slot
+            // follows the page's theme, as the EPUB reader's does.
+            val activeBrightness = readerPrefs?.effectiveBrightness(theme, eInk)
+            val resolvedBrightness = resolveScreenBrightness(activeBrightness, eInk)
+            LaunchedEffect(resolvedBrightness.windowBrightness) {
                 window.attributes = window.attributes.apply {
-                    screenBrightness =
-                        resolveScreenBrightness(readerPrefs?.brightness).windowBrightness
+                    screenBrightness = resolvedBrightness.windowBrightness
                 }
             }
             // readingPage makes every Compose surface under here (the TOC
@@ -210,15 +214,18 @@ class MdReaderActivity : ComponentActivity() {
                     readingPage = theme,
                     customAccent = readerPrefs?.customAccent,
                 ) {
-                    MdReaderContent(
-                        bookId = bookId,
-                        db = db,
-                        theme = theme,
-                        typography = typography,
-                        prefs = readerPrefs,
-                        turnStyle = turnStyle,
-                        footerFields = readerPrefs?.mdFooterFields ?: MdFooterField.Default,
-                    )
+                    Box {
+                        MdReaderContent(
+                            bookId = bookId,
+                            db = db,
+                            theme = theme,
+                            typography = typography,
+                            prefs = readerPrefs,
+                            turnStyle = turnStyle,
+                            footerFields = readerPrefs?.mdFooterFields ?: MdFooterField.Default,
+                        )
+                        UltraDimOverlay(dimAlpha = resolvedBrightness.dimAlpha)
+                    }
                 }
             }
         }

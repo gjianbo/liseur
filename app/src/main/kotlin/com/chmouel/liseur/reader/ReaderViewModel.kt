@@ -19,11 +19,14 @@ import com.chmouel.liseur.readaloud.ReadAloudFeature
 import com.chmouel.liseur.reader.chrome.BookSyncChoice
 import com.chmouel.liseur.reader.chrome.BookSyncVerdict
 import com.chmouel.liseur.reader.chrome.SyncRelation
+import com.chmouel.liseur.reader.focus.FocusReadingController
+import com.chmouel.liseur.reader.focus.FocusReadingState
 import com.chmouel.liseur.data.calibre.BookDownloadRepository
 import com.chmouel.liseur.data.remote.PreviewOutcome
 import com.chmouel.liseur.data.remote.RemoteAccountRepository
 import com.chmouel.liseur.data.remote.ResolveOutcome
 import com.chmouel.liseur.data.remote.ResumeConfidence
+import com.chmouel.liseur.data.remote.SPOTIFY_ENABLED
 import com.chmouel.liseur.data.remote.SeriesExtrasRepository
 import com.chmouel.liseur.data.remote.SyncPreview
 import com.chmouel.liseur.data.db.AnnotationKind
@@ -62,6 +65,7 @@ import com.chmouel.liseur.data.library.LocalLibraryRepository
 import com.chmouel.liseur.data.library.shareLatest
 import com.chmouel.liseur.data.library.ReadingSessionManager
 import com.chmouel.liseur.data.settings.AppSettingsRepository
+import com.chmouel.liseur.data.settings.BrightnessSlot
 import com.chmouel.liseur.data.settings.DefinitionTarget
 import com.chmouel.liseur.data.settings.FooterField
 import com.chmouel.liseur.data.settings.FooterMode
@@ -135,6 +139,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.flow
@@ -201,6 +206,7 @@ class ReaderViewModel(
     private val userFonts: UserFontRepository,
     sessionManager: ReadingSessionManager,
     private val requestBookSync: (String) -> Unit = {},
+    private val refreshSpotifyOnOpen: suspend (String) -> Unit = {},
     private val openBookHandles: OpenBookHandles = OpenBookHandles(),
     val usageReporting: com.chmouel.liseur.insights.UsageReporting? = null,
     val readAloud: ReadAloudFeature = ReadAloudFeature.None,
@@ -221,6 +227,12 @@ class ReaderViewModel(
 
     private val sessions = sessionManager.recorder(bookId)
     private val timeSpent = sessionManager.observeTotal(bookId)
+
+    val focusReadingController = FocusReadingController(
+        scope = viewModelScope,
+        appSettings = appSettings,
+    )
+    val focusReadingState: StateFlow<FocusReadingState?> = focusReadingController.state
 
     /** Whether [open] got far enough to declare this book being read. */
     @Volatile
@@ -1552,6 +1564,7 @@ class ReaderViewModel(
             // or absent server delays the book by a moment at most, never
             // stops it opening.
             val syncFinished = withTimeoutOrNull(OPEN_SYNC_TIMEOUT_MS) {
+                if (openAt == null && !resumeListening) refreshSpotifyOnOpen(bookId)
                 runCatching { positionSync.request(SyncScope.Book(bookId)) }
             } != null
             val afterSync = progressDao.get(bookId)
@@ -1811,11 +1824,18 @@ class ReaderViewModel(
             (lastLocator ?: publication.readingOrder.firstOrNull()?.let { publication.locatorFromLink(it) })
                 ?.let { placeShown(it, false) }
             viewModelScope.launch {
+                focusReadingController.state
+                    .map { state -> state?.locator?.let(positions::resolve)?.progression }
+                    .distinctUntilChanged()
+                    .filterNotNull()
+                    .collect(sessions::onPageTurned)
+            }
+            viewModelScope.launch {
                 // Listening is neither reading time nor reading pace, even
                 // with the reader in front: the page turn that ends it must
                 // not measure the distance listened from the page before.
                 readAloud.session
-                    .map { it?.bookId == bookId && it.playing }
+                    .map { session -> session?.let { it.bookId == bookId && it.playing } == true }
                     .distinctUntilChanged()
                     .collect { playing ->
                         if (playing) {
@@ -1839,11 +1859,42 @@ class ReaderViewModel(
      * the session saves.
      */
     fun startReadAloud(selection: Locator, reader: Intent, translation: SpeechTranslation? = null) {
+        focusReadingController.stop()
+        val handle = prepareListeningStart(translation) ?: return
+        readAloud.start(handle, selection, reader, translation)
+        usageReporting?.capture(com.chmouel.liseur.insights.UsageEvent.READ_ALOUD_STARTED)
+    }
+
+    fun startFocusReading(selection: Locator) {
+        val pub = publication ?: return
+        readAloud.stop()
+        viewModelScope.launch {
+            focusReadingController.start(pub, selection)
+        }
+    }
+
+    fun stopFocusReading(): Locator? = focusReadingController.stop()
+
+    fun stepFocusReading(forward: Boolean) {
+        focusReadingController.step(forward)
+    }
+
+    fun playFocusReading() = focusReadingController.play()
+
+    fun pauseFocusReading() = focusReadingController.pause()
+
+    fun pauseFocusReadingForBackground() = focusReadingController.pauseForBackground()
+
+    fun setFocusReadingAutoAdvance(enabled: Boolean) = focusReadingController.setAutoAdvance(enabled)
+
+    fun stepFocusReadingWpm(delta: Int) = focusReadingController.stepWpm(delta)
+
+    private fun prepareListeningStart(translation: SpeechTranslation?): OpenBookHandle? {
         val handle = bookHandle
         if (handle == null || bookOrbitOpening.choice != null || bookOrbitCatchUpApplying != null) {
             // The hold on the translation was handed over with the start.
             translation?.translations?.release()
-            return
+            return null
         }
         approximateOpening = null
         approximateCatchUp?.let { bookOrbitDeclinedPending = it }
@@ -1853,8 +1904,7 @@ class ReaderViewModel(
         bookOrbitDeclinedPending = null
         _catchUp.value = null
         handle.listeningSettles = ListeningSettlement(bookOrbitOpening.verifiedPull, declined)
-        readAloud.start(handle, selection, reader, translation)
-        usageReporting?.capture(com.chmouel.liseur.insights.UsageEvent.READ_ALOUD_STARTED)
+        return handle
     }
 
     private var pausedRestoreTried = false
@@ -3478,16 +3528,20 @@ class ReaderViewModel(
     fun setParagraphSpacing(value: Double?) =
         viewModelScope.launch { prefsRepo.setParagraphSpacing(value) }
 
-    fun setBrightness(value: Float?) = viewModelScope.launch { prefsRepo.setBrightness(value) }
+    fun setBrightness(slot: BrightnessSlot, value: Float?) =
+        viewModelScope.launch { prefsRepo.setBrightness(slot, value) }
 
     /**
      * Saves a brightness an edge swipe reached, and returns once it is
      * stored. The write belongs to the view model's scope, so the screen
      * going away in the middle of it does not take the value with it.
      */
-    suspend fun commitBrightness(value: Float) {
-        viewModelScope.async { prefsRepo.setBrightness(value) }.await()
+    suspend fun commitBrightness(slot: BrightnessSlot, value: Float) {
+        viewModelScope.async { prefsRepo.setBrightness(slot, value) }.await()
     }
+
+    fun setDimImagesInDark(enabled: Boolean) =
+        viewModelScope.launch { prefsRepo.setDimImagesInDark(enabled) }
 
     fun setPageTurnStyle(style: PageTurnStyle) =
         viewModelScope.launch { prefsRepo.setPageTurnStyle(style) }
@@ -3574,6 +3628,7 @@ class ReaderViewModel(
     }
 
     override fun onCleared() {
+        focusReadingController.stop()
         readAloud.cancelChoice(bookId)
         readAloud.readerClosed(bookId)
         // Reading on from the opened server place already agreed it with
@@ -3737,6 +3792,7 @@ class ReaderViewModel(
                     userFonts = container.userFonts,
                     sessionManager = container.readingSessions,
                     requestBookSync = container::requestBookSync,
+                    refreshSpotifyOnOpen = if (SPOTIFY_ENABLED) container.liseurSync::refreshSpotifyOnOpen else { _ -> },
                     openBookHandles = container.openBookHandles,
                     usageReporting = container.usageReporting,
                     readAloud = container.readAloud,

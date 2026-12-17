@@ -603,6 +603,12 @@
     <string name="colour_pink">Růžová</string>
     <string name="colour_purple">Fialová</string>
     <string name="colour_orange">Oranžová</string>
+    <string name="selection_extend">Rozšířit výběr</string>
+    <string name="selection_hold_other_end">Podržte druhé slovo</string>
+    <string name="selection_return_to_start">Zpět na začátek výběru</string>
+    <string name="selection_cancel">Zrušit výběr</string>
+    <string name="selection_section_changed">Výběr skončil na hranici oddílu.</string>
+    <string name="selection_extended">Výběr rozšířen</string>
     <string name="annotation_note">Poznámka</string>
     <string name="annotation_note_title">Poznámka</string>
     <string name="annotation_note_hint">Co tě při čtení napadlo?</string>
@@ -771,10 +777,15 @@
     <string name="reader_size_decrease">Zmenšit písmo</string>
     <string name="reader_size_increase">Zvětšit písmo</string>
     <string name="reader_brightness">Jas</string>
+    <string name="reader_brightness_dark">Jas · Tmavý</string>
+    <string name="reader_brightness_night">Jas · Noc</string>
+    <string name="reader_brightness_status_system">Systém</string>
+    <string name="reader_brightness_extra_dim">Extra ztlumení</string>
     <string name="reader_brightness_decrease">Snížit jas</string>
     <string name="reader_brightness_increase">Zvýšit jas</string>
     <string name="reader_brightness_system">Použít systémový jas</string>
     <string name="reader_brightness_level">Jas: %1$d%%</string>
+    <string name="reader_brightness_level_extra_dim">Jas: %1$d%%, extra ztlumení</string>
     <string name="reader_brightness_edge">Přejetím prstem nahoru nebo dolů podél tohoto okraje stránky změníš jas.</string>
     <string name="brightness_edge_off">Vypnuto</string>
     <string name="brightness_edge_left">Levý</string>
@@ -896,6 +907,9 @@
     <string name="reader_theme_section_accent">Doplňková barva</string>
     <string name="reader_theme_use_custom_accent">Použít vlastní doplňkovou barvu</string>
     <string name="reader_theme_accent_hex">Hex doplňkové barvy</string>
+    <string name="reader_theme_section_night_reading">Noční čtení</string>
+    <string name="reader_theme_dim_images">Ztlumit ilustrace v tmavém režimu</string>
+    <string name="reader_theme_dim_images_detail">Zjemní jasné obrázky a diagramy na tmavých a nočních stránkách</string>
     <string name="reader_theme_color_wheel">Barevné kolo</string>
     <string name="reader_theme_color_brightness">Jas</string>
     <string name="reader_theme_ok">OK</string>
@@ -1628,7 +1642,6 @@
     <string name="reader_menu_scroll_mode">Posouvání</string>
     <string name="reader_menu_auto_scroll">Automatický posun</string>
     <string name="reader_menu_translate">Přeložit</string>
-    <string name="reader_menu_whole_book">Celá kniha</string>
     <string name="reader_menu_read_aloud">Číst nahlas</string>
     <string name="reader_menu_sync">Synchronizovat</string>
     <string name="reader_menu_book_info">Informace o knize</string>
@@ -2222,7 +2235,7 @@
         <item quantity="other">Odeslat text %1$d kapitol službě %2$s ke shrnutí?</item>
     </plurals>
     <string name="whole_book_title">Překlady celých knih</string>
-    <string name="whole_book_none">Podrž obálku knihy a vyber Překlad, aby byla připravena pro čtení offline.</string>
+    <string name="whole_book_none">Podrž obálku knihy a vyber %1$s → %2$s, aby byla připravena pro čtení offline.</string>
     <string name="whole_book_scanning">Místní kontrola knihy. Během ní se žádný text neodesílá.</string>
     <string name="whole_book_opening">Otevírání a ověřování knihy…</string>
     <string name="whole_book_validating">Kontrola oddílů knihy…</string>
@@ -2692,4 +2705,29 @@
     <string name="md_footer_book">Průběh knihy</string>
     <string name="md_footer_slider">Posuvník</string>
     <string name="md_settings_footer_hint">Vypněte všechny a zápatí zmizí.</string>
+    <string name="focus_reading_title">Soustředěné čtení</string>
+    <string name="focus_reading_menu_detail">Číst jednu větu po druhé</string>
+    <string name="focus_reading_exit">Ukončit soustředěné čtení</string>
+    <string name="focus_reading_enable">Zapnout soustředěné čtení</string>
+    <string name="focus_reading_disable">Vypnout soustředěné čtení</string>
+    <string name="focus_reading_enable_audio">Zapnout hlas</string>
+    <string name="focus_reading_mute_audio">Přepnout na tiché čtení</string>
+    <string name="focus_reading_speed">Rychlost čtení</string>
+    <string name="focus_reading_slower">Snížit rychlost</string>
+    <string name="focus_reading_faster">Zvýšit rychlost</string>
+    <string name="focus_reading_play">Spustit automatický posun</string>
+    <string name="focus_reading_pause">Pozastavit automatický posun</string>
+    <string name="focus_reading_wpm_value">%1$d slov/min</string>
+    <string name="focus_reading_manual">Ručně</string>
+    <string name="focus_reading_auto">Auto</string>
+    <string name="focus_reading_show_controls">Zobrazit ovládací prvky</string>
+    <string name="focus_reading_hide_controls">Skrýt ovládací prvky</string>
+    <string name="spotify_resume">Pokračovat ve službě %1$s</string>
+    <string name="spotify_align">Zarovnat se službou %1$s</string>
+    <string name="spotify_no_position">Spusťte kapitolu v %1$s, pozastavte ji a zkuste to znovu.</string>
+    <string name="spotify_changed">Pozice se změnila. Zkontrolujte znovu obě pozice.</string>
+    <string name="spotify_failed">Zkontrolujte pozici v %1$s.</string>
+    <string name="spotify_playing">Přehrávání bylo spuštěno na aktivním zařízení služby %1$s.</string>
+    <string name="spotify_aligned">Pozice byly sladěny.</string>
+    <string name="spotify_align_confirm">Propojit pozici %1$d %% v EPUBu s kapitolou %2$s v čase %3$s ve službě %4$s?</string>
 </resources>

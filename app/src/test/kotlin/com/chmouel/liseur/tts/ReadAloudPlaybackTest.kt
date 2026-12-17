@@ -2,6 +2,8 @@ package com.chmouel.liseur.tts
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.chmouel.liseur.reader.PublicationContext
+import com.chmouel.liseur.reader.SentenceTokenizer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,7 @@ import org.readium.r2.shared.util.toUrl
 import org.readium.r2.shared.util.tokenizer.DefaultTextContentTokenizer
 import org.readium.r2.shared.util.tokenizer.TextTokenizer
 import org.readium.r2.shared.util.tokenizer.TextUnit
+import org.readium.r2.shared.util.use
 import org.readium.r2.streamer.PublicationOpener
 import org.readium.r2.streamer.parser.DefaultPublicationParser
 import org.robolectric.RobolectricTestRunner
@@ -139,7 +142,7 @@ class ReadAloudPlaybackTest {
     private fun translationOf(key: SpeechKey) = "T[${key.text}]#${key.place?.before.orEmpty().length}"
 
     /** Reads the book translated: each request translated by a fake, where it is, before its audio. */
-    private fun readTranslated(prefetch: Boolean = false, repeatedCount: Int? = null) {
+    private fun readTranslated(prefetch: Boolean = false, repeatedCount: Int? = null, silent: String? = null) {
         runBlocking(main) { playback.close() }
         if (repeatedCount != null) {
             publication.close()
@@ -165,7 +168,10 @@ class ReadAloudPlaybackTest {
         } else {
             null
         }
-        playback = newPlayback(prefetcher, anchored = true)
+        val keyBuilder: (suspend (String, Locator, String?, String?) -> SpeechKey)? = silent?.let { skipped ->
+            { text, locator, tId, cId -> SpeechKey.at(text, locator, tId, cId).copy(silent = text == skipped) }
+        }
+        playback = newPlayback(prefetcher, anchored = true, keyBuilder = keyBuilder)
     }
 
     private lateinit var cache: SpeechCache
@@ -184,6 +190,7 @@ class ReadAloudPlaybackTest {
         prefetcher: UtterancePrefetcher<Locator>? = null,
         anchored: Boolean = false,
         contextIdentity: suspend () -> String? = { null },
+        keyBuilder: (suspend (String, Locator, String?, String?) -> SpeechKey)? = null,
     ): ReadAloudPlayback {
         val context = ApplicationProvider.getApplicationContext<Application>()
         return runBlocking(main) {
@@ -206,6 +213,7 @@ class ReadAloudPlaybackTest {
                 onChapterEnded = { chapterStops.incrementAndGet() },
                 anchored = anchored,
                 contextIdentity = contextIdentity,
+                keyBuilder = keyBuilder,
             )
         }
     }
@@ -717,6 +725,63 @@ class ReadAloudPlaybackTest {
     }
 
     @Test
+    fun sentenceBoundariesStayAlignedAcrossFocusAndTranslationInAMultilingualEpub() = runBlocking {
+        val english = listOf(
+            "Mr. Darcy was waiting by the front door for Mrs. Bennet and Dr. Smith.",
+            "She brought something to read while she waited, e.g. Elizabeth's latest letter.",
+            "They had arranged to leave the house together at 5 p.m.",
+            "Darcy asked if she had written the address down as “Mr.”",
+            "Elizabeth laughed at the question and closed the door.",
+        )
+        val chinese = listOf("这是第一句。", "接下来是第二句！")
+        val englishMarkup = english.joinToString(" ").replace("Mr. Darcy", "<span>Mr.</span>\nDarcy")
+        val epub = File(folder.root, "multilingual.epub").also {
+            writeEpub(
+                it,
+                chapterOneBody = """
+                    <p>$englishMarkup</p>
+                    <p lang="zh" xml:lang="zh">${chinese.joinToString("")}</p>
+                """.trimIndent(),
+            )
+        }
+        openPublication(epub).use { book ->
+            val start = book.locatorFromLink(book.readingOrder.first())!!
+            val focus = PublicationUtteranceCursor(
+                book,
+                start,
+                BoundedSentenceTokenizer.factory(minLength = 0),
+                Language("en"),
+                overrideContentLanguage = false,
+            )
+            for (sentence in english + chinese) {
+                val (text, locator) = checkNotNull(focus.nextLocated())
+                assertEquals(sentence, text.text)
+                assertEquals(sentence, locator.text.highlight)
+            }
+
+            val page = PublicationContext.sentences(book, start, "en")
+            assertEquals(english, List(english.size) { page.next()?.text })
+            assertEquals(english, TranslatedSpeech.sentencesOf(english.joinToString(" "), Language("en")))
+        }
+    }
+
+    @Test
+    fun aLineWrapAfterATitleStaysWithinTheSentence() {
+        val tokenizer = SentenceTokenizer(Language("en"))
+        for (lineBreak in listOf("\n", "\r\n")) {
+            val first = "Mr.${lineBreak}Darcy turned away."
+            val text = "$first Elizabeth laughed."
+            assertEquals(listOf(first, "Elizabeth laughed."), tokenizer.tokenize(text).map(text::substring))
+        }
+
+        val paragraphs = "He wrote the title as Mr.\n\nDarcy turned away."
+        assertEquals(
+            listOf("He wrote the title as Mr.", "Darcy turned away."),
+            tokenizer.tokenize(paragraphs).map(paragraphs::substring),
+        )
+    }
+
+    @Test
     fun aSelectionStartsAtTheSentenceItIsIn() {
         val selection = chapterStart.copy(
             text = Locator.Text(
@@ -1055,6 +1120,17 @@ class ReadAloudPlaybackTest {
     }
 
     @Test
+    fun silentSentenceAdvancesTheSavedPlaceWhileTheNextTranslationWaits() {
+        readTranslated(silent = SECOND)
+        translationHolds[THIRD] = CompletableDeferred()
+        runBlocking(main) { playback.start(chapterStart) }
+        awaitPlayed(1)
+        awaitWaiting(true)
+        assertEquals(SECOND, playback.heard.value?.text?.highlight)
+        assertEquals(listOf(FIRST, THIRD), translatedKeys.map { it.text })
+    }
+
+    @Test
     fun untranslatedReadingWithActiveContextAnchorsRepeatedSentencesSeparately() {
         runBlocking(main) { playback.close() }
         val contextKeys = Collections.synchronizedList(mutableListOf<SpeechKey>())
@@ -1092,7 +1168,7 @@ class ReadAloudPlaybackTest {
         assertNotEquals(repeatInstructions[0], repeatInstructions[1])
     }
 
-    private fun writeEpub(target: File, repeatedCount: Int = 2) {
+    private fun writeEpub(target: File, repeatedCount: Int = 2, chapterOneBody: String? = null) {
         ZipOutputStream(target.outputStream()).use { zip ->
             val mimetype = "application/epub+zip".toByteArray()
             zip.setMethod(ZipOutputStream.STORED)
@@ -1140,13 +1216,15 @@ class ReadAloudPlaybackTest {
                   </spine>
                 </package>""",
             )
+            val body = chapterOneBody
+                ?: "<p>$FIRST $SECOND $THIRD $FOURTH ${List(repeatedCount) { REPEATED }.joinToString(" ")} $LAST ${TAIL.joinToString(" ")}</p>"
             put(
                 "OEBPS/one.xhtml",
                 """<?xml version="1.0" encoding="UTF-8"?>
                 <html xmlns="http://www.w3.org/1999/xhtml">
                   <head><title>One</title></head>
                   <body>
-                    <p>$FIRST $SECOND $THIRD $FOURTH ${List(repeatedCount) { REPEATED }.joinToString(" ")} $LAST ${TAIL.joinToString(" ")}</p>
+                    $body
                   </body>
                 </html>""",
             )

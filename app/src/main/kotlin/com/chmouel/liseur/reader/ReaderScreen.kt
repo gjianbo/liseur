@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.motionEventSpy
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -147,13 +148,14 @@ import com.chmouel.liseur.translate.MemoryPageTranslationCache
 import com.chmouel.liseur.translate.MemoryPageTranslationModes
 import com.chmouel.liseur.translate.PageTranslationCache
 import com.chmouel.liseur.translate.PageTranslationModes
-import com.chmouel.liseur.translate.WholeBookTranslationScreen
 import com.chmouel.liseur.translate.TranslateFeature
 import com.chmouel.liseur.translate.startPageTranslation
 import com.chmouel.liseur.readaloud.ReadAloudFeature
 import com.chmouel.liseur.data.db.AnnotationKind
 import com.chmouel.liseur.data.db.BookAnnotation
+import com.chmouel.liseur.data.settings.BrightnessSlot
 import com.chmouel.liseur.data.settings.DefinitionTarget
+import com.chmouel.liseur.data.settings.brightnessSlotFor
 import com.chmouel.liseur.reader.annotations.BookmarkRibbon
 import com.chmouel.liseur.reader.annotations.DECORATION_GROUP
 import com.chmouel.liseur.reader.annotations.HighlightPalette
@@ -223,7 +225,12 @@ import com.chmouel.liseur.reader.chrome.AUTO_SCROLL_CONTROLS_LINGER_MS
 import com.chmouel.liseur.reader.chrome.AutoScrollControls
 import com.chmouel.liseur.reader.chrome.AutoScrollSpeed
 import com.chmouel.liseur.reader.chrome.AutoScrollTicker
+import com.chmouel.liseur.reader.chrome.FocusReadingOverlay
 import com.chmouel.liseur.reader.chrome.autoScrollControlsShown
+import com.chmouel.liseur.reader.focus.FocusReadingHud
+import com.chmouel.liseur.reader.focus.FocusReadingState
+import com.chmouel.liseur.ui.reading.readingFamily
+import com.chmouel.liseur.reader.chrome.ExtendSelectionPill
 import com.chmouel.liseur.reader.chrome.JumpBackPill
 import com.chmouel.liseur.reader.chrome.PageCurl
 import com.chmouel.liseur.reader.chrome.isPageCurlSupportedOnDevice
@@ -249,6 +256,7 @@ import com.chmouel.liseur.reader.chrome.shownResource
 import com.chmouel.liseur.reader.chrome.visibleWebView
 import com.chmouel.liseur.reader.chrome.visibleWebViewCache
 import com.chmouel.liseur.reader.chrome.CachedLookup
+import com.chmouel.liseur.reader.chrome.attachedWebViews
 import com.chmouel.liseur.reader.chrome.layoutPasses
 import com.chmouel.liseur.reader.chrome.ChromeEdgeFade
 import com.chmouel.liseur.reader.chrome.ReadingScrubber
@@ -314,6 +322,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import java.io.IOException
@@ -328,7 +337,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -464,6 +475,7 @@ private const val SCREEN_SETTLE_POLLS = 12
 private enum class ReaderSheet { NONE, TYPOGRAPHY, ADVANCED, SELECTION_TOOLBAR, MORE, BOOK_INFO }
 
 @OptIn(
+    androidx.compose.ui.ExperimentalComposeUiApi::class,
     ExperimentalMaterial3Api::class,
     ExperimentalReadiumApi::class,
     ExperimentalLayoutApi::class,
@@ -533,6 +545,9 @@ internal fun ReaderScreen(
     onNavigatorChanged: (EpubNavigatorFragment?) -> Unit,
     onPageTurnerChanged: (PageTurner?) -> Unit,
     onChromeVisibleChanged: (Boolean) -> Unit = {},
+    onFocusReadingActiveChanged: (Boolean) -> Unit = {},
+    focusReadingStateFlow: StateFlow<FocusReadingState?> = MutableStateFlow(null),
+    onFocusReadingAction: ReaderFocusReadingActions = ReaderFocusReadingActions(),
     onPrefsAction: ReaderPrefsActions,
     onProgressAction: ReaderProgressActions,
     annotationsFlow: StateFlow<List<BookAnnotation>>,
@@ -582,8 +597,8 @@ internal fun ReaderScreen(
     pageTranslationModes: PageTranslationModes = remember { MemoryPageTranslationModes() },
     // Forgets this book's saved translations, here and on the account; null where nothing is saved.
     onClearTranslations: (() -> Unit)? = null,
-    // The book whole-book translation is prepared for from the ⋮ menu; null leaves the long press out.
-    wholeBook: ReaderWholeBook? = null,
+    // The book URL scopes saved page and word translations.
+    bookUrl: String? = null,
     // Who a selected name is, from the chapters before; null leaves the action out.
     companion: ReaderCompanion? = null,
     foldPosture: ReaderFoldPosture = ReaderFoldPosture.Flat,
@@ -609,7 +624,6 @@ internal fun ReaderScreen(
     // with: it saves a voice or the settings, and reading starts from the
     // menu afterwards.
     var readAloudSetup by remember { mutableStateOf(false) }
-    var wholeBookOpen by remember { mutableStateOf(false) }
     var searchHit by remember { mutableStateOf<Locator?>(null) }
     var sheet by remember { mutableStateOf(ReaderSheet.NONE) }
     var advancedOpenedFromMore by remember { mutableStateOf(false) }
@@ -690,6 +704,24 @@ internal fun ReaderScreen(
     val listeningTranslatedNow by rememberUpdatedState(listening?.translated == true)
     val listeningPlaying = listening?.playing == true
     val listeningPlayingNow by rememberUpdatedState(listeningPlaying)
+    val readAloudFeatureNow by rememberUpdatedState(readAloudFeature)
+    val readAloudBookIdNow by rememberUpdatedState(readAloud?.bookId)
+    val focusReadingState by focusReadingStateFlow.collectAsStateWithLifecycle()
+    val focusReadingActive = focusReadingState != null
+    val focusReadingActiveNow by rememberUpdatedState(focusReadingActive)
+    var focusHudVisible by remember { mutableStateOf(false) }
+    val onFocusReadingActionNow by rememberUpdatedState(onFocusReadingAction)
+    val publicationView = navigator?.publicationViewOrNull
+    DisposableEffect(publicationView, focusReadingActive) {
+        if (publicationView == null || !focusReadingActive) return@DisposableEffect onDispose {}
+        val previous = publicationView.importantForAccessibility
+        publicationView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        onDispose { publicationView.importantForAccessibility = previous }
+    }
+    LaunchedEffect(focusReadingActive) {
+        if (!focusReadingActive) focusHudVisible = false
+        onFocusReadingActiveChanged(focusReadingActive)
+    }
     val readAloudConfigured by readAloudFeature.configured.collectAsStateWithLifecycle()
     val translateReady by translate.ready.collectAsStateWithLifecycle()
     val translateLabel by translate.action.collectAsStateWithLifecycle()
@@ -735,7 +767,9 @@ internal fun ReaderScreen(
     // The activity decides what a keyboard's arrows mean, and the
     // answer depends on whether there is any chrome to move focus
     // around in.
-    LaunchedEffect(chromeVisible) { onChromeVisibleChanged(chromeVisible) }
+    LaunchedEffect(chromeVisible, focusReadingActive, focusHudVisible) {
+        onChromeVisibleChanged(if (focusReadingActive) focusHudVisible else chromeVisible)
+    }
     val typographyIsOwn by typographyIsOwnFlow.collectAsStateWithLifecycle()
     val progress by progressFlow.collectAsStateWithLifecycle()
     // How many screenfuls the resource on screen has, and which one is
@@ -813,27 +847,33 @@ internal fun ReaderScreen(
     // failed to recognise, or not on one we wrongly did, gets the
     // gesture back by setting E-ink mode themselves. That is the only
     // reason the mode keeps a manual override (ADR 22).
-    val pinchToResizeNow by rememberUpdatedState(pinchToResize && !LocalEInk.current)
+    val eInk = LocalEInk.current
+    val eInkNow by rememberUpdatedState(eInk)
+    val pinchToResizeNow by rememberUpdatedState(pinchToResize && !eInk)
     val fontSizeNow by rememberUpdatedState(prefs.fontSize)
     val setFontSizeNow by rememberUpdatedState(onPrefsAction.setFontSize)
     val touch = remember { TouchProbe() }
+    val activeBrightnessSlot = brightnessSlotFor(readingTheme)
+    val activeBrightness = prefs.effectiveBrightness(readingTheme, eInk)
     // The brightness an edge swipe is showing, ahead of the saved one.
     // Kept until the store holds the value and the screen has read it
     // back, so the page does not drop to the old brightness for a frame
     // (ADR 64).
-    var brightnessPreview by remember { mutableStateOf<Float?>(null) }
+    var brightnessPreview by remember { mutableStateOf<BrightnessPreview?>(null) }
     var brightnessSwiping by remember { mutableStateOf(false) }
+    LaunchedEffect(activeBrightnessSlot) { brightnessPreview = null }
     val edgeBrightnessNow by rememberUpdatedState(screenHandling.edgeBrightness)
-    val brightnessNow by rememberUpdatedState(prefs.brightness)
+    val brightnessNow by rememberUpdatedState(activeBrightness)
+    val brightnessSlotNow by rememberUpdatedState(activeBrightnessSlot)
     val commitBrightnessNow by rememberUpdatedState(onPrefsAction.commitBrightness)
     // The pointer loop runs in a restricted suspension scope, so taking
     // the brightness from the finger to the screen happens here.
-    suspend fun settleBrightness(target: Float) {
-        commitBrightnessNow(target)
+    suspend fun settleBrightness(slot: BrightnessSlot, target: Float) {
+        commitBrightnessNow(slot, target)
         withTimeoutOrNull(BRIGHTNESS_SETTLE_MS) {
-            snapshotFlow { brightnessNow }.first { it == target }
+            snapshotFlow { brightnessSlotNow != slot || brightnessNow == target }.first { it }
         }
-        if (brightnessPreview == target) brightnessPreview = null
+        if (brightnessPreview == BrightnessPreview(slot, target)) brightnessPreview = null
     }
     val systemGestures = WindowInsets.systemGestures
     var viewedImage by remember { mutableStateOf<ViewedImage?>(null) }
@@ -847,6 +887,10 @@ internal fun ReaderScreen(
     // started. This gives it a window onto the current value.
     val noteShowing by rememberUpdatedState(footnote != null)
     var selection by remember { mutableStateOf<ActiveSelection?>(null) }
+    var extending by remember { mutableStateOf<SelectionExtension?>(null) }
+    var extensionAtTop by remember(extending) { mutableStateOf(false) }
+    var anchorVisible by remember { mutableStateOf(true) }
+    var extensionEnd by remember { mutableStateOf<RectF?>(null) }
     var automaticSelection by remember { mutableStateOf<ActiveSelection?>(null) }
     var retainedDictionarySelection by remember { mutableStateOf<DictionarySelection?>(null) }
     val lookupGesture = remember(navigator) { SelectionLookupGesture() }
@@ -887,7 +931,7 @@ internal fun ReaderScreen(
     val view = LocalView.current
     val context = LocalContext.current
     val vocabulary = context.container.vocabulary
-    val vocabularyBookId = wholeBook?.bookUrl ?: readAloud?.bookId.orEmpty()
+    val vocabularyBookId = bookUrl ?: readAloud?.bookId.orEmpty()
     val vocabularyPrefs = context.container.appSettings
     val autoSaveVocabularyNow by remember(vocabularyPrefs) {
         vocabularyPrefs.settings.map { it.vocabularyAutoSave }.distinctUntilChanged()
@@ -1375,8 +1419,6 @@ internal fun ReaderScreen(
         effectScope.launch { navigate(nav, locator, event, verify) }
     }
 
-    val eInk = LocalEInk.current
-    val eInkNow by rememberUpdatedState(eInk)
     val pageCurlSupportedOnDevice = remember {
         isPageCurlSupportedOnDevice(
             manufacturer = Build.MANUFACTURER.orEmpty(),
@@ -1386,7 +1428,7 @@ internal fun ReaderScreen(
         )
     }
     var showingEnd by remember { mutableStateOf(false) }
-    chromeTransition.targetState = chromeVisible && !showingEnd
+    chromeTransition.targetState = chromeVisible && !showingEnd && !focusReadingActive
     val showingEndNow by rememberUpdatedState(showingEnd)
     var endpaperRtl by remember { mutableStateOf(false) }
     val pageTurnEffect = remember { PageTurnEffectState(effectScope) }
@@ -1476,7 +1518,7 @@ internal fun ReaderScreen(
     // every other way of turning it. Chrome up means the scrubber is on
     // the page, and a drag across it is a seek, not a turn.
     val pageGesturesFree = {
-        !chromeDrawn() && !effectiveScrollingNow && reflowableTextNow &&
+        !focusReadingActiveNow && !chromeDrawn() && !effectiveScrollingNow && reflowableTextNow &&
             !isPinching() && !selectionActive && selection == null &&
             tappedSelection == null &&
             viewedImageNow == null && !openingImageNow
@@ -1731,6 +1773,33 @@ internal fun ReaderScreen(
         }
     }
 
+    DisposableEffect(extending) {
+        val anchor = extending
+        onDispose { anchor?.discard() }
+    }
+    LaunchedEffect(navigator, layoutGeneration, pageTranslatedTurns) {
+        if (extending != null) {
+            extending = null
+            Toast.makeText(context, R.string.selection_text_unavailable, Toast.LENGTH_SHORT).show()
+        }
+        extensionEnd = null
+    }
+    LaunchedEffect(extending) {
+        val anchor = extending ?: return@LaunchedEffect
+        val nav = navigator ?: return@LaunchedEffect
+        nav.currentLocator.collectLatest { here ->
+            if (here.href != anchor.start.href || !anchor.current(nav)) {
+                extending = null
+                Toast.makeText(context, R.string.selection_section_changed, Toast.LENGTH_SHORT).show()
+            } else {
+                anchorVisible = anchor.visible() ?: run {
+                    extending = null
+                    true
+                }
+            }
+        }
+    }
+
     // Where the navigator says it is, told to the record of moves so a
     // move can be seen to have landed.
     //
@@ -1931,6 +2000,93 @@ internal fun ReaderScreen(
                 }
                 measureSectionScreens(nav, webViews, layoutGeneration)
             }
+        }
+    }
+
+    val focusBlur = FocusPageBlur.shouldBlur(focusReadingActive, eInk)
+    val blurredWebViews = remember(navigator) { java.util.Collections.newSetFromMap(WeakHashMap<WebView, Boolean>()) }
+    LaunchedEffect(navigator, focusBlur, LocalConfiguration.current.orientation) {
+        if (!focusBlur && blurredWebViews.isEmpty()) return@LaunchedEffect
+        val nav = navigator ?: return@LaunchedEffect
+        val root = nav.publicationViewOrNull ?: return@LaunchedEffect
+        val script = FocusPageBlur.scriptFor(focusBlur)
+        suspend fun applyToAll(): Boolean {
+            var needsRetry = false
+            for (web in attachedWebViews(root)) {
+                if (!focusBlur && web !in blurredWebViews) continue
+                val url = web.url
+                if (url.isNullOrBlank() || url == "about:blank") {
+                    needsRetry = true
+                    continue
+                }
+                // A rotation can reload the same URL in the same WebView with a fresh document.
+                if (focusBlur) blurredWebViews.add(web)
+                if (web.evaluateJsResult(script).getOrNull() == "\"ok\"") {
+                    if (!focusBlur) blurredWebViews.remove(web)
+                } else {
+                    needsRetry = true
+                }
+            }
+            return needsRetry
+        }
+        suspend fun applyWithRetry() {
+            var attempt = 0
+            while (applyToAll() && attempt < NIGHT_IMAGE_DIM_MAX_RETRIES) {
+                attempt++
+                delay(NIGHT_IMAGE_DIM_RETRY_MS)
+            }
+        }
+        applyWithRetry()
+        merge(nav.currentLocator.map { }, layoutPasses(root)).conflate().collect {
+            applyWithRetry()
+        }
+    }
+
+    val imageDimFactor = imageDimFactor(readingTheme, prefs.dimImagesInDark, eInk)
+    val dimmedWebViews = remember(navigator) { WeakHashMap<WebView, Pair<String?, Float?>?>() }
+    var everDimmed by remember(navigator) { mutableStateOf(false) }
+    LaunchedEffect(navigator, imageDimFactor) {
+        val dimming = imageDimFactor < NightImageDim.FULL_BRIGHTNESS_EPSILON
+        if (!dimming && !everDimmed) return@LaunchedEffect
+        if (dimming) everDimmed = true
+        val nav = navigator ?: return@LaunchedEffect
+        val root = nav.publicationViewOrNull ?: return@LaunchedEffect
+        val script = NightImageDim.scriptFor(imageDimFactor)
+        suspend fun applyToAll(): Boolean {
+            var needsRetry = false
+            for (web in attachedWebViews(root)) {
+                val url = web.url
+                if (url.isNullOrBlank() || url == "about:blank") {
+                    if (dimming) needsRetry = true
+                    continue
+                }
+                val target = url to imageDimFactor
+                val cached = dimmedWebViews[web]
+                if (cached == target) continue
+                val before = cached
+                dimmedWebViews[web] = url to null
+                val result = web.evaluateJsResult(script)
+                val value = result.getOrNull()
+                when {
+                    value == "\"ok\"" -> dimmedWebViews[web] = target
+                    // Keep cancelled/in-flight inserts eligible for an immediate retry.
+                    value == "\"loading\"" || result.isFailure || value == null -> {
+                        if (dimming || before != null) needsRetry = true
+                    }
+                }
+            }
+            return needsRetry
+        }
+        suspend fun applyWithRetry() {
+            var attempt = 0
+            while (applyToAll() && attempt < NIGHT_IMAGE_DIM_MAX_RETRIES) {
+                attempt++
+                delay(NIGHT_IMAGE_DIM_RETRY_MS)
+            }
+        }
+        applyWithRetry()
+        merge(nav.currentLocator.map { }, layoutPasses(root)).collectLatest {
+            applyWithRetry()
         }
     }
 
@@ -2293,6 +2449,38 @@ internal fun ReaderScreen(
     // waiting on, which matters most on electronic paper — it does nothing
     // about the platform's own magnifier and selection handles, which an
     // app hosting a web view has no say over at all.
+    val selectionDrag = remember(navigator) {
+        navigator?.publicationViewOrNull?.let { root ->
+            SelectionEdgeDrag(
+                root = root,
+                enabled = {
+                    extending == null && reflowableTextNow && !verticalText && !focusReadingActiveNow &&
+                        !showingEndNow && !isPinching() && !touch.claimed && touch.edgeSwipe == null &&
+                        sheet == ReaderSheet.NONE && !showToc && searchFor == null &&
+                        viewedImageNow == null && !openingImageNow && footnote == null &&
+                        automaticSelection == null && defineWord == null &&
+                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                },
+                scrolling = { effectiveScrollingNow },
+                eInk = { eInkNow },
+                onEndpoint = { rect ->
+                    rect.offset(-boxInWindow.x, -boxInWindow.y)
+                    extensionEnd = rect
+                    lookupGesture.selectText()
+                },
+            )
+        }
+    }
+    DisposableEffect(selectionDrag, lifecycle, layoutGeneration) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) selectionDrag?.cancel()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            selectionDrag?.selectionChanged(false)
+        }
+    }
     LaunchedEffect(navigator, selectionEvents) {
         tappedSelection = null
         // Cleared for the page being left, not only for the absence of
@@ -2308,6 +2496,7 @@ internal fun ReaderScreen(
             return@LaunchedEffect
         }
         selectionEvents.onEach {
+            selectionDrag?.selectionChanged(it == SelectionEvent.CHANGED)
             when (it) {
                 SelectionEvent.CHANGED -> {
                     selectionActive = true
@@ -2319,6 +2508,7 @@ internal fun ReaderScreen(
             settleMs = SELECTION_SETTLE_MS,
             read = { nav.currentSelection() },
             onSelection = { current ->
+                if (current == null) extensionEnd = null
                 if (current == null && automaticSelection == null) {
                     pendingLookup = null
                     lookupGesture.clear()
@@ -2331,6 +2521,18 @@ internal fun ReaderScreen(
                 }
             },
         )
+    }
+    LaunchedEffect(navigator, selection, extensionEnd != null) {
+        val active = selection ?: return@LaunchedEffect
+        if (extensionEnd == null) return@LaunchedEffect
+        val nav = navigator ?: return@LaunchedEffect
+        val web = nav.view?.let(::visibleWebView) ?: return@LaunchedEffect
+        val serial = touch.serial
+        val endpoint = SelectionExtension.visibleEndpoint(web)
+        if (nav === navigatorNow && selection === active && serial == touch.serial && extensionEnd != null) {
+            endpoint?.offset(-boxInWindow.x, -boxInWindow.y)
+            extensionEnd = endpoint
+        }
     }
 
     // Keep the hit you jumped to marked on the page, so the eye lands on
@@ -2360,10 +2562,12 @@ internal fun ReaderScreen(
     // The words a translated page could not mark itself, on a WebView too old for it.
     val spokenUnmarked = remember { MutableStateFlow<Pair<PageSentence, Locator.Text>?>(null) }
     val unmarked by spokenUnmarked.collectAsStateWithLifecycle()
-    LaunchedEffect(navigator, spoken, pageTranslated, unmarked) {
+    LaunchedEffect(navigator, spoken, pageTranslated, unmarked, focusReadingActive) {
         val nav = navigator ?: return@LaunchedEffect
-        // A translated page marks the voice's sentence itself, over the translation; see [TranslatedPages.follow].
-        val marked = if (pageTranslated) {
+        // Do not highlight the sentence in the underlying text while Focus Reading is active.
+        val marked = if (focusReadingActive) {
+            null
+        } else if (pageTranslated) {
             spoken?.let { at ->
                 unmarked?.takeIf { it.first == SpeechKey.sentenceAt(at.text.highlight.orEmpty(), at) }
                     ?.let { at.copy(text = it.second) }
@@ -2388,7 +2592,7 @@ internal fun ReaderScreen(
     // The voice's sentence as a translated page names it, for the page to mark over its translation.
     val spokenOnPage = remember { MutableStateFlow<PageSentence?>(null) }
     SideEffect {
-        spokenOnPage.value = spoken?.takeIf { listening?.translated == true }
+        spokenOnPage.value = spoken?.takeIf { listening?.translated == true && !focusReadingActive }
             ?.let { SpeechKey.sentenceAt(it.text.highlight.orEmpty(), it) }
     }
 
@@ -2641,15 +2845,146 @@ internal fun ReaderScreen(
         }
         wasListeningPlaying = listeningPlaying
     }
+    var pendingFocusExitLocator by remember { mutableStateOf<Locator?>(null) }
+    var pendingFocusExitGeneration by remember { mutableIntStateOf(IssuedMoves.NONE) }
+    var pendingFocusExitAppMoves by remember { mutableIntStateOf(appMoves) }
+    val currentAppMoves by rememberUpdatedState(appMoves)
+    var lastFocusLocator by remember { mutableStateOf<Locator?>(null) }
+    var wasFocusReadingActive by remember { mutableStateOf(false) }
+    var focusExitCaptured by remember { mutableStateOf(false) }
+    fun focusExitStillWanted(utterance: Locator): Boolean =
+        pendingFocusExitLocator == utterance &&
+            moves.generation() - pendingFocusExitGeneration == currentAppMoves - pendingFocusExitAppMoves
+
+    val currentFocusLocator = focusReadingState?.locator
+    LaunchedEffect(focusReadingActive, currentFocusLocator) {
+        if (focusReadingActive) {
+            if (!wasFocusReadingActive) {
+                pendingFocusExitLocator = null
+                pendingFocusExitGeneration = IssuedMoves.NONE
+                pendingFocusExitAppMoves = appMoves
+                focusExitCaptured = false
+            }
+            if (currentFocusLocator != null) lastFocusLocator = currentFocusLocator
+        } else if (wasFocusReadingActive) {
+            if (!focusExitCaptured) {
+                val exitTarget = currentFocusLocator ?: lastFocusLocator
+                pendingFocusExitLocator = exitTarget
+                pendingFocusExitGeneration = moves.generation()
+                pendingFocusExitAppMoves = appMoves
+            }
+            lastFocusLocator = null
+            focusExitCaptured = false
+        }
+        wasFocusReadingActive = focusReadingActive
+    }
+
+    // Keep the underlying Readium navigator in sync while stepping through sentences in Focus Reading.
+    LaunchedEffect(navigator, currentFocusLocator, followBlocked, pageTranslated, lifecycle) {
+        val nav = navigator ?: return@LaunchedEffect
+        val utterance = currentFocusLocator ?: return@LaunchedEffect
+        if (!focusReadingActive || followBlocked) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (gate.isGated || reflow.active) {
+                delay(READ_ALOUD_CAPTURE_WAIT_MS)
+                currentCoroutineContext().ensureActive()
+            }
+            if (focusReadingStateFlow.value?.locator != utterance) return@repeatOnLifecycle
+            val showing = spokenShowing(nav, utterance)
+            currentCoroutineContext().ensureActive()
+            if (focusReadingStateFlow.value?.locator != utterance) return@repeatOnLifecycle
+            if (!showing) {
+                val target = if (pageTranslated) {
+                    TranslatedPages.shownLocator(nav, utterance) ?: utterance.copy(text = Locator.Text())
+                } else {
+                    utterance
+                }
+                currentCoroutineContext().ensureActive()
+                if (focusReadingStateFlow.value?.locator != utterance) return@repeatOnLifecycle
+                navigate(nav, target, NavigatorPositionEvent.READER_MOVEMENT)
+            }
+        }
+    }
+
+    LaunchedEffect(navigator, pendingFocusExitLocator, followBlocked, pageTranslated, lifecycle) {
+        val nav = navigator ?: return@LaunchedEffect
+        val utterance = pendingFocusExitLocator ?: return@LaunchedEffect
+        if (followBlocked) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (gate.isGated || reflow.active) {
+                delay(READ_ALOUD_CAPTURE_WAIT_MS)
+                currentCoroutineContext().ensureActive()
+            }
+            if (!focusExitStillWanted(utterance)) {
+                pendingFocusExitLocator = null
+                return@repeatOnLifecycle
+            }
+            val showing = spokenShowing(nav, utterance)
+            currentCoroutineContext().ensureActive()
+            if (!focusExitStillWanted(utterance)) {
+                pendingFocusExitLocator = null
+                return@repeatOnLifecycle
+            }
+            val target = if (pageTranslated) {
+                TranslatedPages.shownLocator(nav, utterance) ?: utterance.copy(text = Locator.Text())
+            } else {
+                utterance
+            }
+            if (!showing) {
+                currentCoroutineContext().ensureActive()
+                if (!focusExitStillWanted(utterance)) {
+                    pendingFocusExitLocator = null
+                    return@repeatOnLifecycle
+                }
+                followDetached = false
+                followedAt = SystemClock.elapsedRealtime()
+                navigate(nav, target, NavigatorPositionEvent.LOCAL_JUMP)
+                // Count this self-issued LOCAL_JUMP so focusExitStillWanted stays true
+                // unless the user moves again while waiting for layout to settle.
+                pendingFocusExitGeneration = moves.generation()
+                pendingFocusExitAppMoves = currentAppMoves
+                delay(READ_ALOUD_CAPTURE_WAIT_MS)
+                settleLayout()
+            } else {
+                followDetached = false
+            }
+            if (focusExitStillWanted(utterance)) {
+                val native = nav.currentLocator.value
+                val captured = if (effectiveScrollingNow) scrolledPlace(nav) else capture(nav, native)
+                val saved = focusExitLocatorToSave(
+                    exitLocator = utterance,
+                    pageLocator = captured,
+                    pageTranslated = pageTranslated,
+                ).let(onProgressAction.prepareLocator)
+                if (focusExitStillWanted(utterance)) {
+                    publishCaptured(
+                        nav,
+                        saved,
+                        NavigatorPositionEvent.LOCAL_JUMP,
+                        expectedNative = native.takeUnless { effectiveScrollingNow },
+                    )
+                }
+            }
+            pendingFocusExitLocator = null
+        }
+    }
     LaunchedEffect(autoScrollArmed) {
         if (autoScrollArmed && listeningPlayingNow) readAloudFeature.pause()
+        if (autoScrollArmed && focusReadingActiveNow) onFocusReadingActionNow.stop()
     }
     // Coming back to a book whose voice played on while it was out of
     // sight (the screen off, another app) finds the page where the voice
-    // is, wherever the reader had left it.
+    // is, wherever the reader had left it. Focus Reading pauses when
+    // backgrounded.
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) followDetached = false
+            when (event) {
+                Lifecycle.Event.ON_START -> followDetached = false
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    onFocusReadingActionNow.pauseForBackground()
+                }
+                else -> Unit
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -2821,6 +3156,58 @@ internal fun ReaderScreen(
             }
         }
 
+    // Starts standalone Focus Reading from the current page.
+    // Disabled while page translation is active because FocusReadingCursor
+    // walks the publication's original XHTML rather than translated swaps.
+    val focusReadingFromHere: (() -> Unit)? = if (reflowableText && !pageTranslated) {
+        {
+            autoScrollArmed = false
+            readAloudFeature.stop()
+            returnRequested = false
+            focusHudVisible = false
+            chromeVisible = false
+            val attempt = pageTranslationStarts.get()
+            effectScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val nav = navigatorNow ?: return@launch
+                val captured = if (effectiveScrollingNow) {
+                    scrolledPlace(nav) ?: return@launch
+                } else {
+                    capture(nav, nav.currentLocator.value)
+                }
+                if (
+                    pageTranslationStarts.get() != attempt ||
+                    navigatorNow !== nav ||
+                    !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                ) {
+                    return@launch
+                }
+                val startLocator = SpokenPassage.startingPoint(nav, captured)
+                if (
+                    pageTranslationStarts.get() != attempt ||
+                    navigatorNow !== nav ||
+                    !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                ) {
+                    return@launch
+                }
+                onFocusReadingAction.start(startLocator)
+            }
+        }
+    } else {
+        null
+    }
+
+    fun exitFocusReading() {
+        val exitTarget = focusReadingState?.locator ?: lastFocusLocator
+        if (exitTarget != null) {
+            pendingFocusExitLocator = exitTarget
+            pendingFocusExitGeneration = moves.generation()
+            pendingFocusExitAppMoves = appMoves
+        }
+        focusExitCaptured = true
+        focusHudVisible = false
+        onFocusReadingAction.stop()
+    }
+
     /**
      * Translates the page sentence by sentence from [selection] on, the
      * way read aloud reads it, in place of the book's words. Read aloud
@@ -2834,12 +3221,13 @@ internal fun ReaderScreen(
         val shared = readAloud?.bookId?.let(readAloudFeature::translation)
             ?.takeIf { it.source == source && it.target == target }
         if (shared == null) readAloudFeature.stop()
+        if (focusReadingActiveNow) onFocusReadingActionNow.stop()
         stopTranslatingPage()
         val attempt = pageTranslationStarts.get()
         return startPageTranslation(
             open = {
                 shared?.translations?.takeIf { it.acquire() }
-                    ?: translate.openPage(source, target, wholeBook?.bookUrl ?: readAloud?.bookId)?.let {
+                    ?: translate.openPage(source, target, bookUrl ?: readAloud?.bookId)?.let {
                         SentenceTranslations(it, pageTranslations, PublicationContext.preceding(publication, source), bookFacts)
                     }
             },
@@ -3020,6 +3408,8 @@ internal fun ReaderScreen(
                     onSelectionDismissed()
                     nav.clearSelection()
                     selection = null
+                    extending = null
+                    extensionEnd = null
                     tappedSelection = ActiveSelection(locator, rect, annotation)
                     tappedAt = SystemClock.elapsedRealtime()
                     chromeVisible = false
@@ -3123,6 +3513,7 @@ internal fun ReaderScreen(
     val storyAvailable = companion?.storyAvailable?.collectAsStateWithLifecycle()?.value == true
     val companionPeek = companion?.peek?.collectAsStateWithLifecycle()?.value
     val canAutoScroll = autoScrollArmed &&
+        extending == null &&
         !autoScrollPaused &&
         effectiveScrolling &&
         !chromeVisible &&
@@ -3595,7 +3986,7 @@ internal fun ReaderScreen(
             navigateLater(target.locator, NavigatorPositionEvent.LOCAL_JUMP)
         }
     }
-    ImmersiveMode(hideSystemBars = !chromeVisible)
+    ImmersiveMode(hideSystemBars = if (focusReadingActive) !focusHudVisible else !chromeVisible)
     // While the way-back pill shows, Back takes it (#275). This must be
     // registered before the overlays' handlers: the last one registered
     // wins, so search, the contents, a footnote or an image still close
@@ -3613,19 +4004,17 @@ internal fun ReaderScreen(
     }
     // Back, while a source is shown, goes back to where the reader asked.
     BackHandler(enabled = companionPeek != null) { returnToAsking() }
-    val resolvedBrightness = resolveScreenBrightness(
-        brightness = brightnessPreview ?: prefs.brightness,
-        eInk = eInk,
-    )
-    ScreenBrightness(
-        windowBrightness = resolvedBrightness.windowBrightness,
-        dimAlpha = resolvedBrightness.dimAlpha,
-        imageViewerOpen = viewedImage != null,
-    )
-    // Auto-scroll implies it: a page that carries itself past a screen
-    // timeout is a page nobody is reading. The reader's own switch still
-    // decides everything else, and this adds nothing once the page stops.
-    KeepScreenOn(enabled = keepScreenOn || autoScrollArmed)
+    fun cancelExtension() {
+        extending = null
+        onSelectionDismissed()
+        navigatorNow?.clearSelection()
+        selection = null
+    }
+    BackHandler(enabled = extending != null, onBack = ::cancelExtension)
+    // Auto-scroll and Focus Reading auto-advance imply it: a page or
+    // sentence that carries itself past a screen timeout is one nobody
+    // is reading. The reader's own switch still decides everything else.
+    KeepScreenOn(enabled = keepScreenOn || autoScrollArmed || focusReadingState?.playing == true)
 
     /*
      * The place a scrolled page has reached, published only when the
@@ -3987,21 +4376,34 @@ internal fun ReaderScreen(
                         // early outs so the lift always ends it.
                         touch.edgeSwipe?.let { swipe ->
                             event.changes.forEach { it.consume() }
-                            event.changes.firstOrNull { it.id == swipe.pointer && it.pressed }?.let {
-                                brightnessPreview = BrightnessSwipe.valueFor(
-                                    swipe.value,
-                                    it.position.y - swipe.y,
-                                    boxSize.height.toFloat(),
-                                )
+                            if (swipe.slot != brightnessSlotNow) {
+                                swipe.aborted = true
+                            }
+                            if (swipe.aborted) {
+                                brightnessSwiping = false
+                                brightnessPreview = null
+                            } else {
+                                event.changes.firstOrNull { it.id == swipe.pointer && it.pressed }?.let {
+                                    brightnessPreview = BrightnessPreview(
+                                        slot = swipe.slot,
+                                        value = BrightnessSwipe.valueFor(
+                                            swipe.value,
+                                            it.position.y - swipe.y,
+                                            boxSize.height.toFloat(),
+                                        ),
+                                    )
+                                }
                             }
                             if (down.isEmpty()) {
                                 touch.edgeSwipe = null
                                 brightnessSwiping = false
-                                brightnessPreview?.let { target ->
-                                    // Saved once, on lift, and the preview
-                                    // stays until the screen reads the
-                                    // stored value back (ADR 64).
-                                    effectScope.launch { settleBrightness(target) }
+                                if (!swipe.aborted) {
+                                    brightnessPreview?.takeIf { it.slot == swipe.slot }?.let { preview ->
+                                        // Saved once, on lift, and the preview
+                                        // stays until the screen reads the
+                                        // stored value back (ADR 64).
+                                        effectScope.launch { settleBrightness(swipe.slot, preview.value) }
+                                    }
                                 }
                             }
                             continue
@@ -4086,10 +4488,11 @@ internal fun ReaderScreen(
                                     longPressMs = longPressMs,
                                 )
                             ) {
-                                val start = brightnessPreview ?: brightnessNow
+                                val slot = brightnessSlotNow
+                                val start = brightnessPreview?.takeIf { it.slot == slot }?.value ?: brightnessNow
                                     ?: readerBrightnessForWindow(systemBrightness(view.context), eInkNow)
-                                touch.edgeSwipe = EdgeSwipe(finger.id, finger.position.y, start)
-                                brightnessPreview = start
+                                touch.edgeSwipe = EdgeSwipe(finger.id, finger.position.y, start, slot)
+                                brightnessPreview = BrightnessPreview(slot, start)
                                 brightnessSwiping = true
                                 event.changes.forEach { it.consume() }
                                 continue
@@ -4324,7 +4727,8 @@ internal fun ReaderScreen(
                                     },
                                 )
                         },
-                    ),
+                    )
+                    .motionEventSpy { selectionDrag?.touch(it) },
             ) { fragment ->
                 builtNavigator.value = fragment
                 fragment.view?.let(::consumeInsetsForReadium)
@@ -4381,13 +4785,71 @@ internal fun ReaderScreen(
         PageTurnOverlay(pageTurnEffect, pageOverlayBounds)
         PageCurlOverlay(pageCurl, pageOverlayBounds)
 
+        val activeFocusState = focusReadingState
+        if (activeFocusState != null) {
+            val importedFonts by context.container.userFonts.fonts.collectAsStateWithLifecycle()
+            val focusFontFamily = prefs.font.readingFamily(importedFonts)
+            val navigatorOverflow = navigator?.overflow?.collectAsStateWithLifecycle()?.value
+            val focusRtl = isFocusReadingRtl(
+                navigatorProgression = navigatorOverflow?.readingProgression,
+                publicationProgression = publication.metadata.readingProgression,
+            )
+            if (activeFocusState.sentence.isNotBlank()) {
+                FocusReadingOverlay(
+                    sentence = activeFocusState.sentence,
+                    theme = readingTheme,
+                    prefs = prefs,
+                    fontFamily = focusFontFamily,
+                    rtl = focusRtl,
+                    scrolling = effectiveScrolling,
+                    tapLayout = tapLayout,
+                    chromeVisible = focusHudVisible,
+                    onShowChrome = {
+                        onFocusReadingAction.pause()
+                        focusHudVisible = true
+                    },
+                    onHideChrome = { focusHudVisible = false },
+                    onPrevious = { onFocusReadingAction.step(false) },
+                    onNext = { onFocusReadingAction.step(true) },
+                )
+            }
+            FocusReadingHud(
+                visible = focusHudVisible,
+                state = activeFocusState,
+                chapterTitle = progress?.chapterTitle ?: activeFocusState.locator.title,
+                bookTitle = publication.metadata.title,
+                progressPercent = progress?.percent
+                    ?: activeFocusState.locator.locations.totalProgression?.let { (it * 100).toInt().coerceIn(0, 100) },
+                theme = readingTheme,
+                onExitFocus = ::exitFocusReading,
+                onOpenTypography = {
+                    onFocusReadingAction.pause()
+                    advancedOpenedFromMore = false
+                    sheet = ReaderSheet.TYPOGRAPHY
+                },
+                onAutoAdvanceChanged = { auto ->
+                    onFocusReadingAction.setAutoAdvance(auto)
+                },
+                onPlay = {
+                    focusHudVisible = false
+                    onFocusReadingAction.play()
+                },
+                onPause = onFocusReadingAction.pause,
+                onSlower = { onFocusReadingAction.stepWpm(-1) },
+                onFaster = { onFocusReadingAction.stepWpm(1) },
+                onPrevious = { onFocusReadingAction.step(false) },
+                onNext = { onFocusReadingAction.step(true) },
+                modifier = behindViewer,
+            )
+        }
+
         // The ribbon is the marker for a page with no chrome on it. The
         // app bar is placed over this corner and hit first, and its
         // pointer input is not shared with the siblings under it
         // (sharePointerInputWithSiblings), so while the chrome is up a
         // tap here never reaches the ribbon at all. The bookmark button
         // in the bar is what answers there instead.
-        if (!showingEnd && !chromeVisible) {
+        if (!showingEnd && !chromeVisible && !focusReadingActive) {
             BookmarkRibbon(
                 bookmarked = bookmarked,
                 theme = readingTheme,
@@ -4439,6 +4901,26 @@ internal fun ReaderScreen(
             }
         }
 
+        val extensionPill: @Composable (Modifier) -> Unit = { modifier ->
+            extending?.let { anchor ->
+                ExtendSelectionPill(
+                    theme = readingTheme,
+                    excerpt = anchor.start.text.highlight?.take(64)?.takeUnless { anchorVisible },
+                    atTop = extensionAtTop && !chromeVisible,
+                    onMove = {
+                        extensionAtTop = chromeVisible || !extensionAtTop
+                        chromeVisible = false
+                    },
+                    onReturn = { navigateLater(anchor.start, NavigatorPositionEvent.LOCAL_JUMP) },
+                    onCancel = ::cancelExtension,
+                    modifier = modifier,
+                )
+            }
+        }
+        if (extensionAtTop && !chromeVisible && !showingEnd) {
+            extensionPill(Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.displayCutout))
+        }
+
         // The bars come and go with the chrome, so this corner takes the
         // live navigation-bar inset: it lifts the pills clear of a bar
         // that is actually there, and asks for nothing when there is
@@ -4453,7 +4935,7 @@ internal fun ReaderScreen(
         // (#223). The scrubber takes the same inset inside its own
         // paper instead, so the panel reaches the edge while its
         // controls stay where they are.
-        val scrubberShown = !showingEnd && chromeVisible && progress != null
+        val scrubberShown = !showingEnd && !focusReadingActive && chromeVisible && progress != null
         val tabletopBottomModifier = if (
             foldPosture is ReaderFoldPosture.Tabletop &&
             foldPosture.bottomPaneHeightPx > 0
@@ -4481,7 +4963,8 @@ internal fun ReaderScreen(
                         modifier = Modifier.align(Alignment.CenterHorizontally),
                     )
                 }
-                jumpBack?.let { target ->
+                if (!extensionAtTop || chromeVisible) extensionPill(Modifier.align(Alignment.CenterHorizontally))
+                jumpBack?.takeIf { extending == null }?.let { target ->
                     JumpBackPill(
                         position = target.position,
                         fromSync = target.fromSync,
@@ -4496,7 +4979,7 @@ internal fun ReaderScreen(
                 }
                 // The way back outranks the way forward: a jump that just
                 // happened is the fresher offer, and two pills is a quiz.
-                if (jumpBack == null) {
+                if (jumpBack == null && extending == null) {
                     catchUp?.let { offer ->
                         CatchUpPill(
                             position = offer.position,
@@ -4538,21 +5021,23 @@ internal fun ReaderScreen(
                         translate.PageCredit(translationsBy, readingTheme, Modifier.align(Alignment.CenterHorizontally))
                     }
                 }
-                readAloud?.let {
-                    readAloudFeature.Player(
-                        bookId = it.bookId,
-                        theme = readingTheme,
-                        controls = chromeVisible,
-                        away = awayFromVoice,
-                        onReturnToVoice = {
-                            returnRequestedGeneration = moves.generation()
-                            returnRequestedAppMoves = appMoves
-                            returnRequested = true
-                        },
-                        onReadFromHere = readAloudFromHere,
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
-                        start = it.start,
-                    )
+                if (!focusReadingActive) {
+                    readAloud?.let {
+                        readAloudFeature.Player(
+                            bookId = it.bookId,
+                            theme = readingTheme,
+                            controls = chromeVisible,
+                            away = awayFromVoice,
+                            onReturnToVoice = {
+                                returnRequestedGeneration = moves.generation()
+                                returnRequestedAppMoves = appMoves
+                                returnRequested = true
+                            },
+                            onReadFromHere = readAloudFromHere,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                            start = it.start,
+                        )
+                    }
                 }
                 // Above the scrubber, so a reader who stopped the page by
                 // raising the chrome finds play right there. The offers
@@ -4651,7 +5136,7 @@ internal fun ReaderScreen(
         // says, and a scrolled page runs under this corner, so a footer
         // left drawn there prints itself over the text. The figures are
         // one tap away with the rest of the chrome.
-        val footerDrawn = footerShowing && !showingEnd && !chromeVisible &&
+        val footerDrawn = footerShowing && !showingEnd && !focusReadingActive && !chromeVisible && extending == null &&
             !effectiveScrolling && jumpBack == null && catchUp == null && !translationResumedCue
         // The clock and the battery are read when the footer is drawn,
         // and on electronic paper nothing else nudges them, so a page
@@ -4950,7 +5435,7 @@ internal fun ReaderScreen(
             pinchRefused = { pinchRefused },
             pinchTarget = { pinchTarget },
             brightnessSwiping = { brightnessSwiping },
-            brightnessPreview = { brightnessPreview },
+            brightnessPreview = { brightnessPreview?.takeIf { it.slot == activeBrightnessSlot }?.value },
             theme = readingTheme,
             modifier = Modifier.fillMaxSize().then(behindViewer),
         )
@@ -4972,6 +5457,7 @@ internal fun ReaderScreen(
     // so the same event is raised here first, where it cancels that read
     // instead of racing it.
     fun dismissSelection() {
+        extensionEnd = null
         retainedDictionarySelection?.discard()
         retainedDictionarySelection = null
         automaticSelection = null
@@ -5190,6 +5676,61 @@ internal fun ReaderScreen(
         return selection
     }
 
+    fun beginExtension(active: ActiveSelection) {
+        val nav = navigatorNow ?: return
+        val serial = touch.serial
+        val layout = layoutGeneration
+        effectScope.launch {
+            val live = liveSelection(active, strict = true) ?: return@launch
+            val anchor = SelectionExtension.begin(nav, live.locator)
+            if (nav !== navigatorNow || selection !== live || serial != touch.serial ||
+                layout != layoutGeneration || pageTranslated || extending != null
+            ) {
+                anchor?.discard()
+                return@launch
+            }
+            if (anchor == null) {
+                Toast.makeText(context, R.string.selection_text_unavailable, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            anchorVisible = true
+            extending = anchor
+            dismissSelection()
+        }
+    }
+
+    // Wait for the second long press to finish before changing its range.
+    // Replacing a range can restart ActionMode, so its intermediate CLEARED
+    // must not cancel the pending join or arm a new dictionary lookup.
+    LaunchedEffect(extending) {
+        val anchor = extending ?: return@LaunchedEffect
+        val nav = navigator ?: return@LaunchedEffect
+        while (extending === anchor) {
+            snapshotFlow { selection != null && !fingerDown }.first { it }
+            val serial = touch.serial
+            fun wanted() = extending === anchor && nav === navigatorNow && serial == touch.serial &&
+                !fingerDown && !pageTranslated && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            val endpoint = anchor.finish(nav, ::wanted)
+            if (!wanted()) break
+            if (endpoint != null) {
+                withFrameNanos { }
+                val combined = nav.currentSelection()
+                if (!wanted()) break
+                if (combined != null && anchor.current(nav)) {
+                    lookupGesture.selectText()
+                    endpoint.offset(-boxInWindow.x, -boxInWindow.y)
+                    extensionEnd = endpoint
+                    selection = ActiveSelection(combined.locator, combined.rect)
+                    break
+                }
+            }
+            dismissSelection()
+            Toast.makeText(context, R.string.selection_text_unavailable, Toast.LENGTH_SHORT).show()
+            if (!anchor.current(nav) || anchor.visible() == null) break
+        }
+        if (extending === anchor) extending = null
+    }
+
     // One set of actions for the bar and for the definition sheet a long
     // press opens. The sheet acts on the selection it was opened for and
     // closes first.
@@ -5262,6 +5803,9 @@ internal fun ReaderScreen(
         }
         return SelectionActions(
             layout = selectionActionLayout,
+            onExtend = if (!inSheet && active.existing == null && reflowableText && !verticalText && !pageTranslated) {
+                { beginExtension(active) }
+            } else null,
             onWebsite = { entry -> actOnShownText(withLanguage = true) { text, language ->
                 val here = progressFlow.value
                 val shownPage = footerPages(reflowableText, sectionScreens, here, bookScreens)
@@ -5511,7 +6055,7 @@ internal fun ReaderScreen(
                                 return if (selectionWasTranslated) capture(nav, spoken) else spoken
                             }
                             effectScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                startReadAloudFromHere(reading, ::startingPoint)
+                                startReadAloudFromHere(reading, startingPoint = ::startingPoint)
                             }
                         }
                     }
@@ -5559,7 +6103,7 @@ internal fun ReaderScreen(
     val selectionLocale = LocalConfiguration.current.locales[0]
     LaunchedEffect(selection, dictionary.onLongPress, dictionary.target) {
         val active = selection ?: return@LaunchedEffect
-        if (!dictionary.onLongPress || dictionary.target != DefinitionTarget.BUILT_IN ||
+        if (extending != null || !dictionary.onLongPress || dictionary.target != DefinitionTarget.BUILT_IN ||
             tappedSelection != null || automaticSelection != null || defineWord != null ||
             active.existing != null || pendingLookup != null || lookupGesture.handled
         ) return@LaunchedEffect
@@ -5674,7 +6218,7 @@ internal fun ReaderScreen(
             }
 
         (tappedSelection ?: selection)
-            ?.takeIf { viewedImage == null && notedTap == null && automaticSelection == null && pendingLookup == null }
+            ?.takeIf { extending == null && viewedImage == null && notedTap == null && automaticSelection == null && pendingLookup == null }
             ?.let { active ->
                 val translationRun = if (pageTranslated) {
                     pageTranslation ?: restoringPageTranslation
@@ -5689,11 +6233,13 @@ internal fun ReaderScreen(
                     onActionInvoked = ::dismissSelection,
                 )
                 SelectionPopup(
-                    offset = active.popupOffset(density),
+                    offset = active.popupOffset(density, extensionEnd, boxSize.height),
+                    extended = extensionEnd != null,
                     activeTint = active.existing?.tint?.let(HighlightTint::fromName),
                     palette = highlightPalette,
                     actions = remember(
                         active,
+                        verticalText,
                         dictionary,
                         translateReady,
                         translateLabel,
@@ -5921,7 +6467,7 @@ internal fun ReaderScreen(
             translate.Sheet(
                 passage = passage.word,
                 declared = listOfNotNull(passage.language),
-                bookUrl = wholeBook?.bookUrl ?: readAloud?.bookId,
+                bookUrl = bookUrl ?: readAloud?.bookId,
                 onDismiss = { dictionaryTranslation = null },
             )
         }
@@ -5929,7 +6475,7 @@ internal fun ReaderScreen(
         translatePassage?.let { passage ->
             translate.Sheet(
                 passage = passage.text,
-                bookUrl = wholeBook?.bookUrl ?: readAloud?.bookId,
+                bookUrl = bookUrl ?: readAloud?.bookId,
                 declared = publication.metadata.languages,
                 onDismiss = { translatePassage = null },
                 // A fixed-layout page's text sits where its picture put it.
@@ -6005,22 +6551,7 @@ internal fun ReaderScreen(
             }
         }
 
-        wholeBook?.takeIf { wholeBookOpen }?.let { book ->
-            WholeBookTranslationScreen(
-                bookUrl = book.bookUrl,
-                previewPosition = {
-                    navigatorNow?.let { nav ->
-                        if (effectiveScrollingNow) scrolledPlace(nav) else capture(nav, nav.currentLocator.value)
-                    }
-                },
-                onDismiss = { wholeBookOpen = false },
-                onOpenSettings = { wholeBookOpen = false; translationSettingsOpen = true },
-            )
-        }
-
         val uiLocale = LocalConfiguration.current.locales[0]
-        val wholeBookSavedFlow = remember(wholeBook) { wholeBook?.saved ?: flowOf(false) }
-        val wholeBookSaved by wholeBookSavedFlow.collectAsStateWithLifecycle(false)
         val translateEntry by produceState<ReaderTranslateEntry?>(
             null,
             chromeVisible,
@@ -6029,7 +6560,6 @@ internal fun ReaderScreen(
             pageTranslated,
             uiLocale,
             translationSettingsOpen,
-            wholeBookSaved,
         ) {
             if (translationSettingsOpen) return@produceState
             val languages = if (translate.isAvailable && translateReady && !pageTranslated && reflowableText) {
@@ -6042,8 +6572,6 @@ internal fun ReaderScreen(
                 reflowable = reflowableText,
                 translated = pageTranslated,
                 languages = languages,
-                wholeBookEligible = wholeBook != null && translate.translatesWholeBooks(),
-                wholeBookSaved = wholeBookSaved,
             )
         }
         val translateFromHere: (PageTranslationModes.Mode) -> Unit = { languages ->
@@ -6132,7 +6660,6 @@ internal fun ReaderScreen(
             },
             onOpenTranslationSettings = { translationSettingsOpen = true },
             onStopTranslatingBook = ::stopTranslatingBook,
-            onOpenWholeBook = { wholeBookOpen = true },
             listening = listening != null,
             hasReadAloudFromHere = readAloudFromHere != null,
             narrateEntry = narrateEntry,
@@ -6142,6 +6669,11 @@ internal fun ReaderScreen(
             },
             onStopReadAloud = readAloudFeature::stop,
             onOpenReadAloudSetup = { readAloudSetup = true },
+            focusReadingAvailable = focusReadingFromHere != null && !focusReadingActive,
+            onStartFocusReading = {
+                chromeVisible = false
+                focusReadingFromHere?.invoke()
+            },
             syncable = syncable,
             onSyncBook = onBookSyncAction.start,
             trackerOnlySync = onBookSyncAction.trackerOnlySync,
@@ -6154,6 +6686,10 @@ internal fun ReaderScreen(
             sectionScreens = sectionScreens,
             bookScreens = bookScreens,
         )
+
+        BackHandler(enabled = focusReadingActive && !showingEnd && sheet == ReaderSheet.NONE) {
+            exitFocusReading()
+        }
 
         BackHandler(enabled = showingEnd) {
             showingEnd = false
@@ -6308,7 +6844,14 @@ internal fun ReaderScreen(
     // Above everything the reader window draws, side panes included, so
     // opening one at the lowest brightness does not light the screen back
     // up. It takes no touches.
-    UltraDimOverlay(dimAlpha = resolvedBrightness.dimAlpha)
+    ReaderBrightness(
+        slot = activeBrightnessSlot,
+        saved = activeBrightness,
+        preview = { brightnessPreview?.takeIf { it.slot == activeBrightnessSlot }?.value },
+        eInk = eInk,
+        motionRemoved = motionRemoved,
+        imageViewerOpen = viewedImage != null,
+    )
 }
 
 @Composable
@@ -6360,13 +6903,14 @@ private fun ReaderSheetHost(
     onTranslateFromHere: (PageTranslationModes.Mode) -> Unit,
     onOpenTranslationSettings: () -> Unit,
     onStopTranslatingBook: () -> Unit,
-    onOpenWholeBook: () -> Unit,
     listening: Boolean,
     hasReadAloudFromHere: Boolean,
     narrateEntry: ReaderNarrateEntry?,
     onReadAloudFromHere: () -> Unit,
     onStopReadAloud: () -> Unit,
     onOpenReadAloudSetup: () -> Unit,
+    focusReadingAvailable: Boolean,
+    onStartFocusReading: () -> Unit,
     syncable: Boolean,
     onSyncBook: () -> Unit,
     trackerOnlySync: (() -> Unit)?,
@@ -6402,13 +6946,14 @@ private fun ReaderSheetHost(
             onTranslateFromHere = onTranslateFromHere,
             onOpenTranslationSettings = onOpenTranslationSettings,
             onStopTranslatingBook = onStopTranslatingBook,
-            onOpenWholeBook = onOpenWholeBook,
             listening = listening,
             hasReadAloudFromHere = hasReadAloudFromHere,
             narrateEntry = narrateEntry,
             onReadAloudFromHere = onReadAloudFromHere,
             onStopReadAloud = onStopReadAloud,
             onOpenReadAloudSetup = onOpenReadAloudSetup,
+            focusReadingAvailable = focusReadingAvailable,
+            onStartFocusReading = onStartFocusReading,
             syncable = syncable,
             onSyncBook = onSyncBook,
             trackerOnlySync = trackerOnlySync,
@@ -6450,6 +6995,7 @@ private fun ReaderSheetHost(
             onAutoNightModeChanged = onPrefsAction.setAutoNightMode,
             onNightScheduleChanged = onPrefsAction.setNightSchedule,
             onCustomAccentChanged = onPrefsAction.setCustomAccent,
+            onDimImagesInDarkChanged = onPrefsAction.setDimImagesInDark,
             onBrightnessChanged = onPrefsAction.setBrightness,
             onOpenAdvanced = {
                 onAdvancedOpenedFromMoreChanged(false)
@@ -6578,11 +7124,14 @@ internal data class ActiveSelection(
      * Where to put the action bar: above the selection when it fits, below
      * it otherwise, so the words being acted on are never covered.
      */
-    fun popupOffset(density: Float): IntOffset {
-        val r = rect ?: return IntOffset(0, 0)
+    fun popupOffset(density: Float, endpoint: RectF? = null, height: Int = 0): IntOffset {
+        val r = endpoint ?: rect ?: return IntOffset(0, 0)
         val above = r.top - POPUP_HEIGHT_DP * density - POPUP_GAP_PX
-        val y = if (above > 0) above else r.bottom + POPUP_GAP_PX
-        return IntOffset(0, y.toInt())
+        val gap = if (endpoint != null) 32 * density else POPUP_GAP_PX
+        val y = if (above > 0) above else r.bottom + gap
+        if (endpoint == null || height <= 0) return IntOffset(0, y.toInt())
+        val maxY = (height - POPUP_HEIGHT_DP * density).coerceAtLeast(0f)
+        return IntOffset(0, y.coerceIn(0f, maxY).toInt())
     }
 }
 
@@ -6750,6 +7299,17 @@ private fun dwellMillis(viewportPixels: Int, pixelsPerSecond: Double): Long {
     return millis.coerceIn(MIN_CHAPTER_DWELL_MS, MAX_CHAPTER_DWELL_MS)
 }
 
+class ReaderFocusReadingActions(
+    val start: (Locator) -> Unit = {},
+    val stop: () -> Locator? = { null },
+    val step: (Boolean) -> Unit = {},
+    val play: () -> Unit = {},
+    val pause: () -> Unit = {},
+    val pauseForBackground: () -> Unit = {},
+    val setAutoAdvance: (Boolean) -> Unit = {},
+    val stepWpm: (Int) -> Unit = {},
+)
+
 /** Bundle of preference setters passed down to the reader chrome. */
 class ReaderPrefsActions(
     val setFont: (ReadingFont) -> Unit,
@@ -6760,16 +7320,17 @@ class ReaderPrefsActions(
     val setAutoNightMode: (Boolean) -> Unit = {},
     val setNightSchedule: (Int, Int) -> Unit = { _, _ -> },
     val setCustomAccent: (Int?) -> Unit = {},
+    val setDimImagesInDark: (Boolean) -> Unit = {},
     val setLineHeight: (Double?) -> Unit,
     val setPageMargins: (Double?) -> Unit,
     val setTopMargin: (Double?) -> Unit,
     val setBottomMargin: (Double?) -> Unit,
     val setVerticalMargins: (Double?) -> Unit,
     val setSyncVerticalMargins: (Boolean) -> Unit,
-    val setBrightness: (Float?) -> Unit,
+    val setBrightness: (BrightnessSlot, Float?) -> Unit,
     // Saves the value an edge swipe reached, and returns once the store
     // has it, so the preview can stay up until then (ADR 64).
-    val commitBrightness: suspend (Float) -> Unit,
+    val commitBrightness: suspend (BrightnessSlot, Float) -> Unit,
     val setPageTurnStyle: (PageTurnStyle) -> Unit,
     val setColumnMode: (ColumnMode) -> Unit,
     val setAutoScrollSpeed: (Float) -> Unit,
@@ -6821,6 +7382,46 @@ class ReaderBookSyncActions(
     /** Direct push action for the build's reading tracker when server sync is unavailable. */
     val trackerOnlySync: (() -> Unit)? = null,
 )
+
+@Composable
+private fun ReaderBrightness(
+    slot: BrightnessSlot,
+    saved: Float?,
+    preview: () -> Float?,
+    eInk: Boolean,
+    motionRemoved: Boolean,
+    imageViewerOpen: Boolean,
+) {
+    // Sample the latest finger position once per frame. Only the display
+    // is smoothed, so lifting always saves the exact target.
+    val level = if (motionRemoved) {
+        preview()
+    } else {
+        var displayed by remember(slot) { mutableStateOf<Float?>(null) }
+        val savedNow by rememberUpdatedState(saved)
+        LaunchedEffect(slot) {
+            snapshotFlow { preview() }.collect { requested ->
+                val start = displayed ?: savedNow
+                if (requested == null || start == null || requested == start) {
+                    displayed = requested
+                    return@collect
+                }
+                val smoother = BrightnessSwipe.Smoother(start)
+                var target: Float = requested
+                do {
+                    withFrameNanos {
+                        target = preview() ?: savedNow ?: target
+                        displayed = smoother.step(target)
+                    }
+                } while (displayed != target)
+            }
+        }
+        displayed
+    }
+    val resolved = resolveScreenBrightness(level ?: saved, eInk)
+    ScreenBrightness(resolved.windowBrightness, resolved.dimAlpha, imageViewerOpen)
+    UltraDimOverlay(dimAlpha = resolved.dimAlpha)
+}
 
 /**
  * Applies the brightness override to the reader window; null follows the
@@ -7059,6 +7660,87 @@ internal fun Locator.restorePoint(exact: Boolean = false) = RestorePoint(
     exact = exact,
 )
 
+/**
+ * Whether Focus Reading should mirror horizontal navigation for RTL text:
+ * uses the live navigator overflow progression when available, falling back
+ * to the publication metadata progression before the navigator attaches.
+ */
+internal fun isFocusReadingRtl(
+    navigatorProgression: ReadingProgression?,
+    publicationProgression: PublicationReadingProgression?,
+): Boolean =
+    if (navigatorProgression != null) {
+        navigatorProgression == ReadingProgression.RTL
+    } else {
+        publicationProgression == PublicationReadingProgression.RTL
+    }
+
+/**
+ * Resolves the locator to persist when exiting Focus Mode onto a page
+ * that already shows [exitLocator].
+ *
+ * Keeps the last-read sentence quote from [exitLocator] (or promotes it
+ * into an exact anchor when a CSS selector is available) while adopting
+ * the underlying page's resource progressions so reopening the book or
+ * continuing Focus returns to the exact sentence last read.
+ */
+internal fun focusExitLocatorToSave(
+    exitLocator: Locator,
+    pageLocator: Locator?,
+    pageTranslated: Boolean = false,
+): Locator {
+    val page = pageLocator?.takeIf {
+        ResourceAddress.canonicalPath(it.href.toString()) ==
+            ResourceAddress.canonicalPath(exitLocator.href.toString())
+    }
+    val exitSelector = (exitLocator.locations.otherLocations[ExactLocatorAnchor.CSS_SELECTOR] as? String)
+        ?.takeIf { it.isNotBlank() }
+    val pageSelector = (page?.locations?.otherLocations?.get(ExactLocatorAnchor.CSS_SELECTOR) as? String)
+        ?.takeIf { it.isNotBlank() }
+    val selector = exitSelector ?: pageSelector
+    val baseLocations = page?.locations ?: exitLocator.locations
+    val mergedOther = buildMap {
+        putAll(baseLocations.otherLocations)
+        putAll(exitLocator.locations.otherLocations)
+        if (selector != null) {
+            put(ExactLocatorAnchor.CSS_SELECTOR, selector)
+        }
+    }
+    val merged = exitLocator.copy(
+        locations = baseLocations.copy(
+            progression = page?.locations?.progression ?: exitLocator.locations.progression,
+            position = page?.locations?.position ?: exitLocator.locations.position,
+            totalProgression = page?.locations?.totalProgression ?: exitLocator.locations.totalProgression,
+            otherLocations = mergedOther,
+        ),
+    )
+    if (pageTranslated) {
+        return ExactLocatorAnchor.coarse(merged)
+    }
+    val highlight = exitLocator.text.highlight?.takeIf { it.isNotBlank() }
+    return if (selector != null && highlight != null) {
+        val clippedHighlight = highlight.take(ExactLocatorAnchor.MAX_HIGHLIGHT)
+        val omittedSuffix = if (highlight.length > ExactLocatorAnchor.MAX_HIGHLIGHT) {
+            highlight.substring(ExactLocatorAnchor.MAX_HIGHLIGHT)
+        } else {
+            ""
+        }
+        val contiguousAfter = (omittedSuffix + exitLocator.text.after.orEmpty())
+            .take(ExactLocatorAnchor.MAX_AFTER)
+        ExactLocatorAnchor.mark(
+            merged,
+            com.chmouel.liseur.reader.progress.ViewportTextAnchor(
+                cssSelector = selector,
+                before = exitLocator.text.before.orEmpty().takeLast(ExactLocatorAnchor.MAX_BEFORE),
+                highlight = clippedHighlight,
+                after = contiguousAfter,
+            ),
+        )
+    } else {
+        merged
+    }
+}
+
 private class PendingLookup(
     val touchSerial: Int,
     val navigator: EpubNavigatorFragment,
@@ -7119,5 +7801,34 @@ private class TouchProbe {
     var edgeSwipe: EdgeSwipe? = null
 }
 
-/** A brightness swipe: the finger, where it was taken, and the brightness then. */
-private class EdgeSwipe(val pointer: PointerId, val y: Float, val value: Float)
+private const val NIGHT_IMAGE_DIM_MAX_RETRIES = 4
+private const val NIGHT_IMAGE_DIM_RETRY_MS = 120L
+private const val NIGHT_IMAGE_DIM_EVAL_TIMEOUT_MS = 500L
+
+private suspend fun WebView.evaluateJsResult(script: String): Result<String?> =
+    runCatching {
+        withTimeoutOrNull(NIGHT_IMAGE_DIM_EVAL_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                evaluateJavascript(script) { value ->
+                    if (cont.isActive) cont.resume(value)
+                }
+            }
+        }
+    }.also { result ->
+        val ex = result.exceptionOrNull()
+        if (ex is CancellationException) throw ex
+    }
+
+private data class BrightnessPreview(
+    val slot: BrightnessSlot,
+    val value: Float,
+)
+
+/** A brightness swipe: the finger, where it was taken, the brightness then, and its slot. */
+private class EdgeSwipe(
+    val pointer: PointerId,
+    val y: Float,
+    val value: Float,
+    val slot: BrightnessSlot,
+    var aborted: Boolean = false,
+)

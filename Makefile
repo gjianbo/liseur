@@ -43,7 +43,7 @@ help:
 		'make release-apk       Build the F-Droid/GitHub release APK (foss)' \
 		'make release-local     Build + verify a dated foss release for local testing' \
 		'make release-all       Build + verify both foss and play releases' \
-		'make nightly           Launch GH workflow to build the nightly APK' \
+		'make nightly           Launch the nightly workflow and watch it run' \
 		'make bundle            Build the release AAB for Google Play' \
 		'make test              Run JVM unit tests' \
 		'make test-fast         Run shared and Play unit tests once' \
@@ -109,7 +109,21 @@ release-all:
 	hack/build-release --all
 
 nightly:
-	@gh workflow run nightly.yml -f force=true
+	@set -euo pipefail; \
+	prior=$$(gh run list --workflow nightly.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0'); \
+	gh workflow run nightly.yml -f force=true; \
+	run=''; \
+	for _ in 1 2 3 4 5 6 7 8 9 10; do \
+		run=$$(gh run list --workflow nightly.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0'); \
+		[ "$$run" != "$$prior" ] && break; \
+		run=''; sleep 2; \
+	done; \
+	if [ -z "$$run" ]; then \
+		printf 'Dispatched; find it with: gh run list --workflow nightly.yml\n'; \
+		exit 0; \
+	fi; \
+	printf 'Run %s\n' "$$run"; \
+	gh run watch "$$run"
 
 # Google Play only. F-Droid and the GitHub release both build the foss
 # APK above, so this target is additive and nothing else depends on it.

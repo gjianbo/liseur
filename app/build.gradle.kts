@@ -47,17 +47,18 @@ if (officialPlayRelease) {
 
 android {
     namespace = "com.chmouel.liseur"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
-        buildConfigField("String", "REPORTING_PROJECT_TOKEN", "\"\"")
         // FORK(gjianbo/liseur): the fork installs beside the real app, so it
         // cannot carry upstream's application id. See docs/UPSTREAM_EDITS.md.
         applicationId = "com.hnwd.liseur"
         minSdk = 26
         targetSdk = 37
-        versionCode = 123
-        versionName = "0.38.0"
+        versionCode = 128
+        versionName = "0.39.0"
         // FORK(gjianbo/liseur): this build is only ever installed on 64-bit ARM
         // phones, so the x86, x86_64 and armeabi native libraries are dead
         // weight — 44 MB of the APK, most of it ML Kit's translation library.
@@ -88,7 +89,6 @@ android {
 
     buildTypes {
         release {
-            buildConfigField("String", "REPORTING_PROJECT_TOKEN", "\"phc_v8EgdBLkck5o8LiYNunzHSJkkMvLijLwdS5yDjJNeqt3\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -100,6 +100,7 @@ android {
             }
         }
         debug {
+            buildConfigField("String", "REPORTING_PROJECT_TOKEN", "\"\"")
             isMinifyEnabled = false
         }
         // A build that installs *beside* the real app rather than over
@@ -146,10 +147,7 @@ android {
         res.srcDir("src/dev/res")
     }
 
-    // Two builds of the same app. `foss` is what F-Droid rebuilds and what
-    // the GitHub release carries. It includes the shared PostHog reporter,
-    // which stays off until the reader opts in. `play` defaults that same
-    // reporter on and adds features that call non-free Google services.
+    // F-Droid rebuilds the same foss APK published on GitHub.
     flavorDimensions += "distribution"
     productFlavors {
         create("foss") {
@@ -158,6 +156,7 @@ android {
         create("play") {
             dimension = "distribution"
             isDefault = true
+            buildConfigField("String", "REPORTING_PROJECT_TOKEN", "\"phc_v8EgdBLkck5o8LiYNunzHSJkkMvLijLwdS5yDjJNeqt3\"")
             proguardFiles("proguard-rules-play.pro")
         }
     }
@@ -250,8 +249,6 @@ ksp {
 android.sourceSets.getByName("debug").assets.srcDir("$projectDir/schemas")
 
 dependencies {
-    // The MIT SDK is in both builds. FOSS reporting is opt-in and off by default.
-    "fossImplementation"(libs.posthog.android)
     "playImplementation"(libs.posthog.android)
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
@@ -264,6 +261,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.navigation3.ui)
+    implementation(libs.androidx.navigationevent.compose)
     implementation(libs.compose.material3.adaptive.navigation3)
     implementation(libs.androidx.window)
     implementation(libs.androidx.fragment.compose)

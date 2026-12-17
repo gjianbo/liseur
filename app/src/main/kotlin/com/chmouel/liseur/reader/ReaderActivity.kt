@@ -101,6 +101,7 @@ class ReaderActivity : FragmentActivity() {
     private var navigator: EpubNavigatorFragment? = null
     private var pageTurner: PageTurner? = null
     private var chromeVisible = false
+    private var focusReadingActive = false
 
     /**
      * Read once and kept: the key handler runs on every press, and reading
@@ -683,6 +684,20 @@ class ReaderActivity : FragmentActivity() {
                                         bookSync !is ReaderViewModel.BookSync.Idle,
                                     onPageTurnerChanged = { pageTurner = it },
                                     onChromeVisibleChanged = { chromeVisible = it },
+                                    onFocusReadingActiveChanged = { focusReadingActive = it },
+                                    focusReadingStateFlow = viewModel.focusReadingState,
+                                    onFocusReadingAction = remember {
+                                        ReaderFocusReadingActions(
+                                            start = viewModel::startFocusReading,
+                                            stop = viewModel::stopFocusReading,
+                                            step = viewModel::stepFocusReading,
+                                            play = viewModel::playFocusReading,
+                                            pause = viewModel::pauseFocusReading,
+                                            pauseForBackground = viewModel::pauseFocusReadingForBackground,
+                                            setAutoAdvance = viewModel::setFocusReadingAutoAdvance,
+                                            stepWpm = viewModel::stepFocusReadingWpm,
+                                        )
+                                    },
                                     onPrefsAction = remember {
                                         ReaderPrefsActions(
                                             setFont = viewModel::setFont,
@@ -693,6 +708,7 @@ class ReaderActivity : FragmentActivity() {
                                             setAutoNightMode = viewModel::setAutoNightMode,
                                             setNightSchedule = viewModel::setNightSchedule,
                                             setCustomAccent = viewModel::setCustomAccent,
+                                            setDimImagesInDark = viewModel::setDimImagesInDark,
                                             setLineHeight = viewModel::setLineHeight,
                                             setPageMargins = viewModel::setPageMargins,
                                             setTopMargin = viewModel::setTopMargin,
@@ -827,15 +843,7 @@ class ReaderActivity : FragmentActivity() {
                                     } else {
                                         null
                                     },
-                                    wholeBook = remember(target?.id) {
-                                        val bookUrl = checkNotNull(target).id
-                                        ReaderWholeBook(
-                                            bookUrl,
-                                            container.wholeBookRecords
-                                                .map { records -> records.any { it.bookUrl == bookUrl } }
-                                                .distinctUntilChanged(),
-                                        )
-                                    },
+                                    bookUrl = target?.id,
                                     companion = companion,
                                     foldPosture = foldPosture,
                                     initialEditAnnotationId = target?.editAnnotationId,
@@ -1140,7 +1148,11 @@ class ReaderActivity : FragmentActivity() {
             val forward = volumeKeyMode.forwardFor(
                 isVolumeDown = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN,
             ) ?: return super.onKeyDown(keyCode, event)
-            turner.turn(forward)
+            if (focusReadingActive) {
+                viewModel.stepFocusReading(forward)
+            } else {
+                turner.turn(forward)
+            }
             return true
         } else if (!isWideEnoughForKeyboardPaging) {
             return super.onKeyDown(keyCode, event)
@@ -1150,22 +1162,40 @@ class ReaderActivity : FragmentActivity() {
         }
         return when (keyCode) {
             in FORWARD_KEYS -> {
-                turner.turn(forward = true)
+                if (focusReadingActive) {
+                    viewModel.stepFocusReading(forward = true)
+                } else {
+                    turner.turn(forward = true)
+                }
                 true
             }
 
             in BACK_KEYS -> {
-                turner.turn(forward = false)
+                if (focusReadingActive) {
+                    viewModel.stepFocusReading(forward = false)
+                } else {
+                    turner.turn(forward = false)
+                }
                 true
             }
 
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                turner.turn(forward = !isRtl)
+                val forward = !isRtl
+                if (focusReadingActive) {
+                    viewModel.stepFocusReading(forward)
+                } else {
+                    turner.turn(forward)
+                }
                 true
             }
 
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                turner.turn(forward = isRtl)
+                val forward = isRtl
+                if (focusReadingActive) {
+                    viewModel.stepFocusReading(forward)
+                } else {
+                    turner.turn(forward)
+                }
                 true
             }
 

@@ -591,6 +591,12 @@
     <string name="colour_pink">Розовый</string>
     <string name="colour_purple">Фиолетовый</string>
     <string name="colour_orange">Оранжевый</string>
+    <string name="selection_extend">Расширить выделение</string>
+    <string name="selection_hold_other_end">Нажмите и удерживайте другое слово</string>
+    <string name="selection_return_to_start">К началу выделения</string>
+    <string name="selection_cancel">Отменить выделение</string>
+    <string name="selection_section_changed">Выделение завершено на границе раздела.</string>
+    <string name="selection_extended">Выделение расширено</string>
     <string name="annotation_note">Заметка</string>
     <string name="annotation_note_title">Заметка</string>
     <string name="annotation_note_hint">О чём это заставило подумать?</string>
@@ -753,10 +759,15 @@
     <string name="reader_size_decrease">Уменьшить шрифт</string>
     <string name="reader_size_increase">Увеличить шрифт</string>
     <string name="reader_brightness">Яркость</string>
+    <string name="reader_brightness_dark">Яркость · Тёмная</string>
+    <string name="reader_brightness_night">Яркость · Ночная</string>
+    <string name="reader_brightness_status_system">Системная</string>
+    <string name="reader_brightness_extra_dim">Экстра-затемнение</string>
     <string name="reader_brightness_decrease">Уменьшить яркость</string>
     <string name="reader_brightness_increase">Увеличить яркость</string>
     <string name="reader_brightness_system">Как в системе</string>
     <string name="reader_brightness_level">Яркость %1$d%%</string>
+    <string name="reader_brightness_level_extra_dim">Яркость %1$d%%, экстра-затемнение</string>
     <string name="reader_brightness_edge">Проведите вверх или вниз вдоль этого края страницы, чтобы изменить яркость.</string>
     <string name="brightness_edge_off">Выкл.</string>
     <string name="brightness_edge_left">Слева</string>
@@ -874,6 +885,9 @@
     <string name="reader_theme_section_accent">Акцентный цвет</string>
     <string name="reader_theme_use_custom_accent">Использовать свой акцентный цвет</string>
     <string name="reader_theme_accent_hex">Hex акцента</string>
+    <string name="reader_theme_section_night_reading">Ночное чтение</string>
+    <string name="reader_theme_dim_images">Затемнять иллюстрации в тёмном режиме</string>
+    <string name="reader_theme_dim_images_detail">Приглушает яркие изображения и схемы на тёмных и ночных страницах</string>
     <string name="reader_theme_color_wheel">Цветовой круг</string>
     <string name="reader_theme_color_brightness">Яркость</string>
     <string name="reader_theme_ok">ОК</string>
@@ -1596,7 +1610,6 @@
     <string name="reader_menu_scroll_mode">Режим прокрутки</string>
     <string name="reader_menu_auto_scroll">Автопрокрутка</string>
     <string name="reader_menu_translate">Перевести</string>
-    <string name="reader_menu_whole_book">Вся книга</string>
     <string name="reader_menu_read_aloud">Читать вслух</string>
     <string name="reader_menu_sync">Синхронизировать</string>
     <string name="reader_menu_book_info">О книге</string>
@@ -2190,7 +2203,7 @@
         <item quantity="other">Отправить текст %1$d главы в %2$s для пересказа?</item>
     </plurals>
     <string name="whole_book_title">Переводы целых книг</string>
-    <string name="whole_book_none">Нажмите и удерживайте обложку книги, затем выберите «Перевод», чтобы подготовить её для чтения без интернета.</string>
+    <string name="whole_book_none">Нажмите и удерживайте обложку книги, затем выберите %1$s → %2$s, чтобы подготовить её для чтения без интернета.</string>
     <string name="whole_book_scanning">Локальная проверка книги. Во время проверки текст книги никуда не отправляется.</string>
     <string name="whole_book_opening">Открытие и проверка книги…</string>
     <string name="whole_book_validating">Проверка разделов книги…</string>
@@ -2660,4 +2673,29 @@
     <string name="md_footer_book">Прогресс книги</string>
     <string name="md_footer_slider">Ползунок</string>
     <string name="md_settings_footer_hint">Выключите все — нижняя панель исчезнет.</string>
+    <string name="focus_reading_title">Фокус-чтение</string>
+    <string name="focus_reading_menu_detail">Читать по одному предложению</string>
+    <string name="focus_reading_exit">Выйти из фокус-чтения</string>
+    <string name="focus_reading_enable">Включить фокус-чтение</string>
+    <string name="focus_reading_disable">Выключить фокус-чтение</string>
+    <string name="focus_reading_enable_audio">Включить озвучку</string>
+    <string name="focus_reading_mute_audio">Переключить на беззвучное чтение</string>
+    <string name="focus_reading_speed">Скорость чтения</string>
+    <string name="focus_reading_slower">Уменьшить скорость</string>
+    <string name="focus_reading_faster">Увеличить скорость</string>
+    <string name="focus_reading_play">Запустить автопереход</string>
+    <string name="focus_reading_pause">Приостановить автопереход</string>
+    <string name="focus_reading_wpm_value">%1$d сл/мин</string>
+    <string name="focus_reading_manual">Вручную</string>
+    <string name="focus_reading_auto">Авто</string>
+    <string name="focus_reading_show_controls">Показать элементы управления</string>
+    <string name="focus_reading_hide_controls">Скрыть элементы управления</string>
+    <string name="spotify_resume">Продолжить в %1$s</string>
+    <string name="spotify_align">Сопоставить с %1$s</string>
+    <string name="spotify_no_position">Включите главу в %1$s, поставьте на паузу и повторите попытку.</string>
+    <string name="spotify_changed">Позиция изменилась. Проверьте обе позиции ещё раз.</string>
+    <string name="spotify_failed">Проверьте позицию в %1$s.</string>
+    <string name="spotify_playing">Воспроизведение запущено на активном устройстве %1$s.</string>
+    <string name="spotify_aligned">Позиции сопоставлены.</string>
+    <string name="spotify_align_confirm">Связать позицию %1$d %% в EPUB с отметкой %3$s в разделе «%2$s» в %4$s?</string>
 </resources>

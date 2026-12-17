@@ -41,6 +41,8 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -49,7 +51,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -64,6 +65,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.chmouel.liseur.R
+import com.chmouel.liseur.data.settings.BrightnessSlot
 import com.chmouel.liseur.data.settings.ColumnMode
 import com.chmouel.liseur.data.settings.EdgeBrightness
 import com.chmouel.liseur.data.settings.FooterField
@@ -111,6 +114,7 @@ import com.chmouel.liseur.data.settings.formatHex
 import com.chmouel.liseur.data.settings.formatMinutesOfDay
 import com.chmouel.liseur.data.settings.parseHexColor
 import com.chmouel.liseur.reader.chrome.PinchResize
+import com.chmouel.liseur.reader.chrome.ULTRA_DIM_THRESHOLD
 import com.chmouel.liseur.ui.LocalEInk
 import com.chmouel.liseur.ui.Segment
 import com.chmouel.liseur.ui.SegmentedChoiceRow
@@ -131,11 +135,19 @@ import kotlin.math.roundToInt
  */
 
 @Composable
-fun ReadingSectionLabel(text: String) {
+fun ReadingSectionLabel(
+    text: String,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = maxLines,
+        overflow = overflow,
+        modifier = modifier,
     )
 }
 
@@ -211,6 +223,7 @@ fun ReadingThemeRow(
     onAutoNightModeChanged: (Boolean) -> Unit = {},
     onNightScheduleChanged: (Int, Int) -> Unit = { _, _ -> },
     onCustomAccentChanged: (Int?) -> Unit = {},
+    onDimImagesInDarkChanged: (Boolean) -> Unit = {},
 ) {
     val eInk = LocalEInk.current
     var menuDialogOpen by rememberSaveable { mutableStateOf(false) }
@@ -437,6 +450,7 @@ fun ReadingThemeRow(
                 hexDialogOpen = true
             },
             onCustomAccentChanged = onCustomAccentChanged,
+            onDimImagesInDarkChanged = onDimImagesInDarkChanged,
             onDismiss = { menuDialogOpen = false },
         )
     }
@@ -467,6 +481,7 @@ private fun ReaderThemeCustomizationDialog(
     onSelectDarkPreset: (ReaderTheme.Preset) -> Unit,
     onOpenCustomHex: () -> Unit,
     onCustomAccentChanged: (Int?) -> Unit,
+    onDimImagesInDarkChanged: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var pickingStart by rememberSaveable { mutableStateOf(false) }
@@ -674,6 +689,41 @@ private fun ReaderThemeCustomizationDialog(
                                     onAccentSelected = { color ->
                                         onCustomAccentChanged(color.toArgb() and 0xFFFFFF)
                                     },
+                                )
+                            }
+
+                            Text(
+                                text = stringResource(R.string.reader_theme_section_night_reading),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = sectionColor,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .toggleable(
+                                        value = prefs.dimImagesInDark,
+                                        role = Role.Switch,
+                                        onValueChange = onDimImagesInDarkChanged,
+                                    ),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.reader_theme_dim_images),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.reader_theme_dim_images_detail),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = prefs.dimImagesInDark,
+                                    onCheckedChange = null,
                                 )
                             }
                         }
@@ -1362,7 +1412,7 @@ fun ReadingFontDropdown(
                     // field. Without it the node keeps its `expandable`
                     // semantics and a screen reader announces a menu
                     // that can be opened, which this one cannot.
-                    .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled),
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
             )
             ExposedDropdownMenu(
                 expanded = open,
@@ -1578,9 +1628,15 @@ val EdgeBrightness.label: Int
 private const val BRIGHTNESS_STEP = 0.1f
 private const val BRIGHTNESS_BOUNDARY_EPSILON = 0.0001f
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ReadingBrightnessSlider(value: Float?, onChanged: (Float?) -> Unit) {
-    var sliderValue by remember(value) { mutableFloatStateOf(value ?: 0.5f) }
+fun ReadingBrightnessSlider(
+    value: Float?,
+    slot: BrightnessSlot = BrightnessSlot.DAY,
+    onChanged: (Float?) -> Unit,
+) {
+    val eInk = LocalEInk.current
+    var sliderValue by remember(value, slot) { mutableFloatStateOf(value ?: 0.5f) }
     fun step(delta: Float) {
         val next = when {
             delta < 0f && sliderValue <= BRIGHTNESS_STEP + BRIGHTNESS_BOUNDARY_EPSILON -> 0f
@@ -1590,8 +1646,39 @@ fun ReadingBrightnessSlider(value: Float?, onChanged: (Float?) -> Unit) {
         sliderValue = next
         onChanged(next)
     }
+    val labelRes = when (slot) {
+        BrightnessSlot.DAY -> R.string.reader_brightness
+        BrightnessSlot.DARK -> R.string.reader_brightness_dark
+        BrightnessSlot.NIGHT -> R.string.reader_brightness_night
+    }
+    val isExtraDim = value != null && !eInk && value < ULTRA_DIM_THRESHOLD
+    val statusText = when {
+        value == null -> stringResource(R.string.reader_brightness_status_system)
+        isExtraDim -> stringResource(R.string.reader_brightness_extra_dim)
+        else -> NumberFormat.getPercentInstance().format((value * 100).roundToInt() / 100.0)
+    }
+    val statusColor = if (isExtraDim) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ReadingSectionLabel(stringResource(R.string.reader_brightness))
+        FlowRow(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            ReadingSectionLabel(
+                text = stringResource(labelRes),
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelMedium,
+                color = statusColor,
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(
                 enabled = sliderValue > BRIGHTNESS_BOUNDARY_EPSILON,
@@ -1602,17 +1689,19 @@ fun ReadingBrightnessSlider(value: Float?, onChanged: (Float?) -> Unit) {
                     contentDescription = stringResource(R.string.reader_brightness_decrease),
                 )
             }
-            Slider(
-                value = sliderValue,
-                onValueChange = {
-                    sliderValue = it
-                    onChanged(it)
-                },
-                valueRange = 0f..1f,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp),
-            )
+            key(slot) {
+                Slider(
+                    value = sliderValue,
+                    onValueChange = {
+                        sliderValue = it
+                        onChanged(it)
+                    },
+                    valueRange = 0f..1f,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp),
+                )
+            }
             IconButton(
                 enabled = sliderValue < 1f - BRIGHTNESS_BOUNDARY_EPSILON,
                 onClick = { step(BRIGHTNESS_STEP) },

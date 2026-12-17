@@ -66,6 +66,7 @@ class ReadAloudPlayback(
     private val scope: CoroutineScope,
     private val opener: NavigatorOpener,
     private val prefetcher: UtterancePrefetcher<Locator>? = null,
+    private val prefetchEnabled: () -> Boolean = { true },
     private val onStopRequested: () -> Unit = {},
     private val onChapterEnded: () -> Unit = {},
     private val stepTimeoutMillis: Long = 2_000,
@@ -78,6 +79,7 @@ class ReadAloudPlayback(
     private val anchored: Boolean = false,
     private val translationIdentity: suspend () -> String? = { null },
     private val contextIdentity: suspend () -> String? = { null },
+    private val keyBuilder: (suspend (String, Locator, String?, String?) -> SpeechKey)? = null,
 ) : SpeechObserver {
 
     /** A sentence that could not be spoken; [anchor] is where resuming starts. */
@@ -128,11 +130,16 @@ class ReadAloudPlayback(
     private val mutableHeard = MutableStateFlow<Locator?>(null)
 
     /**
-     * The last sentence whose audio began to play. The navigator's place
+     * The last sentence whose audio began to play or which completed silently. The navigator's place
      * moves on as soon as a sentence is asked for, which, waiting on a
      * translation or its audio, can be well before it is heard.
      */
     val heard: StateFlow<Locator?> = mutableHeard.asStateFlow()
+
+    /** A reader stepped to this sentence while paused, so it is the place to save. */
+    fun noteHeard(locator: Locator) {
+        mutableHeard.value = locator
+    }
 
     private val mutablePlayed = MutableSharedFlow<Int>(extraBufferCapacity = 1)
 
@@ -165,7 +172,7 @@ class ReadAloudPlayback(
                 mutableNavigator.flatMapLatest { it?.playback?.map { p -> p.playWhenReady } ?: emptyFlow() }
                     .distinctUntilChanged()
                     .collectLatest { playing ->
-                        if (playing) {
+                        if (playing && prefetchEnabled()) {
                             prefetcher.resume()
                             mutableNavigator.value?.location?.value?.let(::prefetchFrom)
                         } else {
@@ -183,6 +190,7 @@ class ReadAloudPlayback(
     }
 
     private fun prefetchFrom(location: TtsNavigator.Location) {
+        if (!prefetchEnabled()) return
         prefetcher?.onUtterance(location.utterance, location.utteranceLocator.text.before, location.utteranceLocator)
     }
 
@@ -205,6 +213,7 @@ class ReadAloudPlayback(
         maxSteps: Int = START_STEPS,
         looser: ((TtsNavigator.Location) -> Boolean)? = null,
         play: Boolean = true,
+        looserMaxSteps: Int = maxSteps,
         stillWanted: () -> Boolean = { true },
     ): Landing {
         playRequested = play
@@ -214,6 +223,7 @@ class ReadAloudPlayback(
                 target,
                 maxSteps,
                 looser = looser,
+                looserMaxSteps = looserMaxSteps,
                 stillWanted = stillWanted,
             )
             // Cleared only once this move is taken, so a dropped one leaves the
@@ -263,19 +273,15 @@ class ReadAloudPlayback(
      * failed, on a fresh navigator, so a new voice is heard at once.
      * Playing or paused stays as it was.
      *
-     * After a change of language the sentences may be cut differently, so
-     * when [recut] the one holding the start of the old sentence will do,
-     * and failing that the start of its element.
+     * When [recut], finds the utterance containing the old sentence's start
+     * even if the new tokenizer groups it with another sentence.
      */
     suspend fun replay(recut: Boolean = false): Landing = landing.withLock {
         val anchor = mutableFailure.value?.anchor
             ?: mutableNavigator.value?.location?.value?.let(UtteranceAnchor::of)
             ?: return@withLock Landing.Failed
-        val landed = if (recut) {
-            land(anchor.elementLocator, anchor::isAt, START_STEPS, looser = SelectionTarget.of(anchor)?.let { it::matches })
-        } else {
-            land(anchor.elementLocator, anchor::isAt, Int.MAX_VALUE, fallbackToElement = false)
-        }
+        val matches = if (recut) anchor::startsIn else anchor::isAt
+        val landed = land(anchor.elementLocator, matches, Int.MAX_VALUE, fallbackToElement = false)
         if (landed != Landing.Failed) mutableFailure.value = null
         landed
     }
@@ -316,10 +322,15 @@ class ReadAloudPlayback(
         maxSteps: Int,
         fallbackToElement: Boolean = true,
         looser: ((TtsNavigator.Location) -> Boolean)? = null,
+        looserMaxSteps: Int = maxSteps,
         stillWanted: () -> Boolean = { true },
     ): Landing {
         var fresh = replace(element, stillWanted) ?: return Landing.Failed
-        suspend fun align(on: SpeechNavigator, matches: (TtsNavigator.Location) -> Boolean) = alignUtterance(
+        suspend fun align(
+            on: SpeechNavigator,
+            matches: (TtsNavigator.Location) -> Boolean,
+            steps: Int = maxSteps,
+        ) = alignUtterance(
             location = on.location,
             hasNext = on::hasNextUtterance,
             skipToNext = on::skipToNextUtterance,
@@ -329,12 +340,12 @@ class ReadAloudPlayback(
                     (fallbackToElement || it.utteranceLocator.locations == element.locations)
             },
             stepTimeoutMillis = stepTimeoutMillis,
-            maxSteps = maxSteps,
+            maxSteps = steps,
         )
         var found = target == null || align(fresh, target)
         if (!found && looser != null && !closed && mutableNavigator.value === fresh) {
             fresh = replace(element, stillWanted) ?: return Landing.Failed
-            found = align(fresh, looser)
+            found = align(fresh, looser, looserMaxSteps)
         }
         if (closed || !stillWanted() || mutableNavigator.value !== fresh) return Landing.Failed
         if (!found && !fallbackToElement) return Landing.Failed
@@ -370,7 +381,7 @@ class ReadAloudPlayback(
 
     private fun resumePrefetching() {
         val live = mutableNavigator.value ?: return
-        if (!live.playback.value.playWhenReady) return
+        if (!live.playback.value.playWhenReady || !prefetchEnabled()) return
         prefetcher?.resume()
         prefetchFrom(live.location.value)
     }
@@ -408,7 +419,7 @@ class ReadAloudPlayback(
         reusingHeldAudio: Boolean,
     ): SpeechKey? {
         val cId = contextIdentity()
-        if (!anchored && cId == null) return SpeechKey(text)
+        if (!anchored && cId == null && keyBuilder == null) return SpeechKey(text)
         val navigator = mutableNavigator.value ?: return null
         if (requestId !in spoken) return null
         val skipFromPlace = skipOrigins.remove(requestId)
@@ -436,11 +447,12 @@ class ReadAloudPlayback(
             }
         } else null) ?: withTimeoutOrNull(stepTimeoutMillis) {
             navigator.location.first { it.utterance == text }
-        } ?: return null
+        } ?: return if (anchored) null else SpeechKey(text, contextIdentity = cId)
         if (mutableNavigator.value !== navigator || requestId !in spoken) return null
         places[requestId] = location.utteranceLocator
         val tId = if (anchored) translationIdentity() else null
-        return SpeechKey.at(text, location.utteranceLocator, tId, cId)
+        return keyBuilder?.invoke(text, location.utteranceLocator, tId, cId)
+            ?: SpeechKey.at(text, location.utteranceLocator, tId, cId)
     }
 
     override suspend fun refreshKey(
@@ -474,6 +486,10 @@ class ReadAloudPlayback(
         if (requestId !in spoken) return
         mutablePlayed.tryEmit(failures)
         mutableHeard.value = places[requestId] ?: mutableNavigator.value?.location?.value?.utteranceLocator ?: return
+    }
+
+    override fun onSilentCompletion(requestId: TtsEngine.RequestId) {
+        places[requestId]?.let(::noteHeard)
     }
 
     override fun onFailure(requestId: TtsEngine.RequestId, error: SpeechTtsEngine.Error) {

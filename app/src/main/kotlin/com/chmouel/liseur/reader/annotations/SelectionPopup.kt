@@ -58,6 +58,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,6 +80,7 @@ class SelectionActions(
     val onLookUp: () -> Unit,
     val onShare: () -> Unit,
     val layout: SelectionActionLayout = SelectionActionLayout.default,
+    val onExtend: (() -> Unit)? = null,
     val onCopy: (() -> Unit)? = null,
     val onSaveVocabulary: (() -> Unit)? = null,
     val onCitation: (() -> Unit)? = null,
@@ -128,6 +132,7 @@ fun SelectionPopup(
     palette: HighlightPalette,
     onDismiss: () -> Unit,
     dismissOnOutsideTouch: Boolean = true,
+    extended: Boolean = false,
 ) {
     Popup(
         alignment = Alignment.TopCenter,
@@ -143,7 +148,12 @@ fun SelectionPopup(
         // An outline says the same thing — this floats over the page — in
         // ink the panel can actually print.
         val eInk = LocalEInk.current
+        val completed = stringResource(R.string.selection_extended)
         Surface(
+            modifier = if (extended) Modifier.semantics {
+                stateDescription = completed
+                liveRegion = LiveRegionMode.Polite
+            } else Modifier,
             shape = RoundedCornerShape(24.dp),
             tonalElevation = if (eInk) 0.dp else 3.dp,
             shadowElevation = if (eInk) 0.dp else 8.dp,
@@ -361,6 +371,7 @@ private fun ActionButtons(
         val action = entry.action
         val callback = when (action) {
             SelectionAction.NOTE -> actions.onNote
+            SelectionAction.EXTEND -> actions.onExtend
             SelectionAction.LOOK_UP -> actions.onLookUp.takeIf { lookUp }
             SelectionAction.SAVE_VOCABULARY -> actions.onSaveVocabulary
             SelectionAction.COMPANION -> actions.onCompanion
@@ -457,6 +468,7 @@ internal fun selectionLabelStyle(height: Dp): TextStyle {
 
 internal val SelectionAction.label: Int get() = when (this) {
     SelectionAction.NOTE -> R.string.annotation_note
+    SelectionAction.EXTEND -> R.string.selection_extend
     SelectionAction.LOOK_UP -> R.string.annotation_look_up
     SelectionAction.SAVE_VOCABULARY -> R.string.vocabulary_save
     SelectionAction.COMPANION -> R.string.companion_action
@@ -479,6 +491,7 @@ internal val SelectionAction.label: Int get() = when (this) {
 internal val SelectionActionEntry.icon: ImageVector get() = (customIcon ?: defaultIcon).vector
 
 internal val SelectionActionIcon.vector: ImageVector get() = when (this) {
+    SelectionActionIcon.RANGE -> RangeIcon
     SelectionActionIcon.NOTE -> Icons.Outlined.EditNote
     SelectionActionIcon.BOOK -> Icons.AutoMirrored.Outlined.MenuBook
     SelectionActionIcon.COMPANION -> Icons.Outlined.PersonSearch
@@ -498,6 +511,11 @@ internal val SelectionActionIcon.vector: ImageVector get() = when (this) {
     SelectionActionIcon.CHECK -> Icons.Outlined.Check
     SelectionActionIcon.BRAVE -> BraveIcon
     SelectionActionIcon.DUCKDUCKGO -> DuckDuckGoIcon
+}
+
+private val RangeIcon by lazy {
+    simpleIcon("SelectionRange", "M3 4H5V16H3ZM19 4H21V16H19ZM7 7H17V9H7ZM7 11H17V13H7Z " +
+        "M5 16V19A2.5 2.5 0 1 1 2.5 16ZM19 16V19A2.5 2.5 0 1 0 21.5 16Z")
 }
 
 // Brand marks from Simple Icons (CC0); the marks themselves remain their owners' trademarks.
@@ -528,6 +546,7 @@ private fun simpleIcon(name: String, path: String): ImageVector =
     ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).addPath(addPathNodes(path), fill = SolidColor(Color.Black)).build()
 
 internal val SelectionActionIcon.label: Int get() = when (this) {
+    SelectionActionIcon.RANGE -> R.string.selection_extend
     SelectionActionIcon.NOTE -> R.string.annotation_note
     SelectionActionIcon.BOOK -> R.string.annotation_look_up
     SelectionActionIcon.COMPANION -> R.string.companion_action

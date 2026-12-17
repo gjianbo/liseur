@@ -9,7 +9,7 @@ repeating its rationale, history or examples there.
 
 Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md). Per-server features and
 gaps: [`docs/SERVER_CAPABILITIES.md`](docs/SERVER_CAPABILITIES.md).
-Needs JDK 17+ and a recent Android SDK (SDK 37); use the Gradle wrapper.
+Use JDK 17+, Android SDK Platform 37.1 and the Gradle wrapper.
 
 ```bash
 ./gradlew assemblePlayDebug    # debug APK with Gemini and ML Kit
@@ -18,9 +18,8 @@ Needs JDK 17+ and a recent Android SDK (SDK 37); use the Gradle wrapper.
 ```
 
 - `foss` is what F-Droid reproduces and the GitHub release carries.
-- Both builds include the shared PostHog reporter. It is off until explicit
-  opt-in in `foss` and on by default in `play`. Setup and data boundaries:
-  [PostHog](docs/POSTHOG.md).
+- Only `play` includes [PostHog](docs/POSTHOG.md). Play releases enable
+  reporting by default and respect the opt-out in Settings.
 - `play` adds Gemini read-aloud voices, Gemini translation and the
   companion on Gemini (book text goes to a non-free Google service), and
   the ML Kit translator (on-device, proprietary SDK with diagnostics).
@@ -558,12 +557,15 @@ hack/release --no-play --rc   # skip Google Play testing tracks
 
 ### Nightly builds
 
-`.github/workflows/nightly.yml` runs at 03:17 UTC. When its full Gradle
-checks pass on `main`'s head and something under `app/`, `gradle/`
-or the Gradle build files changed since the last nightly (or the last
-final release, if newer), it publishes a signed GitHub prerelease and
-puts the bundle on Play's internal track only. To cut one by hand, even
-without a change:
+`.github/workflows/nightly.yml` runs at 03:17 UTC. It never waits for a
+Gradle build in flight: it reuses the newest completed full build of
+`main` that succeeded and whose shipping files are unchanged up to
+`main`'s head. When such a build exists and something under `app/`,
+`gradle/` or the Gradle build files changed since the last nightly (or
+the last final release, if newer), it publishes a signed GitHub
+prerelease and puts the bundle on Play's internal track only. A head
+whose build is still running, or red, has no green ancestor to reuse and
+that night is skipped. To cut one by hand, even without a change:
 
 ```bash
 gh workflow run nightly.yml -f force=true
@@ -572,7 +574,8 @@ gh workflow run nightly.yml -f force=true
 - `hack/release --nightly` does the deciding, bumping and tagging, then
   the workflow calls `release.yml` with the tag (a tag pushed with the
   workflow token starts no run of its own). It runs no Gradle checks;
-  the nightly workflow's checks and the release build cover that.
+  the reused green `build.yml` run is the gate, and the release build
+  itself is the last line.
 - Tags are `vX.Y.Z-nightly.YYYYMMDD` (UTC date), where X.Y.Z is the
   next patch or a newer version that already has RCs. A further nightly
   of the same version on the same UTC day adds a counter:
@@ -1400,6 +1403,11 @@ changing reader behavior.
 - Selection bar actions re-read the page's live selection before acting
   (`liveSelection`): the settled selection trails a handle drag, and a tap
   in that gap would act on the long-pressed word (#388).
+- Extend selection and held-edge turns stay in one live EPUB document.
+  Both finish with a native range and leave the paragraph markers and
+  hyphenation in `SelectionHandleFix` intact. Check glyph positions and
+  ranges with `hack/reproducer/verify-selection-layout`, then use
+  `hack/reproducer/make-selection-book` to test Android handles (#596).
 - The selection bar keeps one height; Translate and Read aloud stay in its
   scrolling action row, not behind More
   ([ADR 0049](docs/adr/0049-selection-actions-stay-in-main-row.md), which
@@ -1775,12 +1783,11 @@ changing reader behavior.
   saves them, waits for the book's words to come back, and starts the run
   again from the first sentence on screen, remembering the per-book
   languages. While setup or a language choice is needed the ⋮ item
-  reads "Translate book" and opens Translation settings; it is hidden on
-  a translated page (`ReaderTranslateEntry`). Long-pressing it opens
-  whole-book translation when the chosen service can prepare one
-  (`TranslateFeature.translatesWholeBooks`) or the book already has one;
-  whole-book preparation is also in the cover's long-press actions and
-  Translation settings.
+  reads "Translate" and opens Translation settings. On a translated page
+  it becomes "Stop translating" (`ReaderTranslateEntry`). Long-press a
+  cover and choose Manage book > On this device > Translate book.
+  For an existing translation the same row shows "Manage translation"
+  with its status and progress, as in Translation settings.
 - `PageTranslation` walks with `PublicationUtteranceCursor`, keeps a
   bounded number ahead of the screen, restarts on a jump, skips walked
   sentences behind the screen, and asks one at a time through a
@@ -2671,11 +2678,9 @@ it can sync a book that came off an SD card.
 - Dependencies are all FOSS, from Maven Central or Google's Maven. Never
   add `readium-lcp` (pulls proprietary liblcp). The user-visible list is
   in `LicencesScreen.kt`.
-- `foss` includes optional anonymous usage and sanitized JVM crash reports,
-  disabled by default and sent only after opt-in. The PostHog SDK is MIT,
-  from Maven Central; its network boundary and data allowlist are documented
-  in [PostHog](docs/POSTHOG.md). It does not collect automatically.
-  Google Play services are absent. Outbound traffic otherwise goes only to
+- `foss` excludes PostHog, automatic reporting and Google Play services.
+  It saves one sanitized JVM crash locally for manual sharing. Retrace
+  with the matching `fossRelease` mapping. Outbound traffic goes only to
   the user's calibre-web, Komga, BookOrbit or
   liseur-sync server, to a user-chosen dictionary site when online lookup
   is enabled, and to reader.dict when the user explicitly downloads an

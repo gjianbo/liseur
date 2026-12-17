@@ -532,6 +532,7 @@ internal class SpeechReadAloud(
 
     override fun stop() {
         startingJob?.cancel()
+        setSleepTimer(null)
         // The wait for the voice ends with the tap, not whenever the cancelled
         // start gets to run its finally.
         mutableStarting.value = null
@@ -667,11 +668,13 @@ internal class SpeechReadAloud(
             }
             return true
         }
-        val reading = reading()?.takeIf { it.session === sheet.session && it.service == sheet.service } ?: return true
-        if (reading.session.choice.value == pick && !directionChanged) return true
+        val currentReading = reading()?.takeIf { it.session === sheet.session && it.service == sheet.service } ?: return true
+        val currentSettings = settings.settings.first()
+        if (serviceOf(currentSettings) != currentReading.service) return false
+        if (currentReading.session.choice.value == pick && !directionChanged) return true
         val switch = ++switches
-        val chosen = reading.service.directedVoice(settings.settings.first(), voice, direction) ?: return true
-        if (reading() === reading && switches == switch) reading.session.switchVoice(chosen, tag)
+        val chosen = currentReading.service.directedVoice(currentSettings, voice, direction) ?: return true
+        if (reading() === currentReading && switches == switch) currentReading.session.switchVoice(chosen, tag)
         return true
     }
 
@@ -726,13 +729,14 @@ internal class SpeechReadAloud(
     private suspend fun switchVoice() {
         onProblemEvent(ReadAloudProblems.Event.SettingsChanged)
         val reading = reading() ?: return
+        val service = reading.service
+        val language = reading.session.choice.value.language
         val switch = ++switches
         val s = settings.settings.first()
-        if (serviceOf(s) != reading.service) return
-        val language = reading.session.choice.value.language
-        val catalogue = reading.service.catalogue(s) ?: return
+        if (serviceOf(s) != service) return
+        val catalogue = service.catalogue(s) ?: return
         val name = VoiceResolver.voiceFor(language, catalogue, s.voicePreferences) ?: return
-        val voice = reading.service.directedVoice(s, name, bookPreferences?.get(reading.session.handle.bookId)?.narrationDirection.orEmpty()) ?: return
+        val voice = service.directedVoice(s, name, bookPreferences?.get(reading.session.handle.bookId)?.narrationDirection.orEmpty()) ?: return
         // The service may have changed, and the session with it, while the voices were listed.
         if (reading() === reading && switches == switch) reading.session.switchVoice(voice)
     }

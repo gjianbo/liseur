@@ -7,6 +7,7 @@ import com.chmouel.liseur.data.remote.RemoteHttp
 import com.chmouel.liseur.data.remote.RemoteHttpFailure
 import com.chmouel.liseur.data.remote.SyncFailure
 import com.chmouel.liseur.data.remote.failureForCode
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -122,17 +123,20 @@ class LiseurSyncHttp(private val http: RemoteHttp = RemoteHttp()) {
         url: String,
         credentials: RemoteCredentials?,
         expected: Set<Int> = emptySet(),
-    ): JSONObject = send(Request.Builder().url(url).get(), credentials, expected)
+        timeoutMillis: Long? = null,
+    ): JSONObject = send(Request.Builder().url(url).get(), credentials, expected, timeoutMillis)
 
     suspend fun post(
         url: String,
         credentials: RemoteCredentials?,
         json: JSONObject,
         expected: Set<Int> = emptySet(),
+        timeoutMillis: Long? = null,
     ): JSONObject = send(
         Request.Builder().url(url).post(json.toString().toRequestBody(JSON)),
         credentials,
         expected,
+        timeoutMillis,
     )
 
     private val unscopedReadRoutes = mutableSetOf<String>()
@@ -267,9 +271,12 @@ class LiseurSyncHttp(private val http: RemoteHttp = RemoteHttp()) {
         builder: Request.Builder,
         credentials: RemoteCredentials?,
         expected: Set<Int>,
+        timeoutMillis: Long? = null,
     ): JSONObject = withContext(Dispatchers.IO) {
         val request = builder.also { credentials?.signInto(it) }.build()
-        http.client.newCall(request).execute().use { response ->
+        val call = http.client.newCall(request)
+        if (timeoutMillis != null) call.timeout().timeout(timeoutMillis, TimeUnit.MILLISECONDS)
+        call.execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (response.code in expected) {
                 throw LiseurSyncRejection(response.code, parseOrNull(text), text)

@@ -28,6 +28,7 @@ import com.chmouel.liseur.data.settings.PageTurnStyle
 import com.chmouel.liseur.data.settings.ReaderPrefs
 import com.chmouel.liseur.data.settings.ReaderPreferencesRepository
 import com.chmouel.liseur.data.settings.ReaderTheme
+import com.chmouel.liseur.data.settings.brightnessSlotFor
 import com.chmouel.liseur.data.settings.ReadingCss
 import com.chmouel.liseur.ui.LiseurModalBottomSheet
 import com.chmouel.liseur.ui.LocalEInk
@@ -195,6 +196,7 @@ private fun AppearanceSection(
     repository: ReaderPreferencesRepository,
 ) {
     val scope = rememberCoroutineScope()
+    val eInk = LocalEInk.current
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         ReadingThemeRow(
             prefs = prefs,
@@ -208,9 +210,12 @@ private fun AppearanceSection(
             },
             onCustomAccentChanged = { scope.launch { repository.setCustomAccent(it) } },
         )
-        ReadingBrightnessSlider(value = prefs.brightness) {
-            scope.launch { repository.setBrightness(it) }
-        }
+        val brightnessSlot = brightnessSlotFor(theme)
+        ReadingBrightnessSlider(
+            value = prefs.effectiveBrightness(theme, eInk),
+            slot = brightnessSlot,
+            onChanged = { scope.launch { repository.setBrightness(brightnessSlot, it) } },
+        )
         SectionNote(stringResource(R.string.md_settings_size_hint), palette)
     }
 }

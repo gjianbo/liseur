@@ -33,10 +33,10 @@
     <string name="translation_mlkit_page_action">Переводить страницу отсюда с Google</string>
     <string name="translation_mlkit_credit">Переведено Google</string>
     <string name="translation_mlkit_download_title">Загрузить языки?</string>
-    <string name="translation_mlkit_download_body">Чтобы переводить на этом телефоне, переводчику Google нужны: %1$s. Каждый язык занимает около 30 МБ и загружается только по Wi-Fi.</string>
-    <string name="translation_mlkit_download_wifi">Сначала подключитесь к Wi-Fi. Языки загружаются только по Wi-Fi.</string>
+    <string name="translation_mlkit_download_body">Чтобы переводить на этом телефоне, переводчику Google нужны: %1$s. Каждый язык занимает около 30 МБ.</string>
+    <string name="translation_mlkit_download_mobile">Загрузить %1$s через мобильный интернет? Каждая языковая модель занимает около 30 МБ.</string>
     <string name="translation_mlkit_downloading">Загрузка…</string>
-    <string name="translation_mlkit_download_failed">Не удалось загрузить. Проверьте подключение к Wi-Fi и повторите попытку.</string>
+    <string name="translation_mlkit_download_failed">Не удалось загрузить. Проверьте подключение и повторите попытку.</string>
     <string name="translation_mlkit_download_space">На этом телефоне недостаточно свободного места для этих языков.</string>
     <string name="translation_mlkit_download_confirm">Загрузить</string>
     <string name="translation_mlkit_help">Google ML Kit переводит на этом телефоне, поэтому текст книг не отправляется в Google. При этом ML Kit отправляет в Google диагностические данные и данные об использовании, например ошибки и время работы.</string>
@@ -47,7 +47,7 @@
     <string name="translation_mlkit_delete">Удалить %1$s</string>
     <string name="licences_intro">Liseur собран из свободных и открытых компонентов, кроме перевода Google ML Kit в этой версии для Google Play: Google предоставляет его на собственных условиях.</string>
     <string name="translation_mlkit_acknowledgement">Переводы выполняются по технологии Google Переводчика прямо на этом телефоне с помощью Google ML Kit.</string>
-    <string name="translation_mlkit_consent">Текст книг остаётся на этом телефоне. После выбора Google ML Kit начинает отправлять Google диагностические данные и данные об использовании с идентификатором этой установки. Языки тоже загружаются с серверов Google, только с вашего согласия и только по Wi-Fi.</string>
+    <string name="translation_mlkit_consent">Текст книг остаётся на этом телефоне. После выбора Google ML Kit начинает отправлять Google диагностические данные и данные об использовании с идентификатором этой установки. Языки тоже загружаются с серверов Google, только с вашего согласия. При использовании мобильного интернета потребуется подтвердить загрузку около 30 МБ на каждый язык.</string>
     <string name="translation_mlkit_languages">Языки</string>
     <string name="translation_mlkit_languages_summary">На телефоне: %1$d. Доступно: %2$d.</string>
     <string name="translation_mlkit_languages_downloading">Загрузка: %1$s…</string>
@@ -55,14 +55,13 @@
     <string name="translation_mlkit_languages_no_match">Нет подходящих языков.</string>
     <string name="translation_mlkit_languages_on_phone">На этом телефоне</string>
     <string name="translation_mlkit_languages_available">Можно загрузить</string>
-    <string name="translation_mlkit_languages_footer">Языки загружаются только по Wi-Fi. Текст книг никогда не покидает этот телефон.</string>
+    <string name="translation_mlkit_languages_footer">Языки загружаются по Wi-Fi или, после подтверждения, через мобильный интернет. Текст книг никогда не покидает этот телефон.</string>
     <string name="translation_mlkit_try_again">Повторить</string>
     <string name="translation_mlkit_language_size">Около 30 МБ</string>
     <string name="translation_mlkit_language_built_in">Встроенный</string>
     <string name="translation_mlkit_language_target">Ваш язык перевода</string>
     <string name="translation_mlkit_language_waiting">Ожидание…</string>
     <string name="translation_mlkit_language_deleting">Удаление…</string>
-    <string name="translation_mlkit_language_wifi">Сначала подключитесь к Wi-Fi.</string>
     <string name="translation_mlkit_language_space">Недостаточно свободного места.</string>
     <string name="translation_mlkit_language_failed">Не удалось загрузить. Попробуйте ещё раз.</string>
     <string name="translation_mlkit_language_delete_failed">Не удалось удалить. Попробуйте ещё раз.</string>
@@ -201,7 +200,7 @@
     <string name="drive_sync_connecting">Подключение к Google Drive…</string>
     <string name="drive_sync_needs_reconnect_detail">Авторизация Google Drive истекла или была отозвана. Переподключитесь, чтобы возобновить синхронизацию.</string>
     <string name="drive_sync_switch_title">Синхронизировать с %1$s?</string>
-    <string name="drive_sync_switch_body_summary">Liseur синхронизирует вашу локальную библиотеку с %1$s: %2$s, %3$s, %4$s и %5$s.</string>
+    <string name="drive_sync_switch_body_summary">Liseur синхронизирует вашу локальную библиотеку с %1$s: %2$s, %3$s и %4$s.</string>
     <string name="drive_sync_switch_body_keep_previous">Предыдущий аккаунт (%1$s) останется приостановленным на этом устройстве, а его прогресс синхронизации сохранится.</string>
     <string name="drive_sync_switch_body_disconnect_server">Текущий книжный сервер будет отключён. Скачанные книги, история чтения и каталоги только для просмотра сохранятся.</string>
     <string name="drive_sync_switch_confirm">Синхронизировать с этим аккаунтом</string>
@@ -212,6 +211,7 @@
     <string name="drive_sync_error_auth_failed">Не удалось авторизовать Google Drive.</string>
     <string name="drive_sync_error_token_rejected">Google Drive отклонил токен авторизации.</string>
     <string name="drive_sync_error_unreachable">Не удалось подключиться к Google Drive. Проверьте соединение и повторите попытку.</string>
+    <string name="drive_sync_invalid_file">Не удалось проверить файл синхронизации на Google Диске. Некоторые изменения ещё не синхронизированы.</string>
     <string name="drive_sync_error_activate_failed">Не удалось активировать аккаунт Google Drive.</string>
     <plurals name="drive_sync_books_count">
         <item quantity="one">%d книга</item>
@@ -230,12 +230,6 @@
         <item quantity="few">%d сеанса чтения</item>
         <item quantity="many">%d сеансов чтения</item>
         <item quantity="other">%d сеанса чтения</item>
-    </plurals>
-    <plurals name="drive_sync_vocabulary_count">
-        <item quantity="one">%d сохранённое слово</item>
-        <item quantity="few">%d сохранённых слова</item>
-        <item quantity="many">%d сохранённых слов</item>
-        <item quantity="other">%d сохранённого слова</item>
     </plurals>
     <plurals name="drive_sync_pending_uploads_count">
         <item quantity="one">%d загрузка ожидает</item>
@@ -307,4 +301,14 @@
     <string name="drive_sync_delete_from_library_warning_local">«%1$s» будет удалена из библиотеки, синхронизируемой с Google Drive, а загруженный файл EPUB перемещён в корзину Google Drive. Локальный файл на этом устройстве останется нетронутым.</string>
     <string name="drive_sync_delete_from_library_confirm">Удалить из синхронизируемой библиотеки</string>
     <string name="drive_sync_delete_from_library_failed">Не удалось удалить из синхронизируемой библиотеки. Повторите попытку.</string>
+    <plurals name="rating_milestone">
+        <item quantity="one">%1$d час чтения</item>
+        <item quantity="few">%1$d часа чтения</item>
+        <item quantity="many">%1$d часов чтения</item>
+        <item quantity="other">%1$d часа чтения</item>
+    </plurals>
+    <string name="rating_subtitle">Небольшое достижение с Liseur</string>
+    <string name="rating_message">Спасибо, что читаете с Liseur. Отзыв в Google Play поможет другим читателям узнать о приложении.</string>
+    <string name="rating_review">Оставить отзыв в Google Play</string>
+    <string name="rating_decline">Не сейчас</string>
 </resources>

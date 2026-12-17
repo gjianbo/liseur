@@ -543,6 +543,12 @@
     <string name="colour_pink">Rosa</string>
     <string name="colour_purple">Morado</string>
     <string name="colour_orange">Naranja</string>
+    <string name="selection_extend">Ampliar selección</string>
+    <string name="selection_hold_other_end">Mantén pulsada la otra palabra</string>
+    <string name="selection_return_to_start">Volver al inicio de la selección</string>
+    <string name="selection_cancel">Cancelar selección</string>
+    <string name="selection_section_changed">La selección terminó en el límite de la sección.</string>
+    <string name="selection_extended">Selección ampliada</string>
     <string name="annotation_note">Nota</string>
     <string name="annotation_note_title">Nota</string>
     <string name="annotation_note_hint">¿Qué te hizo pensar esto?</string>
@@ -701,10 +707,15 @@
     <string name="reader_size_decrease">Reducir el tamaño de fuente</string>
     <string name="reader_size_increase">Aumentar el tamaño de fuente</string>
     <string name="reader_brightness">Brillo</string>
+    <string name="reader_brightness_dark">Brillo · Oscuro</string>
+    <string name="reader_brightness_night">Brillo · Noche</string>
+    <string name="reader_brightness_status_system">Sistema</string>
+    <string name="reader_brightness_extra_dim">Atenuación extra</string>
     <string name="reader_brightness_decrease">Bajar el brillo</string>
     <string name="reader_brightness_increase">Subir el brillo</string>
     <string name="reader_brightness_system">Seguir el brillo del sistema</string>
     <string name="reader_brightness_level">Brillo %1$d %%</string>
+    <string name="reader_brightness_level_extra_dim">Brillo %1$d %%, atenuación extra</string>
     <string name="reader_brightness_edge">Desliza hacia arriba o abajo por este borde de la página para ajustar el brillo.</string>
     <string name="brightness_edge_off">Desactivado</string>
     <string name="brightness_edge_left">Izquierda</string>
@@ -822,6 +833,9 @@
     <string name="reader_theme_section_accent">Color de acento</string>
     <string name="reader_theme_use_custom_accent">Usar color de acento personalizado</string>
     <string name="reader_theme_accent_hex">Hex de acento</string>
+    <string name="reader_theme_section_night_reading">Lectura nocturna</string>
+    <string name="reader_theme_dim_images">Atenuar ilustraciones en modo oscuro</string>
+    <string name="reader_theme_dim_images_detail">Suaviza imágenes y diagramas brillantes en páginas oscuras y nocturnas</string>
     <string name="reader_theme_color_wheel">Rueda de color</string>
     <string name="reader_theme_color_brightness">Brillo</string>
     <string name="reader_theme_ok">Aceptar</string>
@@ -1470,7 +1484,6 @@
     <string name="reader_menu_scroll_mode">Modo desplazamiento</string>
     <string name="reader_menu_auto_scroll">Desplazamiento auto</string>
     <string name="reader_menu_translate">Traducir</string>
-    <string name="reader_menu_whole_book">Libro completo</string>
     <string name="reader_menu_read_aloud">Leer en voz alta</string>
     <string name="reader_menu_sync">Sincronizar</string>
     <string name="reader_menu_book_info">Info del libro</string>
@@ -2034,7 +2047,7 @@
         <item quantity="other">¿Enviar el texto de %1$d capítulos a %2$s para resumirlos?</item>
     </plurals>
     <string name="whole_book_title">Traducciones de libros completos</string>
-    <string name="whole_book_none">Mantén pulsada la portada de un libro y elige Traducción para prepararlo para leer sin conexión.</string>
+    <string name="whole_book_none">Mantén pulsada la portada de un libro y elige %1$s → %2$s para prepararlo para leer sin conexión.</string>
     <string name="whole_book_scanning">Comprobando el libro localmente. No se envía texto del libro durante esta comprobación.</string>
     <string name="whole_book_opening">Abriendo y verificando el libro…</string>
     <string name="whole_book_validating">Comprobando las secciones del libro…</string>
@@ -2492,4 +2505,29 @@
     <string name="md_footer_book">Progreso del libro</string>
     <string name="md_footer_slider">Control deslizante</string>
     <string name="md_settings_footer_hint">Si los desactivas todos, el pie de página desaparece.</string>
+    <string name="focus_reading_title">Lectura enfocada</string>
+    <string name="focus_reading_menu_detail">Leer una frase a la vez</string>
+    <string name="focus_reading_exit">Salir de la lectura enfocada</string>
+    <string name="focus_reading_enable">Activar lectura enfocada</string>
+    <string name="focus_reading_disable">Desactivar lectura enfocada</string>
+    <string name="focus_reading_enable_audio">Activar voz</string>
+    <string name="focus_reading_mute_audio">Cambiar a lectura silenciosa</string>
+    <string name="focus_reading_speed">Velocidad de lectura</string>
+    <string name="focus_reading_slower">Reducir velocidad</string>
+    <string name="focus_reading_faster">Aumentar velocidad</string>
+    <string name="focus_reading_play">Iniciar avance automático</string>
+    <string name="focus_reading_pause">Pausar avance automático</string>
+    <string name="focus_reading_wpm_value">%1$d ppm</string>
+    <string name="focus_reading_manual">Manual</string>
+    <string name="focus_reading_auto">Auto</string>
+    <string name="focus_reading_show_controls">Mostrar controles</string>
+    <string name="focus_reading_hide_controls">Ocultar controles</string>
+    <string name="spotify_resume">Reanudar en %1$s</string>
+    <string name="spotify_align">Alinear con %1$s</string>
+    <string name="spotify_no_position">Reproduce un capítulo en %1$s, pausa y vuelve a intentarlo.</string>
+    <string name="spotify_changed">Tu posición ha cambiado. Vuelve a comprobar ambas posiciones.</string>
+    <string name="spotify_failed">Comprueba tu posición en %1$s.</string>
+    <string name="spotify_playing">Se inició la reproducción en tu dispositivo activo de %1$s.</string>
+    <string name="spotify_aligned">Posiciones alineadas.</string>
+    <string name="spotify_align_confirm">¿Vincular el %1$d %% del EPUB con %2$s en %3$s en %4$s?</string>
 </resources>

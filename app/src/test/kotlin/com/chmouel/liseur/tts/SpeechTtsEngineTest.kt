@@ -78,6 +78,7 @@ class SpeechTtsEngineTest {
     @Volatile private var keyFailure: TranslationError? = null
     @Volatile private var skipCount = 0
     @Volatile private var translationIdentity: String? = null
+    private val silentIds = mutableSetOf<String>()
     private val engine = SpeechTtsEngine(
         scope = scope,
         cache = cache,
@@ -93,7 +94,7 @@ class SpeechTtsEngineTest {
                 requestId: TtsEngine.RequestId,
                 text: String,
                 reusingHeldAudio: Boolean,
-            ) = SpeechKey(text, translationIdentity = translationIdentity).also {
+            ) = SpeechKey(text, translationIdentity = translationIdentity, silent = requestId.value in silentIds).also {
                 keyFailure?.let { error -> throw error }
                 heldAudioResumes.put(reusingHeldAudio)
             }
@@ -103,6 +104,10 @@ class SpeechTtsEngineTest {
 
             override fun onWaiting(requestId: TtsEngine.RequestId, waiting: Boolean) =
                 waits.put("${if (waiting) "waiting" else "done waiting"} ${requestId.value}")
+
+            override fun onSilentCompletion(requestId: TtsEngine.RequestId) {
+                events.put("passed ${requestId.value}")
+            }
 
             override val skips get() = skipCount
         },
@@ -143,6 +148,31 @@ class SpeechTtsEngineTest {
 
     private fun nextHeldAudioResume() =
         requireNotNull(heldAudioResumes.poll(2, TimeUnit.SECONDS)) { "no key request" }
+
+    @Test
+    fun silentRequestsFinishOnceWithoutAudioAndVisibleTextStillPlays() {
+        silentIds += listOf("1", "2")
+        speak("1", "Same words.")
+        assertEquals("passed 1", nextEvent())
+        assertEquals("done 1@main", nextEvent())
+        speak("2", "Another hidden sentence.")
+        assertEquals("passed 2", nextEvent())
+        assertEquals("done 2@main", nextEvent())
+        assertTrue(requests.isEmpty())
+        assertTrue(plays.isEmpty())
+        speak("3", "Same words.")
+        nextRequest().second.complete(SpeechAudio(ByteArray(8)))
+        assertEquals("start 3@main", nextEvent())
+        nextPlay().complete(Unit)
+        assertEquals("done 3@main", nextEvent())
+        silentIds += "4"
+        speak("4", "Same words.")
+        assertEquals("passed 4", nextEvent())
+        assertEquals("done 4@main", nextEvent())
+        assertTrue(requests.isEmpty())
+        assertTrue(plays.isEmpty())
+        noMoreEvents()
+    }
 
     @Test
     fun aTranslationServiceFailureWhileResolvingTheKeyCanBeRetried() {

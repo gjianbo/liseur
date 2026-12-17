@@ -13,7 +13,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowLeft
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowRight
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -53,7 +57,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import com.chmouel.liseur.ui.reading.ReferenceLavenderDark
+import com.chmouel.liseur.ui.reading.ReferenceLavenderLight
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -86,6 +94,7 @@ import org.readium.r2.shared.publication.Locator
  * with the rest of the chrome and painted like the other pills in the
  * reading theme, and above them whatever the listener has to be told.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReadAloudPlayer(
     feature: SpeechReadAloud,
@@ -229,20 +238,29 @@ internal fun ReadAloudPlayer(
                 Column(Modifier.padding(vertical = 4.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     ) {
                         VoiceChip(feature, bookId, Modifier.weight(1f, fill = false)) { openVoice(false, false) }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    }
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val requiredWidth = (if (away) 352.dp else 304.dp) +
+                            96.dp * (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
+                        val compact = maxWidth < requiredWidth
+                        FlowRow(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalArrangement = Arrangement.Center,
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        ) {
                             SpeedButton(feature)
-                            SleepButton(feature)
-                            if (away) {
-                                ControlButton(onReturnToVoice) {
+                            PlaybackMenu(feature, compact, onReturnToVoice.takeIf { away })
+                            if (!compact) {
+                                if (away) ControlButton(onReturnToVoice) {
                                     Icon(Icons.Filled.MyLocation, stringResource(R.string.read_aloud_return_to_voice))
                                 }
-                            }
-                            ControlButton(feature::stop) {
-                                Icon(Icons.Filled.Close, stringResource(R.string.read_aloud_stop))
+                                ControlButton(feature::stop) {
+                                    Icon(Icons.Filled.Close, stringResource(R.string.read_aloud_stop))
+                                }
                             }
                         }
                     }
@@ -260,6 +278,7 @@ internal fun ReadAloudPlayer(
                             Icon(Icons.Filled.SkipNext, stringResource(R.string.read_aloud_next_sentence))
                         }
                         if (here?.chapters == true) ChapterButton(forward = true) { feature.skipChapter(true) }
+
                     }
                     // Away from the voice, reading on is the other way back
                     // to it: the same words, from the page in front.
@@ -307,8 +326,13 @@ private fun ChapterButton(forward: Boolean, onClick: () -> Unit) {
  */
 @Composable
 private fun PlayButton(feature: SpeechReadAloud, here: ReadAloudUi?, waitShown: Boolean, theme: ReaderTheme, away: Boolean) {
+    val accent = when {
+        LocalEInk.current -> theme.chromeForeground
+        theme.background.luminance() < 0.4f -> ReferenceLavenderDark
+        else -> ReferenceLavenderLight
+    }
     val colors = IconButtonDefaults.filledIconButtonColors(
-        containerColor = theme.chromeForeground,
+        containerColor = accent,
         contentColor = theme.background,
     )
     val eInk = LocalEInk.current
@@ -320,7 +344,7 @@ private fun PlayButton(feature: SpeechReadAloud, here: ReadAloudUi?, waitShown: 
             modifier = Modifier
                 .size(PLAY_SIZE)
                 .clip(CircleShape)
-                .background(theme.chromeForeground)
+                .background(accent)
                 .clickable(role = Role.Button, onClickLabel = stringResource(R.string.cancel), onClick = feature::stop)
                 .semantics {
                     contentDescription = preparing
@@ -349,7 +373,7 @@ private fun PlayButton(feature: SpeechReadAloud, here: ReadAloudUi?, waitShown: 
                     if (waiting) {
                         VoiceWait(color = theme.background)
                     } else {
-                        Icon(Icons.Filled.Pause, null, Modifier.size(32.dp))
+                        Icon(Icons.Filled.Pause, null, Modifier.size(24.dp))
                     }
                 }
             }
@@ -358,7 +382,7 @@ private fun PlayButton(feature: SpeechReadAloud, here: ReadAloudUi?, waitShown: 
             val label = stringResource(
                 if (away) R.string.read_aloud_resume_listening else R.string.read_aloud_resume,
             )
-            Icon(Icons.Filled.PlayArrow, label, Modifier.size(32.dp))
+            Icon(Icons.Filled.PlayArrow, label, Modifier.size(24.dp))
         }
     }
 }
@@ -528,6 +552,8 @@ private fun SpeedButton(feature: SpeechReadAloud) {
             Text(
                 stringResource(R.string.read_aloud_speed_value, ReadAloudSpeed.number(speed, locale)),
                 style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -546,7 +572,7 @@ private fun SpeedButton(feature: SpeechReadAloud) {
 
 /** Sets when reading aloud pauses by itself, showing the minutes left once set. */
 @Composable
-private fun SleepButton(feature: SpeechReadAloud) {
+private fun PlaybackMenu(feature: SpeechReadAloud, compact: Boolean, onReturnToVoice: (() -> Unit)?) {
     val timer by feature.sleepTimer.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(timer) {
@@ -557,9 +583,9 @@ private fun SleepButton(feature: SpeechReadAloud) {
     }
     var open by remember { mutableStateOf(false) }
     Box {
-        TextControlButton(stringResource(R.string.read_aloud_sleep_timer), { open = true }) {
+        TextControlButton(stringResource(if (compact) R.string.more_options else R.string.read_aloud_sleep_timer), { open = true }) {
             when (val set = timer) {
-                null -> Icon(Icons.Outlined.Bedtime, contentDescription = null)
+                null -> Icon(if (compact) Icons.Filled.MoreVert else Icons.Outlined.Bedtime, contentDescription = null)
                 SleepTimer.EndOfChapter -> Text(
                     stringResource(R.string.read_aloud_sleep_chapter_end),
                     style = MaterialTheme.typography.labelLarge,
@@ -577,6 +603,20 @@ private fun SleepButton(feature: SpeechReadAloud) {
             }
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (compact) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.read_aloud_stop)) },
+                    leadingIcon = { Icon(Icons.Filled.Close, null) },
+                    onClick = { open = false; feature.stop() },
+                )
+                if (onReturnToVoice != null) DropdownMenuItem(
+                    text = { Text(stringResource(R.string.read_aloud_return_to_voice)) },
+                    leadingIcon = { Icon(Icons.Filled.MyLocation, null) },
+                    onClick = { open = false; onReturnToVoice() },
+                )
+                Text(stringResource(R.string.read_aloud_sleep_timer),
+                    style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 12.dp))
+            }
             MenuItem(stringResource(R.string.read_aloud_sleep_off), timer == null) {
                 open = false
                 feature.setSleepTimer(null)
@@ -669,7 +709,7 @@ private const val WAIT_SHOW_MS = 400L
 
 private const val WAIT_HIDE_MS = 150L
 
-private val PLAY_SIZE = 56.dp
+private val PLAY_SIZE = 48.dp
 
 // Long enough for "12 min", short enough that a translated "end of chapter" leaves the row its other controls.
 private val SLEEP_LABEL_MAX = 72.dp

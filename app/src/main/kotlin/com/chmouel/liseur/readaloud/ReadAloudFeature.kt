@@ -21,6 +21,8 @@ data class ReadAloudUi(
     val playing: Boolean,
     /** The sentence being read, for highlighting and following the voice. */
     val utterance: Locator?,
+    /** The text of [utterance], as segmented by the navigator. */
+    val utteranceText: String? = null,
     /** Waiting for the voice: the first sentence, or a translation or audio that has not arrived yet. */
     val preparing: Boolean = false,
     /** Read in translation: the voice says the translated page, and the page stays translated. */

@@ -567,6 +567,12 @@
     <string name="colour_pink">Rosa</string>
     <string name="colour_purple">Roxo</string>
     <string name="colour_orange">Laranja</string>
+    <string name="selection_extend">Estender seleção</string>
+    <string name="selection_hold_other_end">Pressione e segure a outra palavra</string>
+    <string name="selection_return_to_start">Voltar ao início da seleção</string>
+    <string name="selection_cancel">Cancelar seleção</string>
+    <string name="selection_section_changed">A seleção terminou no limite da seção.</string>
+    <string name="selection_extended">Seleção estendida</string>
     <string name="annotation_note">Nota</string>
     <string name="annotation_note_title">Nota</string>
     <string name="annotation_note_hint">O que este trecho fez você pensar?</string>
@@ -727,10 +733,15 @@
     <string name="reader_size_decrease">Diminuir o tamanho da fonte</string>
     <string name="reader_size_increase">Aumentar o tamanho da fonte</string>
     <string name="reader_brightness">Brilho</string>
+    <string name="reader_brightness_dark">Brilho · Escuro</string>
+    <string name="reader_brightness_night">Brilho · Noite</string>
+    <string name="reader_brightness_status_system">Sistema</string>
+    <string name="reader_brightness_extra_dim">Extra escuro</string>
     <string name="reader_brightness_decrease">Diminuir o brilho</string>
     <string name="reader_brightness_increase">Aumentar o brilho</string>
     <string name="reader_brightness_system">Seguir o brilho do sistema</string>
     <string name="reader_brightness_level">Brilho em %1$d%%</string>
+    <string name="reader_brightness_level_extra_dim">Brilho em %1$d%%, extra escuro</string>
     <string name="reader_brightness_edge">Deslize para cima ou para baixo nesta borda da página para alterar o brilho.</string>
     <string name="brightness_edge_off">Desativado</string>
     <string name="brightness_edge_left">Esquerda</string>
@@ -848,6 +859,9 @@
     <string name="reader_theme_section_accent">Cor de destaque</string>
     <string name="reader_theme_use_custom_accent">Usar cor de destaque personalizada</string>
     <string name="reader_theme_accent_hex">Hex de destaque</string>
+    <string name="reader_theme_section_night_reading">Leitura noturna</string>
+    <string name="reader_theme_dim_images">Escurecer ilustrações no modo escuro</string>
+    <string name="reader_theme_dim_images_detail">Suaviza imagens e diagramas claros em páginas escuras e noturnas</string>
     <string name="reader_theme_color_wheel">Roda de cores</string>
     <string name="reader_theme_color_brightness">Brilho</string>
     <string name="reader_theme_ok">OK</string>
@@ -1520,7 +1534,6 @@
     <string name="reader_menu_scroll_mode">Modo rolagem</string>
     <string name="reader_menu_auto_scroll">Rolagem automática</string>
     <string name="reader_menu_translate">Traduzir</string>
-    <string name="reader_menu_whole_book">Livro inteiro</string>
     <string name="reader_menu_read_aloud">Ler em voz alta</string>
     <string name="reader_menu_sync">Sincronizar</string>
     <string name="reader_menu_book_info">Info do livro</string>
@@ -2097,7 +2110,7 @@
         <item quantity="many">Enviar o texto de %1$d capítulos a %2$s para resumi-los?</item>
     </plurals>
     <string name="whole_book_title">Traduções de livros inteiros</string>
-    <string name="whole_book_none">Mantenha a capa de um livro pressionada e escolha Tradução para prepará-lo para leitura offline.</string>
+    <string name="whole_book_none">Mantenha a capa de um livro pressionada e escolha %1$s → %2$s para prepará-lo para leitura offline.</string>
     <string name="whole_book_scanning">Verificando o livro localmente. Nenhum texto do livro é enviado nesta etapa.</string>
     <string name="whole_book_opening">Abrindo e verificando o livro…</string>
     <string name="whole_book_validating">Verificando seções do livro…</string>
@@ -2561,4 +2574,29 @@
     <string name="md_footer_book">Progresso do livro</string>
     <string name="md_footer_slider">Controle deslizante</string>
     <string name="md_settings_footer_hint">Desative todos e o rodapé desaparece.</string>
+    <string name="focus_reading_title">Leitura focada</string>
+    <string name="focus_reading_menu_detail">Ler uma frase de cada vez</string>
+    <string name="focus_reading_exit">Sair da leitura focada</string>
+    <string name="focus_reading_enable">Ativar leitura focada</string>
+    <string name="focus_reading_disable">Desativar leitura focada</string>
+    <string name="focus_reading_enable_audio">Ativar voz</string>
+    <string name="focus_reading_mute_audio">Mudar para leitura silenciosa</string>
+    <string name="focus_reading_speed">Velocidade de leitura</string>
+    <string name="focus_reading_slower">Diminuir velocidade</string>
+    <string name="focus_reading_faster">Aumentar velocidade</string>
+    <string name="focus_reading_play">Iniciar avanço automático</string>
+    <string name="focus_reading_pause">Pausar avanço automático</string>
+    <string name="focus_reading_wpm_value">%1$d ppm</string>
+    <string name="focus_reading_manual">Manual</string>
+    <string name="focus_reading_auto">Auto</string>
+    <string name="focus_reading_show_controls">Mostrar controles</string>
+    <string name="focus_reading_hide_controls">Ocultar controles</string>
+    <string name="spotify_resume">Continuar no %1$s</string>
+    <string name="spotify_align">Alinhar com o %1$s</string>
+    <string name="spotify_no_position">Reproduza um capítulo no %1$s, pause e tente novamente.</string>
+    <string name="spotify_changed">Sua posição mudou. Confira as duas posições novamente.</string>
+    <string name="spotify_failed">Confira sua posição no %1$s.</string>
+    <string name="spotify_playing">A reprodução foi iniciada no seu dispositivo ativo do %1$s.</string>
+    <string name="spotify_aligned">Posições alinhadas.</string>
+    <string name="spotify_align_confirm">Associar %1$d%% do EPUB a %2$s em %3$s no %4$s?</string>
 </resources>

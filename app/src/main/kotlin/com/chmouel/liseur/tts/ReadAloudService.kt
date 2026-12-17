@@ -63,7 +63,11 @@ class ReadAloudService : MediaSessionService() {
         scope.launch {
             feature.current
                 .flatMapLatest { session ->
-                    session?.playback?.navigator?.map { navigator -> session to navigator } ?: flowOf(null)
+                    if (session == null) {
+                        flowOf(null)
+                    } else {
+                        session.playback.navigator.map { navigator -> session to navigator }
+                    }
                 }
                 .collect { current ->
                     if (current == null) {
