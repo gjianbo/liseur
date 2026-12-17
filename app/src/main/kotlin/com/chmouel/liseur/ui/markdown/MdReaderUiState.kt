@@ -18,6 +18,8 @@ data class MdReaderUiState(
     val typography: MdTypography = MdTypography.of(ReaderPrefs()),
     /** The reader's resolved theme (all EPUB presets/custom themes apply here). */
     val theme: ReaderTheme = ReaderTheme.Default,
+    /** How much to dim images on this page; 1.0 leaves them alone. */
+    val imageDim: Float = 1f,
     val selectedText: String? = null,
     val selectedAnchor: String = "",
     /** Selection centre-x / bottom-y in dp, for placing the action bar near it. */

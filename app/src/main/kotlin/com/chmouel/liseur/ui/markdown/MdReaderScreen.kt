@@ -485,12 +485,13 @@ internal fun MdReaderScreen(
                     initialJump = current.jumpAnchor to current.jumpToText
                     web.load(current.currentChapterId, html, current.assetDir, current.theme, current.typography,
                         current.marks, current.anchoredMarks, current.jumpToText, current.jumpAnchor, auto,
-                        current.jumpRef, current.jumpOccurrence, current.spokenRef)
+                        current.jumpRef, current.jumpOccurrence, current.imageDim, current.spokenRef)
                     loaded = current.pageKey
                     web.setAutoScroll(auto)
                 }
                 LaunchedEffect(state.theme) { web.applyTheme(state.theme) }
                 LaunchedEffect(state.typography) { web.applyTypography(state.typography) }
+                LaunchedEffect(state.imageDim) { web.applyImageDim(state.imageDim) }
                 LaunchedEffect(state.marks) { web.applyMarks(state.marks) }
                 // The sentence being read is tinted where it sits: scrolling
                 // alone leaves the listener hunting for the line the voice is

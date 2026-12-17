@@ -6004,8 +6004,19 @@ internal fun ReaderScreen(
                             bookOrbitCfi = cfi?.takeIf { BookOrbitAnnotationCfi.sameText(it.text, live.text) }?.cfi,
                         )
                         dismissSelection()
-                        val document = explainChapters[href]
-                            ?: epubChapterText(publication, live.locator)?.also { explainChapters[href] = it }
+                        // A chapter the content service cannot walk (a broken
+                        // spine item, a fixed-layout book it refuses) must not
+                        // take the reader down with it: explain from the
+                        // selection alone and let the prompt say it has no
+                        // document context.
+                        val document = explainChapters[href] ?: try {
+                            epubChapterText(publication, live.locator)?.also { explainChapters[href] = it }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            Log.w("liseur-explain", "could not read the chapter for the explainer", error)
+                            null
+                        }
                         if (request != explainRequest) return@launch
                         explainer.ask(live.text, document.orEmpty(), chapterId = href)
                     }

@@ -86,6 +86,7 @@ import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
 import com.chmouel.liseur.reader.readAloudAway
 import com.chmouel.liseur.reader.annotations.shareText
 import com.chmouel.liseur.reader.chrome.UltraDimOverlay
+import com.chmouel.liseur.reader.imageDimFactor
 import com.chmouel.liseur.reader.chrome.resolveScreenBrightness
 import com.chmouel.liseur.reader.dictionary.DefinitionQuery
 import com.chmouel.liseur.reader.dictionary.DefinitionSheet
@@ -193,6 +194,7 @@ class MdReaderActivity : ComponentActivity() {
             // follows the page's theme, as the EPUB reader's does.
             val activeBrightness = readerPrefs?.effectiveBrightness(theme, eInk)
             val resolvedBrightness = resolveScreenBrightness(activeBrightness, eInk)
+            val imageDim = readerPrefs?.let { imageDimFactor(theme, it.dimImagesInDark, eInk) } ?: 1f
             LaunchedEffect(resolvedBrightness.windowBrightness) {
                 window.attributes = window.attributes.apply {
                     screenBrightness = resolvedBrightness.windowBrightness
@@ -223,6 +225,7 @@ class MdReaderActivity : ComponentActivity() {
                             prefs = readerPrefs,
                             turnStyle = turnStyle,
                             footerFields = readerPrefs?.mdFooterFields ?: MdFooterField.Default,
+                            imageDim = imageDim,
                         )
                         UltraDimOverlay(dimAlpha = resolvedBrightness.dimAlpha)
                     }
@@ -264,6 +267,7 @@ class MdReaderActivity : ComponentActivity() {
         prefs: ReaderPrefs?,
         turnStyle: PageTurnStyle,
         footerFields: Set<MdFooterField>,
+        imageDim: Float,
     ) {
         val scope = rememberCoroutineScope()
         val annotations = container.mdAnnotations
@@ -646,6 +650,7 @@ class MdReaderActivity : ComponentActivity() {
                 assetDir = assetDir,
                 typography = typography,
                 theme = theme,
+                imageDim = imageDim,
                 selectedText = selected,
                 selectionX = selectionX,
                 selectionY = selectionY,

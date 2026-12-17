@@ -19,6 +19,7 @@ import androidx.webkit.WebViewFeature
 import com.chmouel.liseur.data.markdown.MdAnchorRef
 import com.chmouel.liseur.data.markdown.MdHtml
 import com.chmouel.liseur.data.settings.ReaderTheme
+import com.chmouel.liseur.reader.NightImageDim
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -221,6 +222,8 @@ internal class MdWebView(
         jumpRef: MdAnchorRef = MdAnchorRef(),
         /** Which occurrence of [jumpTo] to land on, 0 being the first. */
         jumpOccurrence: Int = 0,
+        /** How much to dim images on the page; 1.0 leaves them alone. */
+        imageDim: Float = 1f,
         /**
          * The sentence the voice is on, tinted once the page is laid out.
          *
@@ -233,7 +236,7 @@ internal class MdWebView(
         activeChapter = chapterId
         val nonce = UUID.randomUUID().toString()
         pageToken = nonce
-        val css = buildCss(typography, theme)
+        val css = buildCss(typography, theme, imageDim)
         // The WebView is painted the page colour before the document lands, or a
         // dark page flashes white on the way in.
         view.setBackgroundColor(android.graphics.Color.parseColor(palette(theme).background))
@@ -490,6 +493,21 @@ internal class MdWebView(
         )
     }
 
+    /** Applies a new image dim factor without reloading the page. */
+    fun applyImageDim(factor: Float) {
+        view.evaluateJavascript(
+            "document.documentElement.style.setProperty('--md-image-dim', '${imageDimCss(factor)}')",
+            null,
+        )
+    }
+
+    /** How the image dim arrives in the page: a CSS filter, or none. */
+    private fun imageDimCss(factor: Float): String {
+        val clamped = factor.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+        return if (clamped >= NightImageDim.FULL_BRIGHTNESS_EPSILON) "none"
+        else "brightness(${"%.2f".format(java.util.Locale.ROOT, clamped)})"
+    }
+
     /** The colours one theme puts on the page. */
     private data class MdPalette(
         val background: String,
@@ -526,7 +544,7 @@ internal class MdWebView(
     private fun fontFamilyCss(t: MdTypography): String =
         t.fontFamily?.let { "\"$it\", -webkit-system-font, sans-serif" } ?: "-webkit-system-font, sans-serif"
 
-    private fun buildCss(t: MdTypography, theme: ReaderTheme): String {
+    private fun buildCss(t: MdTypography, theme: ReaderTheme, imageDim: Float = 1f): String {
         val p = palette(theme)
         val faces = t.fontFaces.joinToString("\n") { face ->
             "@font-face { font-family: '${face.family}'; src: url('${face.url}'); " +
@@ -560,6 +578,7 @@ internal class MdWebView(
             append("--md-pre-wrap:${if (t.wrapCode) "pre-wrap" else "pre"};")
             append("--md-h1:${if (t.hideChapterTitle) "none" else "block"};")
             append("--md-font-family:${fontFamilyCss(t)};")
+            append("--md-image-dim:${imageDimCss(imageDim)};")
         }
         return """
         $faces
@@ -604,6 +623,7 @@ internal class MdWebView(
            underline so it is not mistaken for a mark the reader made. */
         ::highlight(md-speech) { background-color:rgba(120,160,255,.32); text-decoration:underline; }
         img { max-width:100%; height:auto; }
+        img:not(svg img), video:not(svg video), svg:not(svg svg) { filter: var(--md-image-dim, none); }
         a { color:var(--md-link); }
         .mermaid { text-align:center; margin:1em 0; overflow-x:auto; }
         /* A diagram is drawn at its own size and scrolled, never squeezed to the

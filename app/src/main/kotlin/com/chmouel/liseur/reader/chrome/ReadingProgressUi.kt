@@ -1018,7 +1018,7 @@ fun ReadingScrubber(
                         )
                     }
                 }
-                }
+            }
             if (showSlider) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (stepping) {

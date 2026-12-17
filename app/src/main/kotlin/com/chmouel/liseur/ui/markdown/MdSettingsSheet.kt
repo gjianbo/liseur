@@ -209,6 +209,7 @@ private fun AppearanceSection(
                 scope.launch { repository.setNightSchedule(start, end) }
             },
             onCustomAccentChanged = { scope.launch { repository.setCustomAccent(it) } },
+            onDimImagesInDarkChanged = { scope.launch { repository.setDimImagesInDark(it) } },
         )
         val brightnessSlot = brightnessSlotFor(theme)
         ReadingBrightnessSlider(
