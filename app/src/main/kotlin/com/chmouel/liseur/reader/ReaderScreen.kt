@@ -145,6 +145,7 @@ import com.chmouel.liseur.translate.PageSentence
 import com.chmouel.liseur.translate.SentenceTranslations
 import com.chmouel.liseur.tts.SpeechKey
 import com.chmouel.liseur.translate.MemoryPageTranslationCache
+import com.chmouel.liseur.translate.TranslationLanguages
 import com.chmouel.liseur.translate.MemoryPageTranslationModes
 import com.chmouel.liseur.translate.PageTranslationCache
 import com.chmouel.liseur.translate.PageTranslationModes
@@ -301,6 +302,7 @@ import com.chmouel.liseur.reader.progress.SectionScreens
 import com.chmouel.liseur.companion.CharacterPane
 import com.chmouel.liseur.companion.CompanionPeekBar
 import com.chmouel.liseur.companion.MdExplainer
+import com.chmouel.liseur.data.markdown.MdLanguage
 import com.chmouel.liseur.companion.NoteTarget
 import com.chmouel.liseur.companion.epubChapterText
 import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
@@ -6484,10 +6486,33 @@ internal fun ReaderScreen(
         }
 
         translatePassage?.let { passage ->
+            // FORK(gjianbo/liseur): the chapter says more about the language
+            // than a short selection can. Read it once per open sheet, so a
+            // two-character Chinese word still gets a Chinese source from the
+            // passage around it. See docs/UPSTREAM_EDITS.md §14.
+            val chapterLanguage by produceState<String?>(null, passage.locator) {
+                value = try {
+                    epubChapterText(publication, passage.locator)?.let { MdLanguage.guess(it) }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    null
+                }
+            }
             translate.Sheet(
                 passage = passage.text,
                 bookUrl = bookUrl ?: readAloud?.bookId,
-                declared = publication.metadata.languages,
+                // A book with no dc:language, or several, leaves the sheet no
+                // source; the passage's own script still names Chinese,
+                // Japanese, Korean and the other non-Latin languages, and a
+                // source-less server prompt is what stopped the Tencent
+                // engine from translating an otherwise Chinese book.
+                declared = listOfNotNull(
+                    MdLanguage.translationSource(
+                        passage.text,
+                        chapterLanguage ?: TranslationLanguages.source(publication.metadata.languages),
+                    ),
+                ).ifEmpty { publication.metadata.languages },
                 onDismiss = { translatePassage = null },
                 // A fixed-layout page's text sits where its picture put it.
                 onTranslatePage = if (reflowableText) {
