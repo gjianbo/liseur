@@ -246,6 +246,15 @@ sealed interface SetupFailure {
     /** Too many sign-in attempts; the server is asking us to wait. */
     data object RateLimited : SetupFailure
 
+    /**
+     * The server answered, but not with the folder the reader named.
+     *
+     * Its own answer rather than [WrongServer] because the advice differs:
+     * a share that is reachable and asks for a password has been found,
+     * and what is wrong is one path typed into the form.
+     */
+    data object FolderMissing : SetupFailure
+
     /** Nothing answered over HTTPS; the user may want to allow plain HTTP. */
     data class Unreachable(val message: String, val httpMayWork: Boolean) : SetupFailure
 }
@@ -302,6 +311,53 @@ interface ServerSetup {
         allowHttp: Boolean,
         prior: PriorConnection,
     ): SetupResult = connect(rawUrl, credentials, allowHttp)
+}
+
+/**
+ * A setup client that can be told where the shelf begins.
+ *
+ * Only a file share needs it: everything else publishes where its books
+ * are. A WebDAV account lives on a share whose root may hold films and
+ * backups beside the books, and pointing the reader at `/电子书` once
+ * saves them walking past the rest on every visit.
+ */
+interface StartDirectory {
+    /**
+     * [ServerSetup.connect], starting at [startPath] under [rawUrl].
+     *
+     * An empty [startPath] is [rawUrl] itself.
+     */
+    suspend fun connectAt(
+        rawUrl: String,
+        startPath: String,
+        credentials: RemoteCredentials,
+        allowHttp: Boolean = false,
+    ): SetupResult
+}
+
+/**
+ * A setup client that can list the folders under a path, so the reader
+ * picks a start folder instead of spelling one.
+ *
+ * A folder typed from memory has to match the server's own spelling —
+ * its case, its punctuation, its language — and a share that answers
+ * "not found" to a name one character off sends the reader looking for
+ * a mistake in their password. Only a file share is asked: an OPDS root
+ * or a Komga library publishes the one place its books are.
+ */
+interface FolderPicker {
+    /**
+     * The folder names directly under [path] on the share at [address],
+     * or an empty list when it holds none.
+     *
+     * [path] is relative to the share root; empty means the root.
+     */
+    suspend fun folders(
+        address: String,
+        path: String,
+        credentials: RemoteCredentials,
+        allowHttp: Boolean = false,
+    ): List<String>
 }
 
 /**

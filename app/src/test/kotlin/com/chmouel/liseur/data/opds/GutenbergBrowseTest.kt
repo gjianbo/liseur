@@ -11,14 +11,16 @@ import org.junit.Test
 class GutenbergBrowseTest {
     @Test
     fun `the dedicated root offers languages and categories`() {
-        val server = server(StarterCatalog.BROWSE_URL)
-        assertTrue(GutenbergBrowse.isRoot(server))
+        assertTrue(GutenbergBrowse.isRoot(server(StarterCatalog.CHINESE_URL)))
+        // A connection saved by an earlier version points at the root
+        // feed instead of the Chinese shelf; it is the same catalog.
+        assertTrue(GutenbergBrowse.isRoot(server(StarterCatalog.BROWSE_URL)))
         assertEquals(
             listOf(GutenbergBrowse.LANGUAGES, GutenbergBrowse.CATEGORIES),
             GutenbergBrowse.rootCategories().map { it.id },
         )
-        assertFalse(GutenbergBrowse.isRoot(server.copy(catalogUrl = StarterCatalog.Category.POPULAR.url)))
-        assertFalse(GutenbergBrowse.isRoot(server.copy(kind = ServerKind.CALIBRE)))
+        assertFalse(GutenbergBrowse.isRoot(server(StarterCatalog.Category.POPULAR.url)))
+        assertFalse(GutenbergBrowse.isRoot(server(StarterCatalog.BROWSE_URL).copy(kind = ServerKind.CALIBRE)))
     }
 
     @Test
@@ -35,13 +37,18 @@ class GutenbergBrowseTest {
     }
 
     @Test
-    fun `categories include the curated English shelves and reject invented routes`() {
+    fun `the topic folder speaks the reader's language and rejects invented routes`() {
         val categories = GutenbergBrowse.listing(GutenbergBrowse.CATEGORIES)!!.categories
-        assertEquals(StarterCatalog.Category.entries.size, categories.size)
-        val bestEver = categories.single {
-            GutenbergBrowse.shelfCategory(it.id) == StarterCatalog.Category.BEST_EVER
+        assertEquals(
+            StarterCatalog.Category.entries.count { it.offeredIn(StarterCatalog.PREFERRED_LANGUAGE) },
+            categories.size,
+        )
+        val poetry = categories.single {
+            GutenbergBrowse.shelfCategory(it.id) == StarterCatalog.Category.POETRY
         }
-        assertEquals(StarterCatalog.Category.BEST_EVER.englishUrl, GutenbergBrowse.feedUrl(bestEver.id))
+        assertEquals(StarterCatalog.Category.POETRY.url(StarterCatalog.PREFERRED_LANGUAGE), GutenbergBrowse.feedUrl(poetry.id))
+        // A curated English bookshelf is not a shelf in Chinese.
+        assertNull(GutenbergBrowse.shelfCategory("gutenberg:shelf:zh:BEST_EVER"))
         assertNull(GutenbergBrowse.feedUrl("gutenberg:shelf:fr:BEST_EVER"))
         assertNull(GutenbergBrowse.listing("gutenberg:language:unknown"))
     }

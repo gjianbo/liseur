@@ -1490,10 +1490,9 @@
     <string name="server_sync_off_bookorbit">Позиции чтения не синхронизируются с BookOrbit.</string>
     <string name="browse_libraries">Просмотр удалённых библиотек</string>
     <string name="browse_add_connection">Добавить каталог</string>
-    <string name="browse_save_connection">Сохранить и открыть</string>
+    <string name="browse_save_connection">Сохранить</string>
     <string name="browse_add_category">Добавить эту категорию</string>
     <string name="browse_already_added">Уже в вашей библиотеке</string>
-    <string name="browse_unknown_author">Автор неизвестен</string>
     <string name="browse_confirm_title">Добавить книги в библиотеку?</string>
     <string name="browse_download_size">Размер загрузки: %1$s</string>
     <string name="browse_add_download">Добавить и скачать</string>
@@ -1517,16 +1516,13 @@
     </plurals>
     <string name="browse_title">Удалённые библиотеки</string>
     <string name="browse_empty">Сохранённых каталогов пока нет</string>
-    <string name="browse_empty_detail">Сохраните каталог calibre-web, Komga, BookOrbit, liseur-sync или OPDS, чтобы просматривать его и выбирать книги для скачивания. Позиции чтения с этими каталогами не синхронизируются.</string>
+    <string name="browse_empty_detail">Добавьте библиотеку, чтобы просматривать её и выбирать книги для скачивания. Подойдут ресурс WebDAV, calibre-web, Komga, BookOrbit и каталоги OPDS.</string>
     <string name="browse_gutenberg_languages">Языки</string>
     <string name="browse_gutenberg_categories">Категории</string>
-    <string name="browse_gutenberg_detail">Классика в общественном достоянии, бесплатно.</string>
+    <string name="browse_gutenberg_detail">Классика в общественном достоянии, открывается на китайских книгах.</string>
     <string name="browse_free_books">Бесплатные книги</string>
     <string name="browse_free_books_detail">Бесплатные книги из открытых каталогов. Без учётной записи.</string>
     <string name="browse_free_no_account">Без учётной записи.</string>
-    <string name="browse_textos_detail">Книги на испанском, бесплатные для чтения.</string>
-    <string name="browse_manybooks_detail">Бесплатные книги многих жанров от независимых авторов.</string>
-    <string name="browse_gallica_detail">Книги в формате EPUB на французском языке из Национальной библиотеки Франции.</string>
     <string name="browse_download_on_website">Скачайте эту книгу с сайта.</string>
     <string name="browse_open_browser">Открыть в браузере</string>
     <string name="browse_catalog_unavailable">Каталог сейчас недоступен.</string>
@@ -1539,7 +1535,7 @@
     <string name="browse_refresh">Обновить</string>
     <string name="browse_section_collections">Коллекции</string>
     <string name="browse_section_books">Книги</string>
-    <string name="browse_section_empty">В этом разделе ничего нет.</string>
+    <string name="browse_section_empty">Здесь ничего нет.</string>
     <string name="browse_partial">Удалось прочитать только часть этого раздела.</string>
     <string name="browse_select_all">Выбрать все</string>
     <string name="browse_clear_selection">Снять выделение</string>
@@ -2698,4 +2694,44 @@
     <string name="spotify_playing">Воспроизведение запущено на активном устройстве %1$s.</string>
     <string name="spotify_aligned">Позиции сопоставлены.</string>
     <string name="spotify_align_confirm">Связать позицию %1$d %% в EPUB с отметкой %3$s в разделе «%2$s» в %4$s?</string>
+    <string name="server_tagline_webdav">Папка на вашем NAS или в облачном диске.</string>
+    <string name="server_link_webdav">Что такое WebDAV</string>
+    <string name="server_webdav_credentials_help">Оставьте оба поля пустыми, если папка открыта для всех.</string>
+    <string name="server_webdav_storage_note">Пароль хранится на этом устройстве и подписывает каждый запрос; у WebDAV нет сессии, на которую его можно обменять.</string>
+    <string name="server_no_download_right_webdav">Эта папка не разрешает скачивание.</string>
+    <string name="server_error_not_webdav">Этот адрес не ответил как WebDAV.</string>
+    <string name="zidian_title">Китайский словарь</string>
+    <string name="zidian_detail">Толкования китайских слов на китайском, загружается один раз</string>
+    <string name="zidian_downloading">Загрузка %1$s из %2$s</string>
+    <string name="zidian_downloading_unknown">Загрузка %1$s</string>
+    <string name="zidian_verifying">Проверка загрузки…</string>
+    <string name="zidian_installing">Установка…</string>
+    <string name="zidian_installed">Установлен · %1$s</string>
+    <string name="zidian_error">Не удалось загрузить словарь</string>
+    <string name="zidian_remove">Удалить</string>
+    <string name="zidian_remove_title">Удалить китайский словарь?</string>
+    <string name="zidian_remove_body">Его можно загрузить снова в любой момент.</string>
+    <string name="server_error_folder_missing">Такой папки на этом ресурсе нет.</string>
+    <string name="browse_connect_webdav">Подключить ресурс WebDAV</string>
+    <string name="server_webdav_start_folder">Начальная папка</string>
+    <string name="server_webdav_start_folder_help">Необязательно. Оставьте пустым, чтобы начать с адреса выше, или выберите папку на сервере.</string>
+
+    <string name="browse_rename">Переименовать</string>
+    <string name="browse_rename_title">Назвать эту библиотеку</string>
+    <string name="browse_rename_field">Название</string>
+    <string name="browse_rename_placeholder">Сетевая папка A</string>
+    <string name="webdav_picker_title">Выбрать папку</string>
+    <string name="webdav_picker_root">Корень папки</string>
+    <string name="webdav_picker_up">Родительская папка</string>
+    <string name="webdav_picker_empty">Здесь нет папок</string>
+    <string name="webdav_picker_failed">Не удалось прочитать эту папку</string>
+    <string name="webdav_picker_use">Использовать эту папку</string>
+    <string name="webdav_picker_open">Выбрать папку</string>
+
+    <string name="browse_sign_in">Подключиться</string>
+    <string name="browse_sign_in_change">Изменить</string>
+    <string name="browse_name_label">Название библиотеки</string>
+    <string name="browse_name_help">Показывается в списке библиотек. Двум папкам на одном сервере нужны два названия.</string>
+    <string name="browse_signed_in_as">Вы вошли как %1$s</string>
+    <string name="browse_signed_in_anonymous">Вы вошли как гость</string>
 </resources>

@@ -341,6 +341,102 @@ lists several languages, translate it: the sheet shows a Chinese source and
 the translation follows. A Latin passage still asks for a source when the book
 declares none.
 
+### 15. The free catalog is Gutenberg in Chinese, and only Gutenberg
+
+| | |
+|---|---|
+| Files | `data/opds/FreeCatalog.kt`, `data/opds/StarterCatalog.kt`, `data/opds/GutenbergBrowse.kt`, `ui/library/BrowseLibrariesScreen.kt`, `res/values*/strings.xml` |
+| Where | The `FreeCatalog` entries, `StarterCatalog.CHINESE_URL`/`PREFERRED_LANGUAGE`, `GutenbergBrowse.isRoot`/`CATEGORIES`, the three `freeCatalog*` helpers |
+| Marker | `FORK(gjianbo/liseur)` in `FreeCatalog` and `StarterCatalog` |
+
+Three presets (textos.info, ManyBooks, Gallica) are gone and the sixth string
+of each went with them; Gutenberg is the only one left and its address is the
+`zh` shelf (`query=l.zh`) rather than the root feed. `GutenbergBrowse.isRoot`
+also accepts a saved root feed, so a connection made before this change keeps
+its language and topic folders, and the topic folder lists Chinese shelves
+instead of English ones.
+
+**Why.** The west-European presets answer in languages this fork's readers do
+not read, and Gutenberg's own root leads with English classics for the same
+reason.
+
+**Check.** Open Browse free books: one row, opening on a list of Chinese
+titles; Languages still reaches the other fifteen, and Categories there shows
+subject shelves in Chinese. A saved connection pointing at
+`/ebooks.opds/` still shows both folders.
+
+### 16. A fifth server kind: WebDAV
+
+| | |
+|---|---|
+| Files | `data/remote/ServerKind.kt`, `data/db/RemoteServer.kt`, `data/remote/AccountBackup.kt`, `data/remote/RemoteSources.kt`, `data/remote/BrowseCatalogRepository.kt`, `data/remote/RemoteAccountRepository.kt`, `insights/ReportedServerType.kt`, `AppContainer.kt`, `MainActivity.kt`, `ui/settings/ServerKindPicker.kt`, `ui/settings/ServerAccountScreen.kt`, `ui/settings/ServerAccountViewModel.kt`, `ui/library/BrowseLibrariesScreen.kt`, `ui/library/BrowseLibrariesViewModel.kt`, `res/values*/strings.xml` |
+| Where | One `when` branch each; the three `AppContainer` maps (`setups`, `catalogs`, `files`); `ServerSetup`'s neighbour `StartDirectory`; one `onStartPathChange` callback down the account screen; `openForm(kind)` and the `listing()` branch that reads a folder |
+| New package | `data/webdav/` — the client, the folder browser, the file source, the setup client and the start-path helper |
+
+Every `when` over `ServerKind` gained a `WEBDAV` branch; the compiler listed
+all twenty-two of them, and each one is a decision (credentials are Basic and
+optional, there is no position to sync, a folder is a series, the picker shows
+the generic share icon).
+
+**Why.** A WebDAV share is the one interface a Synology, a Nextcloud, a 坚果云
+and an OpenList all answer, so it is the widest door into the libraries a
+Chinese reader actually owns. See ADR-0092.
+
+**Check.** Connect a share with a start folder, browse into a subfolder, download
+one EPUB and open it; then connect with a wrong password (credentials message)
+and with a folder that does not exist (`FolderMissing`).
+
+### 17. The Chinese–Chinese dictionary answers definitions first
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/reader/dictionary/DefinitionSheet.kt` |
+| Where | after the StarDict `localResult`/`suggestions` state, before `choosingOffline` |
+| Import | `com.chmouel.liseur.data.zidian.ZidianSource` |
+| Marker | `FORK(gjianbo/liseur)` above the block |
+
+A `produceState` asks the downloaded Chinese–Chinese pack for the term and
+folds its answer in ahead of the StarDict one; `offlineEntries`,
+`definitionPack`, `useOnline` and the suggestion row read the combined result.
+
+**Why.** A StarDict index matches a headword byte for byte, which is right for
+English and wrong for Chinese: a selection is a phrase, the headword is two
+characters, and a reader who cannot type the word needs pinyin. The pack is
+built for that lookup order, and the card needs no second rendering path.
+
+**Check.** With the pack installed, select 信息检索系统 inside an EPUB chapter:
+the card answers 信息检索 offline, and airplane mode changes nothing. Uninstall
+the pack and confirm the same selection reaches Wiktionary as before.
+
+### 18. A saved library can be named, and its start folder picked
+
+| | |
+|---|---|
+| Files | `data/db/RemoteServer.kt`, `data/db/LiseurDatabase.kt`, `data/remote/RemoteSources.kt`, `data/remote/BrowseCatalogRepository.kt`, `ui/library/BrowseLibrariesScreen.kt`, `ui/library/BrowseLibrariesViewModel.kt`, `res/values*/strings.xml` |
+| Where | one nullable column `display_name` + `AutoMigration(91, 92)`, one DAO `setDisplayName`, one `FolderPicker` interface beside `StartDirectory`, and the saved-catalog card's rename dialog |
+| New package | `data/webdav/WebdavFolderPicker.kt` (one PROPFIND per level) and `ui/library/WebdavFolderPickerDialog.kt` |
+
+A `remote_server` row can carry the reader's own name for the
+connection, and a WebDAV start folder can be chosen from the share
+instead of typed. Every existing row keeps a null name and reads as its
+address, as before.
+
+**Why.** A share is not an account: one address can hold two logins with
+different books, and an address read twice in a list is unreadable. See
+ADR-0092.
+
+**Check.** Add two libraries at one address under two names, rename one
+from the ⋮ menu, then open the start-folder picker and walk into a
+subfolder: the form holds the relative path and the connection lands
+there. Do the same from Settings → Book server for a WebDAV account.
+
+The saved-library form is two-phase: `probe()` (nothing saved) then
+`save()` (probed again at the chosen folder), so a refused sign-in
+never writes a row and the name is only asked for a server that
+answered. `BrowseConnectionScreen`, `SignedInCard` and the
+`state.saved.filterNot { FreeCatalog.of(it) != null }` list filter are
+part of the same row.
+
 ### Additional registrations
 
 | Upstream file | Registration | Check after a merge |
@@ -357,3 +453,5 @@ declares none.
 | `reader/annotations/NoteSheet.kt` | Format-independent note sheet data | Open an EPUB note and a Markdown note and compare the shared controls. |
 | `LicencesScreen.kt`, `res/values*/strings.xml` | Offline renderer notices and localized Markdown controls | Open the licences and exercise localized import prompts. |
 | `hack/ai-stub`, `hack/test-ai-stub`, `docs/PRIVACY.md` | Markdown explanation fixtures and disclosure | Run the existing stub tests and check the documented context against the request. |
+| `ui/settings/ReadingNavigationScreen.kt` | The Chinese–Chinese dictionary card under Define with | Download, verify and remove it; the row disappears when the pack is gone. |
+| `res/values*/strings.xml` | `zidian_*` keys in all nine locales | Switch the app language and open the card. |

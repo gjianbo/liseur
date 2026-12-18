@@ -176,6 +176,17 @@ data class RemoteServer(
      * any more; the column stays so the schema does not change.
      */
     @ColumnInfo(name = "shelf_limit") val shelfLimit: Int? = null,
+    /**
+     * What the reader calls this connection, or null to call it what it
+     * is.
+     *
+     * A saved catalog is named after its address until it is named here,
+     * and an address is a poor name: two shares on one NAS, or two
+     * logins to one share, read as the same line twice. This is the
+     * reader's own word for it ("Study share A") and nothing else uses
+     * it — it is never compared, hashed or sent anywhere.
+     */
+    @ColumnInfo(name = "display_name") val displayName: String? = null,
 ) {
     /** The Kobo sync token in the clear, or null if there is none to read. */
     @get:Ignore
@@ -233,6 +244,18 @@ data class RemoteServer(
                 else -> null
             }
 
+            // A WebDAV share wants a name and a password — except for a
+            // folder its owner opened to everyone, which is what a NAS
+            // share often is. Anonymous is spelled the same way Custom
+            // spells it: nothing stored to sign with.
+            ServerKind.WEBDAV ->
+                if (passwordCipher == null) {
+                    RemoteCredentials.Anonymous
+                } else {
+                    CredentialCipher.decrypt(passwordCipher)
+                        ?.let { RemoteCredentials.Basic(username.orEmpty(), it) }
+                }
+
             // A Custom catalog is often open to anyone, so "no
             // credential needed" has to be sayable. It is a stored
             // username with no stored password that means anonymous,
@@ -265,7 +288,7 @@ data class RemoteServer(
         get() = when (kind) {
             ServerKind.CALIBRE -> koboTokenCipher != null
             ServerKind.KOMGA, ServerKind.LISEUR_SYNC -> true
-            ServerKind.CUSTOM -> false
+            ServerKind.CUSTOM, ServerKind.WEBDAV -> false
             ServerKind.BOOKORBIT ->
                 com.chmouel.liseur.data.bookorbit.BookOrbitPositionSync.AUTOMATIC_SYNC_ENABLED &&
                     (orbitAccessCipher != null || orbitRefreshCipher != null)
@@ -316,6 +339,10 @@ data class RemoteServer(
             ServerKind.CUSTOM ->
                 "custom|${RemoteUrl.withoutTrailingSlash(catalogUrl ?: baseUrl)}|" +
                     username.orEmpty()
+            // A share has no account id to spend on this: the address
+            // and the login are the whole of what makes one account
+            // different from another.
+            ServerKind.WEBDAV -> "webdav|$baseUrl|${username.orEmpty()}"
         }
 
     /**
@@ -351,6 +378,16 @@ interface RemoteServerDao {
 
     @Query("UPDATE remote_server SET preferred_format = :key WHERE id = :id")
     suspend fun setPreferredFormat(id: Long, key: String?)
+
+    /**
+     * Names a saved connection, or clears the name with null.
+     *
+     * A column of its own rather than a whole row written back: the row
+     * holds credentials, and renaming a library must not quietly restore
+     * a password that was changed in the meantime.
+     */
+    @Query("UPDATE remote_server SET display_name = :name WHERE id = :id")
+    suspend fun setDisplayName(id: Long, name: String?)
 
     @Query("SELECT * FROM remote_server WHERE id != 1 ORDER BY id")
     fun observeBrowseServers(): Flow<List<RemoteServer>>

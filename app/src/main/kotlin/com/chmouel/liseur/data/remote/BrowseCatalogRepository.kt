@@ -15,10 +15,12 @@ import com.chmouel.liseur.data.library.BookRemoval
 import com.chmouel.liseur.data.liseursync.LiseurSyncCatalogClient
 import com.chmouel.liseur.data.opds.GutenbergBrowse
 import com.chmouel.liseur.data.opds.OpdsCatalogClient
+import com.chmouel.liseur.data.webdav.WebdavCatalogClient
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -98,6 +100,12 @@ internal fun BrowseCoverSource.matches(server: RemoteServer): Boolean =
 
 data class BrowseConnectionResult(val id: Long? = null, val failure: SetupFailure? = null)
 
+/** What a sign-in found, before anything is saved. */
+data class BrowseProbeResult(
+    val capabilities: ServerCapabilities? = null,
+    val failure: SetupFailure? = null,
+)
+
 enum class BrowseOwnedState { QUEUED, DOWNLOADING, IN_LIBRARY, FAILED }
 
 /** What the library already holds for one catalog book, and how far its download has got. */
@@ -159,6 +167,12 @@ class BrowseCatalogRepository(
 ) {
     private val changing = Mutex()
     private val walks = BrowseWalkCache()
+    /**
+     * The setup clients that can list folders, found by asking the ones
+     * already here rather than by a second map to keep in step.
+     */
+    private val pickers: Map<ServerKind, FolderPicker> =
+        setups.mapNotNull { (kind, setup) -> (setup as? FolderPicker)?.let { kind to it } }.toMap()
     val saved: Flow<List<RemoteServer>> = servers.observeBrowseServers()
 
     suspend fun addedIds(serverId: Long): Set<String> {
@@ -207,23 +221,21 @@ class BrowseCatalogRepository(
         apiKey: String,
         deviceToken: String,
         allowHttp: Boolean,
+        /**
+         * Where inside the server the shelf begins, for the kinds that
+         * are told rather than asked. Empty means the address itself.
+         */
+        startPath: String = "",
+        /** The reader's own word for this connection, if they gave one. */
+        displayName: String = "",
     ): BrowseConnectionResult {
-        val credential = when (kind) {
-            ServerKind.CALIBRE, ServerKind.BOOKORBIT -> RemoteCredentials.Basic(username.trim(), password)
-            ServerKind.KOMGA -> RemoteCredentials.ApiKey(apiKey.trim())
-            ServerKind.LISEUR_SYNC -> if (deviceToken.isNotBlank()) {
-                RemoteCredentials.Bearer(deviceToken.trim())
-            } else {
-                RemoteCredentials.Basic(username.trim(), password)
-            }
-            ServerKind.CUSTOM -> if (username.isBlank() && password.isBlank()) {
-                RemoteCredentials.Anonymous
-            } else {
-                RemoteCredentials.Basic(username.trim(), password)
-            }
-        }
+        val credential = credentialsFor(kind, username, password, apiKey, deviceToken)
         val setup = setups[kind] ?: return BrowseConnectionResult(failure = SetupFailure.WrongServer)
-        val result = setup.connect(address, credential, allowHttp)
+        val result = if (setup is StartDirectory) {
+            setup.connectAt(address, startPath, credential, allowHttp)
+        } else {
+            setup.connect(address, credential, allowHttp)
+        }
         val capabilities = when (result) {
             is SetupResult.Failure -> return BrowseConnectionResult(failure = result.reason)
             is SetupResult.Success -> result.capabilities
@@ -242,7 +254,17 @@ class BrowseCatalogRepository(
                         baseUrl = capabilities.baseUrl,
                         catalogUrl = capabilities.catalogUrl,
                         username = username.trim().ifBlank {
-                            if (kind == ServerKind.CUSTOM) "" else capabilities.displayName
+                            // An open share and an open OPDS catalog have
+                            // no user to name. The host is not one: it
+                            // would show under the card as an account
+                            // called `nas.local` and sit inside
+                            // `accountKey`, which is how two logins to
+                            // one share are told apart.
+                            if (kind == ServerKind.CUSTOM || kind == ServerKind.WEBDAV) {
+                                ""
+                            } else {
+                                capabilities.displayName
+                            }
                         },
                         passwordCipher = (credential as? RemoteCredentials.Basic)
                             ?.takeIf { kind.signsWithStoredPassword }
@@ -266,11 +288,107 @@ class BrowseCatalogRepository(
                         orbitAccessExpires = capabilities.orbitAccessExpiresAt,
                         orbitSessionId = capabilities.orbitSessionId,
                         orbitEpoch = System.currentTimeMillis(),
+                        displayName = displayName.trim().ifBlank { null },
                     ),
                 )
             }
             BrowseConnectionResult(id = id)
         }
+    }
+
+    /**
+     * Asks the server whether this address and these credentials work,
+     * and saves nothing.
+     *
+     * Adding a share is two decisions and this is the first one: a
+     * name and a start folder only mean something about a server that
+     * answered. A probe that saved a row would leave half a library
+     * behind every time a password was wrong.
+     *
+     * Nothing is asked about the start folder here — it is chosen after
+     * the sign-in and probed again by [connect], so a folder that moved
+     * in the meantime refuses the save rather than producing a library
+     * pointing at nothing.
+     */
+    suspend fun probe(
+        kind: ServerKind,
+        address: String,
+        username: String,
+        password: String,
+        apiKey: String,
+        deviceToken: String,
+        allowHttp: Boolean,
+    ): BrowseProbeResult {
+        val credential = credentialsFor(kind, username, password, apiKey, deviceToken)
+        val setup = setups[kind] ?: return BrowseProbeResult(failure = SetupFailure.WrongServer)
+        return when (val result = setup.connect(address, credential, allowHttp)) {
+            is SetupResult.Failure -> BrowseProbeResult(failure = result.reason)
+            is SetupResult.Success ->
+                if (result.capabilities.catalogUrl == null) {
+                    BrowseProbeResult(failure = SetupFailure.WrongServer)
+                } else {
+                    BrowseProbeResult(capabilities = result.capabilities)
+                }
+        }
+    }
+
+    private fun credentialsFor(
+        kind: ServerKind,
+        username: String,
+        password: String,
+        apiKey: String,
+        deviceToken: String,
+    ): RemoteCredentials = when (kind) {
+        ServerKind.CALIBRE, ServerKind.BOOKORBIT -> RemoteCredentials.Basic(username.trim(), password)
+        ServerKind.KOMGA -> RemoteCredentials.ApiKey(apiKey.trim())
+        ServerKind.LISEUR_SYNC -> if (deviceToken.isNotBlank()) {
+            RemoteCredentials.Bearer(deviceToken.trim())
+        } else {
+            RemoteCredentials.Basic(username.trim(), password)
+        }
+        ServerKind.CUSTOM, ServerKind.WEBDAV -> if (username.isBlank() && password.isBlank()) {
+            RemoteCredentials.Anonymous
+        } else {
+            RemoteCredentials.Basic(username.trim(), password)
+        }
+    }
+
+    /**
+     * Names a saved connection, or clears the name with a blank one.
+     *
+     * A saved list of books is read by name, and an address is not a
+     * name: two shares on one NAS, or one share signed into twice, give
+     * the list two lines that read the same. Only the label changes —
+     * the address, the login and the books already taken from it stay
+     * exactly where they were.
+     */
+    suspend fun rename(serverId: Long, name: String) {
+        servers.setDisplayName(serverId, name.trim().ifBlank { null })
+    }
+
+    /**
+     * The folders a reader can choose as a start folder, for the kinds
+     * whose server can be asked.
+     *
+     * A kind that cannot be asked answers an empty list rather than
+     * failing: the form offers the choice only where it exists, and a
+     * path this returns nothing for is a path the reader typed by hand.
+     */
+    suspend fun folders(
+        kind: ServerKind,
+        address: String,
+        path: String,
+        username: String,
+        password: String,
+        allowHttp: Boolean = false,
+    ): List<String> {
+        val picker = pickers[kind] ?: return emptyList()
+        val credentials = if (username.isBlank() && password.isBlank()) {
+            RemoteCredentials.Anonymous
+        } else {
+            RemoteCredentials.Basic(username.trim(), password)
+        }
+        return picker.folders(address, path, credentials, allowHttp)
     }
 
     /**
@@ -323,6 +441,18 @@ class BrowseCatalogRepository(
         } else {
             router.catalogFor(server.kind)
         } ?: return BrowseListing(complete = false)
+        if (server.kind == ServerKind.WEBDAV) {
+            // A share is browsed a folder at a time, never walked whole:
+            // the point of a start folder is that the rest of the disk
+            // stays unread until the reader asks for it.
+            val client = router.catalogFor(ServerKind.WEBDAV) as? WebdavCatalogClient
+                ?: return BrowseListing(complete = false)
+            val root = address.toHttpUrlOrNull() ?: return BrowseListing(complete = false)
+            val folder = categoryId?.let { id ->
+                runCatching { root.newBuilder().addPathSegments(id).addPathSegment("").build() }.getOrNull()
+            } ?: root
+            return client.browse(root, folder, credential)
+        }
         val key = BrowseWalkCache.Key(serverId, server.addedAt, server.accountKey)
         val walk = walks.get(key, fresh) {
             val found = mutableListOf<RemoteBook>()
@@ -500,6 +630,9 @@ class BrowseCatalogRepository(
         ServerKind.KOMGA -> (book.seriesId ?: book.seriesName)?.let { "series:$it" }
         ServerKind.BOOKORBIT -> (book.seriesId ?: book.seriesName)?.let { "series:$it" }
         ServerKind.CALIBRE, ServerKind.CUSTOM -> book.seriesName?.let { "series:$it" }
+        // A WebDAV book's series is the folder it sits in, which is the
+        // only structure a file system states outright.
+        ServerKind.WEBDAV -> book.seriesName?.let { "folder:$it" }
     }
 
     companion object {

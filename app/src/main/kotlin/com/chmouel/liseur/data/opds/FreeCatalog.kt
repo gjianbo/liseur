@@ -16,11 +16,16 @@ import java.net.URI
  * Adding a preset is adding a URL and two lines of translated text.
  */
 enum class FreeCatalog(val address: String) {
-    /** Project Gutenberg's root, whose language and topic folders `GutenbergBrowse` adds. */
-    GUTENBERG(StarterCatalog.BROWSE_URL),
-    TEXTOS_INFO("https://www.textos.info/catalogo.atom"),
-    MANYBOOKS("https://manybooks.net/opds"),
-    GALLICA("https://gallica.bnf.fr/opds"),
+    /**
+     * Project Gutenberg, opening on the books in `zh`.
+     *
+     * The catalog itself is multilingual and `GutenbergBrowse` adds the
+     * language and topic folders that reach the rest of it; the address
+     * here is the Chinese shelf because that is what a reader of this
+     * fork is looking for, and landing on an English list of classics
+     * they cannot read is a catalog they close.
+     */
+    GUTENBERG(StarterCatalog.CHINESE_URL),
     ;
 
     /** Whether [server] is this catalog, already saved. */

@@ -474,7 +474,7 @@ class ReportingTest {
     @Test fun everyServerKindHasItsOwnReportedNameAndNoneIsOneToo() {
         assertEquals("none", ReportedServerType.of(null).wireName)
         assertEquals(
-            setOf("calibre_web", "komga", "bookorbit", "liseur_sync", "custom", "google_drive", "none"),
+            setOf("calibre_web", "komga", "bookorbit", "liseur_sync", "custom", "webdav", "google_drive", "none"),
             ReportedServerType.wireNames,
         )
         assertEquals(ServerKind.entries.size + 2, ReportedServerType.entries.size)

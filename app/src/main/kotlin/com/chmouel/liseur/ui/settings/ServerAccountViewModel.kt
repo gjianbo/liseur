@@ -17,6 +17,7 @@ import com.chmouel.liseur.data.remote.PeerPositionSync
 import com.chmouel.liseur.data.remote.LocalNetworkAccess
 import com.chmouel.liseur.data.remote.RemoteAccountRepository
 import com.chmouel.liseur.data.remote.RemoteCredentials
+import com.chmouel.liseur.data.webdav.startPathOf
 import com.chmouel.liseur.data.remote.RemoteUrl
 import com.chmouel.liseur.data.calibre.BookDownloadRepository
 import com.chmouel.liseur.data.calibre.BulkBatch
@@ -54,6 +55,7 @@ internal fun SetupFailure.toUiError(): AccountError = when (this) {
     SetupFailure.SignInRequired -> AccountError.SIGN_IN_REQUIRED
     SetupFailure.InsufficientScopes -> AccountError.INSUFFICIENT_SCOPES
     SetupFailure.WrongServer -> AccountError.WRONG_SERVER
+    SetupFailure.FolderMissing -> AccountError.FOLDER_MISSING
     SetupFailure.InsecureTransport -> AccountError.INSECURE_TRANSPORT
     SetupFailure.AccountExists -> AccountError.ACCOUNT_EXISTS
     SetupFailure.RateLimited -> AccountError.RATE_LIMITED
@@ -78,6 +80,9 @@ enum class AccountError {
     INSUFFICIENT_SCOPES,
     ACCOUNT_EXISTS,
     RATE_LIMITED,
+
+    /** The share answered, but the folder the reader named is not on it. */
+    FOLDER_MISSING,
 
     /** The phone is blocking the network the server lives on. */
     LOCAL_NETWORK_BLOCKED,
@@ -156,6 +161,8 @@ data class ServerAccountUiState(
     /** The liseur-sync sign-in mode and its pasted-token field. */
     val liseurSyncSignIn: LiseurSyncSignIn = LiseurSyncSignIn.PASSWORD,
     val deviceToken: String = "",
+    /** Where a share's shelf begins, inside [url]. */
+    val startPath: String = "",
     val connecting: Boolean = false,
     val error: AccountError? = null,
     val storage: StorageUse = StorageUse(count = 0, bytes = 0),
@@ -340,6 +347,35 @@ class ServerAccountViewModel(
 
     fun setUrl(value: String) = _state.update { it.copy(url = value, error = null) }
 
+    fun setStartPath(value: String) = _state.update { it.copy(startPath = value, error = null) }
+
+    /**
+     * The folders inside [path] of the share being connected, for the
+     * start-folder picker.
+     *
+     * Read with the form's own address and credentials: the account has
+     * not been saved yet, and a reader who has typed the address and the
+     * password is already able to read it.
+     */
+    suspend fun folders(path: String): Result<List<String>> {
+        val current = _state.value
+        return try {
+            Result.success(
+                repository.folders(
+                    kind = current.kind,
+                    address = current.url.trim(),
+                    path = path,
+                    username = current.username.trim(),
+                    password = current.password,
+                ),
+            )
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
     fun setUsername(value: String) = _state.update { it.copy(username = value, error = null) }
 
     fun setPassword(value: String) = _state.update { it.copy(password = value, error = null) }
@@ -509,6 +545,14 @@ class ServerAccountViewModel(
                 allowHttp = allowHttp,
                 beforePublish = stopDownloads,
             )
+            ServerKind.WEBDAV -> repository.connectWebdav(
+                url = current.url,
+                username = current.username.trim(),
+                password = current.password,
+                allowHttp = allowHttp,
+                beforePublish = stopDownloads,
+                startPath = current.startPath.trim(),
+            )
         }
         if (result is SetupResult.Success) {
             runCatching { reportConnection() }
@@ -557,6 +601,10 @@ class ServerAccountViewModel(
                 password = (credentials as? RemoteCredentials.Basic)?.password.orEmpty(),
                 apiKey = (credentials as? RemoteCredentials.ApiKey)?.key.orEmpty(),
                 deviceToken = (credentials as? RemoteCredentials.Bearer)?.token.orEmpty(),
+                // The share's start folder is the half of the address
+                // the reader chose, so an edit that dropped it would
+                // move their shelf back to the root without saying so.
+                startPath = startPathOf(editableAddress(server), server.catalogUrl),
                 // A liseur-sync account holds a device token however it
                 // was signed in, and the password it was signed in with
                 // is not kept. Offering the password form would leave
@@ -915,6 +963,9 @@ class ServerAccountViewModel(
         // a password. Half a pair is refused rather than guessed at —
         // a name with no password would otherwise quietly become an
         // anonymous connection that works, which is not what was typed.
+        // A share is one address and optionally one login; half a pair
+        // is a typo, not an anonymous share.
+        ServerKind.WEBDAV -> url.isNotBlank() && username.isBlank() == password.isBlank()
         ServerKind.CUSTOM -> {
             val catalogReady = url.isBlank() ||
                 username.isBlank() == password.isBlank()
@@ -1044,6 +1095,9 @@ class ServerAccountViewModel(
  */
 internal fun editableAddress(server: RemoteServer): String = when (server.kind) {
     ServerKind.CUSTOM -> server.catalogUrl.orEmpty()
+    // A share's catalog address is its start folder, which the form
+    // shows in its own field; what this is editing is the share.
+    ServerKind.WEBDAV -> server.baseUrl
     else -> server.catalogUrl ?: server.baseUrl
 }
 

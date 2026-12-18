@@ -23,6 +23,7 @@ enum class ReportedServerType(val wireName: String) {
     BOOKORBIT("bookorbit"),
     LISEUR_SYNC("liseur_sync"),
     CUSTOM("custom"),
+    WEBDAV("webdav"),
     GOOGLE_DRIVE("google_drive"),
     NONE("none"),
     ;
@@ -35,6 +36,7 @@ enum class ReportedServerType(val wireName: String) {
             ServerKind.BOOKORBIT -> BOOKORBIT
             ServerKind.LISEUR_SYNC -> LISEUR_SYNC
             ServerKind.CUSTOM -> CUSTOM
+            ServerKind.WEBDAV -> WEBDAV
         }
 
         /** Everything the payload allowlist will let onto the wire. */

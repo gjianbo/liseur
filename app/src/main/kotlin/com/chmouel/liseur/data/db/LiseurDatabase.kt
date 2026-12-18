@@ -66,8 +66,8 @@ import com.chmouel.liseur.vocabulary.VocabularyWord
         VocabularyStagedReview::class,
         BookOrbitAnnotationAgreement::class,
     ],
-    version = 91,
-    autoMigrations = [AutoMigration(from = 80, to = 81), AutoMigration(from = 88, to = 89), AutoMigration(from = 89, to = 90), AutoMigration(from = 90, to = 91)],
+    version = 92,
+    autoMigrations = [AutoMigration(from = 80, to = 81), AutoMigration(from = 88, to = 89), AutoMigration(from = 89, to = 90), AutoMigration(from = 90, to = 91), AutoMigration(from = 91, to = 92)],
     exportSchema = true,
 )
 abstract class LiseurDatabase : RoomDatabase() {

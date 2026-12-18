@@ -83,6 +83,7 @@ import com.chmouel.liseur.ui.reading.ReadingPageTurnStyleControl
 import com.chmouel.liseur.ui.reading.SelectionPreview
 import com.chmouel.liseur.ui.settings.search.ExpandForSettingsFocus
 import com.chmouel.liseur.ui.settings.search.SettingsEntries
+import com.chmouel.liseur.ui.zidian.ZidianSettings
 import com.chmouel.liseur.ui.settings.search.settingsAnchor
 import com.chmouel.liseur.ui.windowWidth
 import kotlin.math.roundToInt
@@ -249,6 +250,9 @@ fun ReadingNavigationScreen(
                         OfflineDictionarySettings(
                             modifier = Modifier.settingsAnchor(SettingsEntries.OfflineDictionaries),
                         )
+                        // FORK(gjianbo/liseur): the downloaded Chinese-Chinese dictionary.
+                        RowDivider()
+                        ZidianSettings()
                         RowDivider()
                         SwitchRow(
                             title = stringResource(R.string.settings_dictionary_lookup),

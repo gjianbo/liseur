@@ -24,8 +24,9 @@ class ServerKindTest {
         assertEquals("liseur-sync", ServerKind.LISEUR_SYNC.urlPrefix)
         assertEquals("bookorbit", ServerKind.BOOKORBIT.urlPrefix)
         assertEquals("custom", ServerKind.CUSTOM.urlPrefix)
+        assertEquals("webdav", ServerKind.WEBDAV.urlPrefix)
         assertEquals(
-            listOf("BOOKORBIT", "LISEUR_SYNC", "CALIBRE", "KOMGA", "CUSTOM"),
+            listOf("BOOKORBIT", "LISEUR_SYNC", "CALIBRE", "KOMGA", "WEBDAV", "CUSTOM"),
             ServerKind.entries.map { it.name },
         )
     }

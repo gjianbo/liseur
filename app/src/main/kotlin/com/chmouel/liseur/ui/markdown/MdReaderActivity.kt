@@ -56,6 +56,7 @@ import com.chmouel.liseur.data.markdown.exportMdNotebookMarkdown
 import com.chmouel.liseur.data.markdown.MdChapter
 import com.chmouel.liseur.data.markdown.anchorRef
 import com.chmouel.liseur.data.library.ReadingSessionRecorder
+import com.chmouel.liseur.data.settings.DefinitionTarget
 import com.chmouel.liseur.data.settings.EInkMode
 import com.chmouel.liseur.data.settings.MdFooterField
 import com.chmouel.liseur.data.settings.PageTurnStyle
@@ -666,6 +667,11 @@ class MdReaderActivity : ComponentActivity() {
                 position = bookProgress,
             ),
             selectionLayout = appSettings?.selectionActionLayout ?: SelectionActionLayout.default,
+            // The EPUB reader's own switch: release on a word and the sheet opens.
+            // An external dictionary target keeps the action bar instead, because
+            // firing it on every long press would launch another app.
+            lookUpOnLongPress = appSettings?.dictionaryOnLongPress == true &&
+                appSettings?.definitionTarget == DefinitionTarget.BUILT_IN,
             highlightPalette = highlightPalette,
             onBack = { finish() },
             onSelectChapter = { openChapter(it) },

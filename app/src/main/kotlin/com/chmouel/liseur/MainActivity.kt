@@ -1466,6 +1466,9 @@ private fun ServerAccountRoute(
 
     ServerAccountScreen(
         state = state,
+        // The account form can pick a start folder from the share itself,
+        // the same way the saved-library form does.
+        listStartFolders = viewModel::folders,
         librarySync = context.container.librarySync,
         initialProvider = initialProvider,
         onKindChange = viewModel::setKind,
@@ -1473,6 +1476,7 @@ private fun ServerAccountRoute(
         onUsernameChange = viewModel::setUsername,
         onPasswordChange = viewModel::setPassword,
         onApiKeyChange = viewModel::setApiKey,
+        onStartPathChange = viewModel::setStartPath,
         onLiseurSyncSignInChange = viewModel::setLiseurSyncSignIn,
         onDeviceTokenChange = viewModel::setDeviceToken,
         onConnect = viewModel::connect,

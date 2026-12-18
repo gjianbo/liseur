@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -97,6 +98,7 @@ import com.chmouel.liseur.reader.annotations.SelectionActionIcon
 import com.chmouel.liseur.reader.annotations.SelectionActionLayout
 import com.chmouel.liseur.reader.annotations.SelectionActionStyle
 import com.chmouel.liseur.reader.annotations.SelectionActions
+import com.chmouel.liseur.reader.SelectionLookupGesture
 import com.chmouel.liseur.reader.annotations.SelectionPopup
 import com.chmouel.liseur.reader.chrome.ChromeEdgeFade
 import com.chmouel.liseur.reader.chrome.ImmersiveMode
@@ -182,6 +184,8 @@ private fun copyPage(window: Window, view: View, onCopied: (ImageBitmap?) -> Uni
 internal fun MdReaderScreen(
     state: MdReaderUiState,
     selectionLayout: SelectionActionLayout,
+    /** Long-press and release defines the word, as the EPUB reader does. */
+    lookUpOnLongPress: Boolean = false,
     highlightPalette: HighlightPalette,
     onBack: () -> Unit,
     onSelectChapter: (String) -> Unit,
@@ -358,6 +362,12 @@ internal fun MdReaderScreen(
             val positionChanged by rememberUpdatedState(onPosition)
             val latestPage by rememberUpdatedState(onPage)
             val touchSlop = remember { android.view.ViewConfiguration.get(context).scaledTouchSlop }
+            // Mirrors the EPUB reader: a selection short enough to be a word or an
+            // idiom defines itself when the finger lifts, and a longer one keeps
+            // the action bar. The gesture is one-shot, re-armed on the next touch.
+            val lookupGesture = remember { SelectionLookupGesture() }
+            var releaseTick by remember { mutableIntStateOf(0) }
+            val selectionLocale = LocalConfiguration.current.locales[0]
             val touchStart = remember { floatArrayOf(0f, 0f) }
             var renderer by remember { mutableIntStateOf(0) }
             key(renderer) {
@@ -412,9 +422,12 @@ internal fun MdReaderScreen(
                                     when (event.actionMasked) {
                                         android.view.MotionEvent.ACTION_DOWN -> {
                                             onTouch.value()
+                                            lookupGesture.clear()
                                             touchStart[0] = event.x
                                             touchStart[1] = event.y
                                         }
+                                        android.view.MotionEvent.ACTION_UP,
+                                        android.view.MotionEvent.ACTION_CANCEL -> releaseTick++
                                         android.view.MotionEvent.ACTION_MOVE -> {
                                             val dx = kotlin.math.abs(event.x - touchStart[0])
                                             val dy = kotlin.math.abs(event.y - touchStart[1])
@@ -534,6 +547,14 @@ internal fun MdReaderScreen(
                     fun run(action: MdSelectionAction) {
                         onAction(action)
                         web.clearSelection()
+                    }
+                    LaunchedEffect(releaseTick, state.selectedText) {
+                        if (releaseTick == 0 || !lookUpOnLongPress) return@LaunchedEffect
+                        val text = state.selectedText ?: return@LaunchedEffect
+                        // select() refuses a second time until the next touch, and
+                        // refuses a passage longer than a lookup should take.
+                        if (!lookupGesture.select(text, selectionLocale)) return@LaunchedEffect
+                        run(MdSelectionAction.Dictionary)
                     }
                     val explain = stringResource(R.string.md_explain_action)
                     val layout = remember(selectionLayout, explain) {

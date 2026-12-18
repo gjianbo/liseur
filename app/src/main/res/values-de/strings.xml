@@ -1390,10 +1390,9 @@
     <string name="server_sync_off_bookorbit">Lesepositionen werden nicht mit BookOrbit synchronisiert.</string>
     <string name="browse_libraries">Entfernte Bibliotheken durchsuchen</string>
     <string name="browse_add_connection">Katalog hinzufügen</string>
-    <string name="browse_save_connection">Speichern und durchsuchen</string>
+    <string name="browse_save_connection">Speichern</string>
     <string name="browse_add_category">Diese Kategorie hinzufügen</string>
     <string name="browse_already_added">Bereits in deiner Bibliothek</string>
-    <string name="browse_unknown_author">Autor unbekannt</string>
     <string name="browse_confirm_title">Bücher zur Bibliothek hinzufügen?</string>
     <string name="browse_download_size">Downloadgröße: %1$s</string>
     <string name="browse_add_download">Hinzufügen und herunterladen</string>
@@ -1413,16 +1412,13 @@
     </plurals>
     <string name="browse_title">Entfernte Bibliotheken</string>
     <string name="browse_empty">Noch keine gespeicherten Kataloge</string>
-    <string name="browse_empty_detail">Speichere einen calibre-web-, Komga-, BookOrbit-, liseur-sync- oder OPDS-Katalog, um ihn zu durchsuchen und Bücher zum Herunterladen auszuwählen. Lesepositionen werden mit diesen Katalogen nicht synchronisiert.</string>
+    <string name="browse_empty_detail">Fügen Sie eine Bibliothek hinzu, um darin zu stöbern und Bücher herunterzuladen. WebDAV-Freigabe, calibre-web, Komga, BookOrbit und OPDS-Kataloge funktionieren.</string>
     <string name="browse_gutenberg_languages">Sprachen</string>
     <string name="browse_gutenberg_categories">Kategorien</string>
-    <string name="browse_gutenberg_detail">Gemeinfreie Klassiker, kostenlos.</string>
+    <string name="browse_gutenberg_detail">Gemeinfreie Klassiker, geöffnet mit den chinesischen Büchern.</string>
     <string name="browse_free_books">Kostenlose Bücher durchsuchen</string>
     <string name="browse_free_books_detail">Kostenlose Bücher aus öffentlichen Katalogen. Kein Konto nötig.</string>
     <string name="browse_free_no_account">Kein Konto nötig.</string>
-    <string name="browse_textos_detail">Spanischsprachige Bücher, kostenlos zu lesen.</string>
-    <string name="browse_manybooks_detail">Kostenlose E-Books aus vielen Genres, von unabhängigen Autorinnen und Autoren.</string>
-    <string name="browse_gallica_detail">Französische EPUBs aus der französischen Nationalbibliothek.</string>
     <string name="browse_download_on_website">Lade dieses Buch von der Website herunter.</string>
     <string name="browse_open_browser">Im Browser öffnen</string>
     <string name="browse_catalog_unavailable">Der Katalog ist derzeit nicht verfügbar.</string>
@@ -1435,7 +1431,7 @@
     <string name="browse_refresh">Aktualisieren</string>
     <string name="browse_section_collections">Sammlungen</string>
     <string name="browse_section_books">Bücher</string>
-    <string name="browse_section_empty">In diesem Bereich ist nichts.</string>
+    <string name="browse_section_empty">Hier ist nichts.</string>
     <string name="browse_partial">Dieser Bereich konnte nur teilweise gelesen werden.</string>
     <string name="browse_select_all">Alle auswählen</string>
     <string name="browse_clear_selection">Auswahl aufheben</string>
@@ -2542,4 +2538,44 @@
     <string name="spotify_playing">Die Wiedergabe wurde auf deinem aktiven %1$s-Gerät gestartet.</string>
     <string name="spotify_aligned">Positionen abgeglichen.</string>
     <string name="spotify_align_confirm">Die EPUB-Position bei %1$d %% mit %2$s bei %3$s in %4$s verknüpfen?</string>
+    <string name="server_tagline_webdav">Ein Ordner auf Ihrem NAS oder in einer Cloud.</string>
+    <string name="server_link_webdav">Was WebDAV ist</string>
+    <string name="server_webdav_credentials_help">Beide Felder leer lassen, wenn die Freigabe für alle offen ist.</string>
+    <string name="server_webdav_storage_note">Das Passwort wird auf diesem Gerät gespeichert und signiert jede Anfrage; WebDAV hat keine Sitzung, gegen die es getauscht werden könnte.</string>
+    <string name="server_no_download_right_webdav">Diese Freigabe erlaubt keine Downloads.</string>
+    <string name="server_error_not_webdav">Diese Adresse hat nicht als WebDAV geantwortet.</string>
+    <string name="zidian_title">Chinesisches Wörterbuch</string>
+    <string name="zidian_detail">Chinesische Erklärungen chinesischer Wörter, einmalig heruntergeladen</string>
+    <string name="zidian_downloading">%1$s von %2$s werden geladen</string>
+    <string name="zidian_downloading_unknown">%1$s wird geladen</string>
+    <string name="zidian_verifying">Download wird geprüft…</string>
+    <string name="zidian_installing">Wird installiert…</string>
+    <string name="zidian_installed">Installiert · %1$s</string>
+    <string name="zidian_error">Das Wörterbuch konnte nicht geladen werden</string>
+    <string name="zidian_remove">Entfernen</string>
+    <string name="zidian_remove_title">Chinesisches Wörterbuch entfernen?</string>
+    <string name="zidian_remove_body">Es kann jederzeit erneut heruntergeladen werden.</string>
+    <string name="server_error_folder_missing">Diesen Ordner gibt es auf dieser Freigabe nicht.</string>
+    <string name="browse_connect_webdav">WebDAV-Freigabe verbinden</string>
+    <string name="server_webdav_start_folder">Startordner</string>
+    <string name="server_webdav_start_folder_help">Optional. Leer lassen, um bei der Adresse oben zu beginnen, oder einen Ordner aus dem Netzwerkordner wählen.</string>
+
+    <string name="browse_rename">Umbenennen</string>
+    <string name="browse_rename_title">Dieser Bibliothek einen Namen geben</string>
+    <string name="browse_rename_field">Name</string>
+    <string name="browse_rename_placeholder">Netzwerkordner A</string>
+    <string name="webdav_picker_title">Ordner wählen</string>
+    <string name="webdav_picker_root">Wurzel des Ordners</string>
+    <string name="webdav_picker_up">Übergeordneter Ordner</string>
+    <string name="webdav_picker_empty">Keine Ordner darin</string>
+    <string name="webdav_picker_failed">Dieser Ordner ließ sich nicht lesen</string>
+    <string name="webdav_picker_use">Diesen Ordner verwenden</string>
+    <string name="webdav_picker_open">Ordner wählen</string>
+
+    <string name="browse_sign_in">Verbinden</string>
+    <string name="browse_sign_in_change">Ändern</string>
+    <string name="browse_name_label">Name der Bibliothek</string>
+    <string name="browse_name_help">Erscheint in der Liste der Bibliotheken. Zwei Ordner auf einem Server brauchen zwei Namen.</string>
+    <string name="browse_signed_in_as">Angemeldet als %1$s</string>
+    <string name="browse_signed_in_anonymous">Als Gast angemeldet</string>
 </resources>

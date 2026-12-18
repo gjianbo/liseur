@@ -72,6 +72,16 @@ enum class ServerKind(
     KOMGA("komga"),
 
     /**
+     * A WebDAV share: `PROPFIND` to list a folder, `GET` to fetch a file.
+     *
+     * The one interface that a Synology, a TrueNAS, a Nextcloud, a 坚果云
+     * and an OpenList all answer, which is why it is here rather than a
+     * client per product. It carries no reading position and no
+     * metadata — a book is a file and its title is its filename.
+     */
+    WEBDAV("webdav"),
+
+    /**
      * A server the reader describes themselves: an OPDS catalog
      * address, a KOReader sync address, or one of the two (ADR-0015).
      *
@@ -110,7 +120,7 @@ enum class ServerKind(
     val linksAreAbsolute: Boolean
         get() = when (this) {
             CUSTOM -> true
-            CALIBRE, KOMGA, LISEUR_SYNC, BOOKORBIT -> false
+            CALIBRE, KOMGA, LISEUR_SYNC, BOOKORBIT, WEBDAV -> false
         }
 
     /**
@@ -147,6 +157,9 @@ enum class ServerKind(
             // `RemoteCredentials.Anonymous`, and this asks about the
             // kind rather than about the account.
             CUSTOM -> true
+            // WebDAV has no session to trade a password for: every
+            // `PROPFIND` and every download signs again.
+            WEBDAV -> true
             // BookOrbit hands the password in for a renewable session,
             // the way liseur-sync trades one for a device token, so
             // neither keeps the password.
@@ -174,6 +187,7 @@ enum class ServerKind(
     val hostsKosyncPeer: Boolean
         get() = when (this) {
             CUSTOM -> true
+            WEBDAV -> true
             CALIBRE, KOMGA, LISEUR_SYNC, BOOKORBIT -> false
         }
 
@@ -193,7 +207,7 @@ enum class ServerKind(
         get() = when (this) {
             CALIBRE -> SyncAbility.PROGRESSION
             KOMGA, LISEUR_SYNC -> SyncAbility.EXACT
-            CUSTOM -> SyncAbility.NONE
+            CUSTOM, WEBDAV -> SyncAbility.NONE
             BOOKORBIT -> if (com.chmouel.liseur.data.bookorbit.BookOrbitPositionSync.AUTOMATIC_SYNC_ENABLED) {
                 SyncAbility.EXACT
             } else SyncAbility.NONE

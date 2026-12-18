@@ -1378,10 +1378,9 @@
     <string name="server_sync_off_bookorbit">Le posizioni di lettura non si sincronizzano con BookOrbit.</string>
     <string name="browse_libraries">Sfoglia le biblioteche remote</string>
     <string name="browse_add_connection">Aggiungi un catalogo</string>
-    <string name="browse_save_connection">Salva e sfoglia</string>
+    <string name="browse_save_connection">Salva</string>
     <string name="browse_add_category">Aggiungi questa categoria</string>
     <string name="browse_already_added">Già nella tua biblioteca</string>
-    <string name="browse_unknown_author">Autore sconosciuto</string>
     <string name="browse_confirm_title">Aggiungere libri alla biblioteca?</string>
     <string name="browse_download_size">Dimensione del download: %1$s</string>
     <string name="browse_add_download">Aggiungi e scarica</string>
@@ -1401,16 +1400,13 @@
     </plurals>
     <string name="browse_title">Biblioteche remote</string>
     <string name="browse_empty">Nessun catalogo salvato</string>
-    <string name="browse_empty_detail">Salva un catalogo calibre-web, Komga, BookOrbit, liseur-sync o OPDS per sfogliarlo e scegliere i libri da scaricare. Le posizioni di lettura non vengono sincronizzate con questi cataloghi.</string>
+    <string name="browse_empty_detail">Aggiungi una libreria per esplorarla e scegliere i libri da scaricare. Vanno bene una condivisione WebDAV, calibre-web, Komga, BookOrbit e i cataloghi OPDS.</string>
     <string name="browse_gutenberg_languages">Lingue</string>
     <string name="browse_gutenberg_categories">Categorie</string>
-    <string name="browse_gutenberg_detail">Classici di pubblico dominio, gratis.</string>
+    <string name="browse_gutenberg_detail">Classici di pubblico dominio, aperti sui libri in cinese.</string>
     <string name="browse_free_books">Sfoglia i libri gratis</string>
     <string name="browse_free_books_detail">Libri gratis da cataloghi pubblici. Nessun account necessario.</string>
     <string name="browse_free_no_account">Nessun account necessario.</string>
-    <string name="browse_textos_detail">Libri in spagnolo, gratis da leggere.</string>
-    <string name="browse_manybooks_detail">Ebook gratis in molti generi, di autori indipendenti.</string>
-    <string name="browse_gallica_detail">EPUB in francese dalla Biblioteca nazionale di Francia.</string>
     <string name="browse_download_on_website">Scarica questo libro dal sito web.</string>
     <string name="browse_open_browser">Apri nel browser</string>
     <string name="browse_catalog_unavailable">Il catalogo al momento non è disponibile.</string>
@@ -1423,7 +1419,7 @@
     <string name="browse_refresh">Aggiorna</string>
     <string name="browse_section_collections">Raccolte</string>
     <string name="browse_section_books">Libri</string>
-    <string name="browse_section_empty">Questa sezione è vuota.</string>
+    <string name="browse_section_empty">Qui non c’è nulla.</string>
     <string name="browse_partial">È stato possibile leggere solo una parte di questa sezione.</string>
     <string name="browse_select_all">Seleziona tutto</string>
     <string name="browse_clear_selection">Annulla selezione</string>
@@ -2530,4 +2526,44 @@
     <string name="spotify_playing">Riproduzione avviata sul dispositivo %1$s attivo.</string>
     <string name="spotify_aligned">Posizioni allineate.</string>
     <string name="spotify_align_confirm">Abbinare il %1$d%% dell’EPUB a %2$s al minuto %3$s su %4$s?</string>
+    <string name="server_tagline_webdav">Una cartella sul tuo NAS o su un cloud.</string>
+    <string name="server_link_webdav">Che cos’è WebDAV</string>
+    <string name="server_webdav_credentials_help">Lascia vuoti entrambi i campi se la condivisione è aperta a tutti.</string>
+    <string name="server_webdav_storage_note">La password è salvata su questo dispositivo e firma ogni richiesta; WebDAV non ha una sessione con cui scambiarla.</string>
+    <string name="server_no_download_right_webdav">Questa condivisione non consente download.</string>
+    <string name="server_error_not_webdav">Quell’indirizzo non ha risposto come WebDAV.</string>
+    <string name="zidian_title">Dizionario cinese</string>
+    <string name="zidian_detail">Definizioni in cinese per parole cinesi, si scarica una volta</string>
+    <string name="zidian_downloading">Download di %1$s su %2$s</string>
+    <string name="zidian_downloading_unknown">Download di %1$s</string>
+    <string name="zidian_verifying">Verifica del download…</string>
+    <string name="zidian_installing">Installazione…</string>
+    <string name="zidian_installed">Installato · %1$s</string>
+    <string name="zidian_error">Impossibile scaricare il dizionario</string>
+    <string name="zidian_remove">Rimuovi</string>
+    <string name="zidian_remove_title">Rimuovere il dizionario cinese?</string>
+    <string name="zidian_remove_body">Può essere scaricato di nuovo in qualsiasi momento.</string>
+    <string name="server_error_folder_missing">Quella cartella non è presente in questa condivisione.</string>
+    <string name="browse_connect_webdav">Connetti una condivisione WebDAV</string>
+    <string name="server_webdav_start_folder">Cartella iniziale</string>
+    <string name="server_webdav_start_folder_help">Facoltativo. Lascia vuoto per iniziare dall’indirizzo qui sopra, oppure scegli una cartella dalla condivisione.</string>
+
+    <string name="browse_rename">Rinomina</string>
+    <string name="browse_rename_title">Dai un nome a questa libreria</string>
+    <string name="browse_rename_field">Nome</string>
+    <string name="browse_rename_placeholder">Condivisione Studio A</string>
+    <string name="webdav_picker_title">Scegli una cartella</string>
+    <string name="webdav_picker_root">Radice della condivisione</string>
+    <string name="webdav_picker_up">Cartella superiore</string>
+    <string name="webdav_picker_empty">Qui non ci sono cartelle</string>
+    <string name="webdav_picker_failed">Non è stato possibile leggere questa cartella</string>
+    <string name="webdav_picker_use">Usa questa cartella</string>
+    <string name="webdav_picker_open">Scegli cartella</string>
+
+    <string name="browse_sign_in">Connetti</string>
+    <string name="browse_sign_in_change">Cambia</string>
+    <string name="browse_name_label">Nome della libreria</string>
+    <string name="browse_name_help">Compare nell’elenco delle librerie. Due condivisioni sullo stesso server richiedono due nomi.</string>
+    <string name="browse_signed_in_as">Accesso come %1$s</string>
+    <string name="browse_signed_in_anonymous">Accesso come ospite</string>
 </resources>

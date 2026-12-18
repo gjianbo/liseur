@@ -45,8 +45,21 @@ data class BrowseLibrariesState(
     val formOpen: Boolean = false,
     val connecting: Boolean = false,
     val connectionFailure: SetupFailure? = null,
+    /**
+     * The share that has answered, waiting for a name and a start
+     * folder.
+     *
+     * Adding a library is two decisions: is this the server I want, and
+     * what do I call it. A name typed against an address nobody has
+     * answered yet is a name for nothing, and saving before the
+     * sign-in would leave half a library behind on every wrong
+     * password. So the form holds here between the two.
+     */
+    val signedIn: PendingBrowseConnection? = null,
     /** The free-catalog chooser is open; nothing in it has been contacted yet. */
     val chooserOpen: Boolean = false,
+    /** The kind a freshly opened connection form starts on, when one was asked for. */
+    val formKind: ServerKind? = null,
     /** The chooser was opened from the empty library rather than from this screen. */
     val chooserFromLibrary: Boolean = false,
     /** That chooser closed with nothing picked: the browser has no reason to stay open. */
@@ -78,6 +91,31 @@ data class BrowseLibrariesState(
         get() = pending != null || detail != null || selecting || chooserOpen || formOpen ||
             path.isNotEmpty() || serverId != null
 }
+
+/**
+ * A share that has answered, waiting for the reader to name it and say
+ * where its shelf begins.
+ *
+ * The whole submission travels with it rather than being re-read from
+ * the form at save time: the fields stay on screen, a rotation rebuilds
+ * them, and saving must mean the server the reader actually signed in
+ * to.
+ */
+data class PendingBrowseConnection(
+    val kind: ServerKind,
+    val address: String,
+    /**
+     * The address the server answered on, which is not always the one
+     * typed: a share that only listens on plain HTTP after the retry
+     * saves and reports the http address.
+     */
+    val resolvedAddress: String = address,
+    val username: String,
+    val password: String,
+    val apiKey: String,
+    val deviceToken: String,
+    val allowHttp: Boolean,
+)
 
 /** One-off outcomes, told once through a snackbar. */
 sealed interface BrowseEvent {
@@ -196,14 +234,46 @@ class BrowseLibrariesViewModel(
         }
     }
 
-    fun openForm() = _state.update { it.copy(formOpen = true, connectionFailure = null) }
-
-    fun closeForm() {
+    /**
+     * Opens the connection form, optionally already on [kind].
+     *
+     * A shortcut that names a kind is the difference between "connect
+     * something" and "connect my share": the picker is a list of six,
+     * and a reader who pressed a WebDAV button has already answered it.
+     */
+    fun openForm(kind: ServerKind? = null) {
+        // A form opened fresh never inherits a sign-in: the address it
+        // would be about belongs to a screen the reader has left.
         abandonConnection()
-        _state.update { it.copy(formOpen = false, connectionFailure = null) }
+        _state.update {
+            it.copy(formOpen = true, formKind = kind, connectionFailure = null, signedIn = null)
+        }
     }
 
-    fun connect(
+    /**
+     * Closes the form, unless a request is already on its way.
+     *
+     * A save that has been sent cannot be called back: cancelling it
+     * while the write is in flight leaves the reader with either a
+     * library they did not see being added or a request they never learn
+     * the answer to. So the form stays put and says it is busy.
+     */
+    fun closeForm() {
+        if (_state.value.connecting) return
+        abandonConnection()
+        _state.update { it.copy(formOpen = false, connectionFailure = null, signedIn = null) }
+    }
+
+    /**
+     * Phase one of adding a library: ask the server whether these
+     * credentials work. Nothing is saved, and nothing is named.
+     *
+     * A name typed against an address that never answered is a name for
+     * nothing, and a row saved before the sign-in leaves half a library
+     * behind on every wrong password. So this either lands in
+     * [BrowseLibrariesState.signedIn] or reports why it did not.
+     */
+    fun signIn(
         kind: ServerKind,
         address: String,
         username: String,
@@ -214,16 +284,105 @@ class BrowseLibrariesViewModel(
     ) {
         if (_state.value.connecting) return
         val generation = connectionGeneration
+        _state.update { it.copy(connecting = true, connectionFailure = null) }
+        connectJob = viewModelScope.launch {
+            try {
+                val result = catalogs.probe(kind, address, username, password, apiKey, deviceToken, allowHttp)
+                if (generation != connectionGeneration) return@launch
+                val answered = result.capabilities
+                if (answered != null) {
+                    _state.update {
+                        it.copy(
+                            connecting = false,
+                            connectionFailure = null,
+                            signedIn = PendingBrowseConnection(
+                                kind = kind,
+                                address = address,
+                                resolvedAddress = answered.baseUrl,
+                                username = username,
+                                password = password,
+                                apiKey = apiKey,
+                                // A liseur-sync sign-in is not a read: the
+                                // server mints a device token, and minting
+                                // a second one at save time would leave an
+                                // orphan registration behind. The token the
+                                // probe already got is the one to save with.
+                                deviceToken = answered.liseurToken ?: deviceToken,
+                                allowHttp = allowHttp,
+                            ),
+                        )
+                    }
+                } else {
+                    _state.update { it.copy(connecting = false, connectionFailure = result.failure) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (generation != connectionGeneration) return@launch
+                Log.e(TAG, "Could not reach catalog", error)
+                _state.update {
+                    it.copy(
+                        connecting = false,
+                        connectionFailure = SetupFailure.Unreachable(error.message.orEmpty(), httpMayWork = false),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Phase one, undone: back to the address and the password.
+     *
+     * The screen drops the name and the start folder with it. Both
+     * describe the share that was signed in to, and a name or a folder
+     * carried across to a different server would be a library called
+     * one thing pointing at another.
+     */
+    fun signOut() {
+        abandonConnection()
+        _state.update { it.copy(signedIn = null, connectionFailure = null) }
+    }
+
+    /**
+     * Phase two: name the share, say where its shelf begins, and save.
+     *
+     * The server is asked once more, at the chosen folder — a folder
+     * that moved since the sign-in refuses the save instead of
+     * producing a library pointing at nothing — and only then does a
+     * row exist.
+     */
+    fun save(displayName: String, startPath: String) {
+        val pending = _state.value.signedIn ?: return
+        if (_state.value.connecting) return
+        val generation = connectionGeneration
         val reportConnection = beginConnection()
         _state.update { it.copy(connecting = true, connectionFailure = null) }
         connectJob = viewModelScope.launch {
             try {
-                val result = catalogs.connect(kind, address, username, password, apiKey, deviceToken, allowHttp)
+                val result = catalogs.connect(
+                    pending.kind,
+                    // The address that answered, not the one typed: a share
+                    // reached over plain HTTP after the retry must be saved
+                    // as the address that worked.
+                    pending.resolvedAddress,
+                    pending.username,
+                    pending.password,
+                    pending.apiKey,
+                    pending.deviceToken,
+                    pending.allowHttp,
+                    startPath,
+                    displayName,
+                )
                 if (generation != connectionGeneration) return@launch
                 if (result.id != null) {
                     runCatching { reportConnection() }
-                    _state.update { it.copy(formOpen = false, connecting = false) }
-                    openServer(result.id)
+                    // Back to the shelf list, not into the new library:
+                    // adding a source and picking a book from it are two
+                    // decisions, and the second one is the reader's to
+                    // make with the whole list in front of them.
+                    _state.update {
+                        it.copy(formOpen = false, connecting = false, formKind = null, signedIn = null)
+                    }
                 } else {
                     _state.update { it.copy(connecting = false, connectionFailure = result.failure) }
                 }
@@ -404,7 +563,19 @@ class BrowseLibrariesViewModel(
         clearBrowserFallback()
         abandonConnection()
         abandonPreset()
-        _state.update { it.copy(chooserOpen = false, chooserFromLibrary = false, leaveForLibrary = false) }
+        _state.update {
+            it.copy(
+                chooserOpen = false,
+                chooserFromLibrary = false,
+                leaveForLibrary = false,
+                // A screen that has been left must not come back holding a
+                // sign-in: the password would sit in memory, and the form
+                // would open in a phase about a server nobody is asking
+                // about any more.
+                formOpen = false,
+                signedIn = null,
+            )
+        }
     }
 
     fun back(): Boolean {
@@ -674,6 +845,54 @@ class BrowseLibrariesViewModel(
                 _state.update { it.copy(working = false) }
                 _events.send(BrowseEvent.RemoveFailed)
             }
+        }
+    }
+
+    /**
+     * Gives a saved connection the reader's own name.
+     *
+     * The list follows the database, so the new name is on screen as
+     * soon as the write lands; a blank name puts the address back.
+     */
+    fun rename(id: Long, name: String) {
+        viewModelScope.launch {
+            runCatching { catalogs.rename(id, name) }
+                .onFailure { Log.e(TAG, "Could not rename saved catalog", it) }
+        }
+    }
+
+    /**
+     * The folders inside [path] of the share being connected, for the
+     * start-folder picker.
+     *
+     * Read with the form's own address and credentials rather than a
+     * saved account's, because the connection has not been saved yet:
+     * the picker is part of filling the form in, and a reader who has
+     * typed the address and password is already able to read it.
+     */
+    suspend fun folders(path: String): Result<List<String>> {
+        // Read from the sign-in rather than from the form: the password
+        // is typed into a field that a rotation does not keep, and the
+        // sign-in is the copy that was accepted by the server. Its
+        // allowHttp comes along for the same reason — a reader who took
+        // the plain-HTTP retry must not have the folder list fail on an
+        // https address that never answered.
+        val pending = _state.value.signedIn ?: return Result.failure(IllegalStateException("Not signed in"))
+        return try {
+            Result.success(
+                catalogs.folders(
+                    pending.kind,
+                    pending.resolvedAddress,
+                    path,
+                    pending.username,
+                    pending.password,
+                    allowHttp = pending.allowHttp,
+                ),
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 

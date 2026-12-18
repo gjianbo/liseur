@@ -798,7 +798,8 @@ private fun ServerKind.logoRes(): Int = when (this) {
     ServerKind.KOMGA -> R.drawable.ic_server_komga
     ServerKind.LISEUR_SYNC -> R.drawable.ic_server_liseur_sync
     ServerKind.BOOKORBIT -> R.drawable.ic_server_bookorbit
-    ServerKind.CUSTOM -> R.drawable.ic_server_custom
+    // The shares people run are generic, and so is the icon.
+    ServerKind.CUSTOM, ServerKind.WEBDAV -> R.drawable.ic_server_custom
 }
 
 private fun ServerKind.syncIcon(): ImageVector =
@@ -822,6 +823,7 @@ internal fun ServerKind.labelRes(): Int = when (this) {
     ServerKind.LISEUR_SYNC -> R.string.server_kind_liseur_sync
     ServerKind.BOOKORBIT -> R.string.server_kind_bookorbit
     ServerKind.CUSTOM -> R.string.server_kind_custom
+    ServerKind.WEBDAV -> R.string.server_kind_webdav
 }
 
 internal fun ServerKind.taglineRes(): Int = when (this) {
@@ -830,6 +832,7 @@ internal fun ServerKind.taglineRes(): Int = when (this) {
     ServerKind.LISEUR_SYNC -> R.string.server_tagline_liseur_sync
     ServerKind.BOOKORBIT -> R.string.server_tagline_bookorbit
     ServerKind.CUSTOM -> R.string.server_tagline_custom
+    ServerKind.WEBDAV -> R.string.server_tagline_webdav
 }
 
 /** Where to get a liseur-sync server, for a reader who has not got one yet. */
@@ -848,6 +851,9 @@ internal fun ServerKind.homeUrl(): String = when (this) {
     // not a server anyone can go and get, it is whatever the reader
     // already runs.
     ServerKind.CUSTOM -> "https://specs.opds.io/opds-1.2"
+    // RFC 4918 is WebDAV, and it is the only documentation every
+    // implementation of it agrees on.
+    ServerKind.WEBDAV -> "https://www.rfc-editor.org/rfc/rfc4918"
 }
 
 internal fun ServerKind.linkRes(): Int = when (this) {
@@ -856,4 +862,5 @@ internal fun ServerKind.linkRes(): Int = when (this) {
     ServerKind.LISEUR_SYNC -> R.string.liseur_sync_get_one
     ServerKind.BOOKORBIT -> R.string.server_link_bookorbit
     ServerKind.CUSTOM -> R.string.server_link_custom
+    ServerKind.WEBDAV -> R.string.server_link_webdav
 }

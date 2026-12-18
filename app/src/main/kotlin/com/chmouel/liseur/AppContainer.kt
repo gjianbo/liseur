@@ -746,6 +746,9 @@ class AppContainer(
             ServerKind.CUSTOM to
                 com.chmouel.liseur.data.opds
                     .OpdsSetupClient(),
+            ServerKind.WEBDAV to
+                com.chmouel.liseur.data.webdav
+                    .WebdavSetupClient(),
         )
 
     private val librarySyncSwitchCoordinator = LibrarySyncSwitchCoordinator()
@@ -1029,6 +1032,9 @@ class AppContainer(
                     ServerKind.CUSTOM to
                         com.chmouel.liseur.data.opds
                             .OpdsCatalogClient(),
+                    ServerKind.WEBDAV to
+                        com.chmouel.liseur.data.webdav
+                            .WebdavCatalogClient(),
                     ServerKind.BOOKORBIT to
                         com.chmouel.liseur.data.bookorbit.BookOrbitCatalogClient(
                             bindings = database.bookOrbitBindingDao(),
@@ -1059,6 +1065,9 @@ class AppContainer(
                     ServerKind.CUSTOM to
                         com.chmouel.liseur.data.opds
                             .OpdsFileSource(),
+                    ServerKind.WEBDAV to
+                        com.chmouel.liseur.data.webdav
+                            .WebdavFileSource(),
                     ServerKind.BOOKORBIT to
                         com.chmouel.liseur.data.bookorbit.BookOrbitFileSource(
                             session = bookOrbitSession,

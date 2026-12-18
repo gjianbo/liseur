@@ -287,21 +287,22 @@ class BrowseLibrariesTest {
     fun `a saved free catalog is reopened rather than offered again`() {
         val gutenberg = server().copy(
             kind = ServerKind.CUSTOM,
-            baseUrl = StarterCatalog.BROWSE_URL,
-            catalogUrl = StarterCatalog.BROWSE_URL,
+            baseUrl = StarterCatalog.CHINESE_URL,
+            catalogUrl = StarterCatalog.CHINESE_URL,
         )
-        val manybooks = server().copy(
+        val elsewhere = server().copy(
             id = 3L,
             kind = ServerKind.CUSTOM,
-            baseUrl = FreeCatalog.MANYBOOKS.address,
-            catalogUrl = FreeCatalog.MANYBOOKS.address,
+            baseUrl = "https://books.example.com/opds",
+            catalogUrl = "https://books.example.com/opds",
         )
-        val onlyGutenberg = BrowseLibrariesState(saved = listOf(gutenberg))
 
-        assertEquals(gutenberg.id, onlyGutenberg.savedCatalog(FreeCatalog.GUTENBERG)?.id)
-        assertNull(onlyGutenberg.savedCatalog(FreeCatalog.MANYBOOKS))
+        assertEquals(
+            gutenberg.id,
+            BrowseLibrariesState(saved = listOf(gutenberg)).savedCatalog(FreeCatalog.GUTENBERG)?.id,
+        )
+        assertNull(BrowseLibrariesState(saved = listOf(elsewhere)).savedCatalog(FreeCatalog.GUTENBERG))
         assertNull(BrowseLibrariesState(saved = listOf(server())).savedCatalog(FreeCatalog.GUTENBERG))
-        assertEquals(manybooks.id, BrowseLibrariesState(saved = listOf(manybooks)).savedCatalog(FreeCatalog.MANYBOOKS)?.id)
     }
 
     @Test

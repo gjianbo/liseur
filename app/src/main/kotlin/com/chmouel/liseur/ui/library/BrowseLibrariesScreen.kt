@@ -48,18 +48,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryAdd
-import androidx.compose.material.icons.outlined.LibraryBooks
-import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SelectAll
@@ -70,7 +69,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -273,7 +271,12 @@ private fun ConfirmAddDialog(pending: List<RemoteBook>, preferredFormat: String?
 
 @Composable
 private fun browseConnectionName(server: RemoteServer): String =
-    FreeCatalog.of(server)?.let { freeCatalogName(it) } ?: browseCatalogName(server.baseUrl)
+    // The reader's own name outranks everything: two shares on one NAS,
+    // or one share signed into twice, would otherwise read as the same
+    // line twice in a list whose whole job is telling them apart.
+    server.displayName?.takeIf { it.isNotBlank() }
+        ?: FreeCatalog.of(server)?.let { freeCatalogName(it) }
+        ?: browseCatalogName(server.baseUrl)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -284,6 +287,22 @@ private fun SavedCatalogsScreen(
     onBack: () -> Unit,
 ) {
     var removing by remember { mutableStateOf<RemoteServer?>(null) }
+    var renaming by remember { mutableStateOf<RemoteServer?>(null) }
+    // Adding a library starts with what kind it is, the way adding an
+    // account anywhere else does. Picking one opens the form already on
+    // that kind, so the reader answers "what" before "where".
+    var picking by rememberSaveable { mutableStateOf(false) }
+    if (picking) {
+        ServerKindSheet(
+            // Shown as the current choice rather than none: this fork's
+            // reader is here for a share far more often than for an
+            // OPDS catalog, and the sheet has no "nothing yet" state.
+            selected = ServerKind.WEBDAV,
+            onPick = { kind -> picking = false; model.openForm(kind) },
+            onDismiss = { picking = false },
+            showSync = false,
+        )
+    }
     removing?.let { server ->
         AlertDialog(
             onDismissRequest = { removing = null },
@@ -304,34 +323,35 @@ private fun SavedCatalogsScreen(
             },
         )
     }
+    renaming?.let { server ->
+        RenameCatalogDialog(
+            server = server,
+            onRename = { name -> model.rename(server.id, name); renaming = null },
+            onDismiss = { renaming = null },
+        )
+    }
     Scaffold(
         topBar = {
             Column {
                 TopAppBar(
                     title = { Text(stringResource(R.string.browse_title)) },
                     navigationIcon = { BackButton(onBack) },
+                    actions = {
+                        IconButton(onClick = { picking = true }) {
+                            Icon(
+                                Icons.Outlined.Add,
+                                contentDescription = stringResource(R.string.browse_add_connection),
+                            )
+                        }
+                    },
                 )
                 if (state.working) LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-        },
-        floatingActionButton = {
-            if (state.saved.isNotEmpty()) {
-                ExtendedFloatingActionButton(
-                    onClick = model::openForm,
-                    icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                    text = { Text(stringResource(R.string.browse_add_connection)) },
-                )
             }
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         when {
             !state.savedLoaded -> Unit
-            state.saved.isEmpty() -> SavedCatalogsEmpty(
-                onAdd = model::openForm,
-                onFreeCatalogs = model::openFreeCatalogs,
-                modifier = Modifier.padding(padding),
-            )
             else -> LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -348,10 +368,21 @@ private fun SavedCatalogsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item(key = "free-catalogs") { FreeCatalogsShortcut(onClick = model::openFreeCatalogs) }
-                items(state.saved, key = { it.id }) { server ->
+                // A free catalog is saved as an anonymous Custom row the
+                // first time it is opened, because its books need an
+                // owner and reopening must not probe again. That row is
+                // the shortcut above, not a second card: the shortcut
+                // already opens straight into it, and two entries for
+                // one catalog read as two catalogs.
+                val saved = state.saved.filterNot { FreeCatalog.of(it) != null }
+                if (saved.isEmpty()) {
+                    item(key = "empty") { SavedCatalogsEmpty() }
+                }
+                items(saved, key = { it.id }) { server ->
                     SavedCatalogCard(
                         server = server,
                         onOpen = { model.openServer(server.id) },
+                        onRename = { renaming = server },
                         onRemove = { removing = server },
                     )
                 }
@@ -361,7 +392,12 @@ private fun SavedCatalogsScreen(
 }
 
 @Composable
-private fun SavedCatalogCard(server: RemoteServer, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun SavedCatalogCard(
+    server: RemoteServer,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onRemove: () -> Unit,
+) {
     var menuOpen by remember { mutableStateOf(false) }
     val name = browseConnectionName(server)
     OutlinedCard(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
@@ -390,6 +426,11 @@ private fun SavedCatalogCard(server: RemoteServer, onOpen: () -> Unit, onRemove:
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.browse_rename)) },
+                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                            onClick = { menuOpen = false; onRename() },
+                        )
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.remove)) },
                             leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
                             onClick = { menuOpen = false; onRemove() },
@@ -402,30 +443,24 @@ private fun SavedCatalogCard(server: RemoteServer, onOpen: () -> Unit, onRemove:
 }
 
 @Composable
-private fun SavedCatalogsEmpty(
-    onAdd: () -> Unit,
-    onFreeCatalogs: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+private fun SavedCatalogsEmpty(modifier: Modifier = Modifier) {
+    // The list with nothing in it yet. The way out is the add button in
+    // the app bar, so this says what is missing and stops: three buttons
+    // here competed with it and each other.
     Column(
-        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
     ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.size(88.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(44.dp))
-            }
-        }
-        Spacer(Modifier.height(24.dp))
+        Icon(
+            Icons.Outlined.CloudDownload,
+            contentDescription = null,
+            modifier = Modifier.size(40.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(16.dp))
         Text(
             stringResource(R.string.browse_empty),
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
         )
         Spacer(Modifier.height(8.dp))
         Text(
@@ -434,26 +469,41 @@ private fun SavedCatalogsEmpty(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(24.dp))
-        Button(onClick = onAdd) {
-            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.browse_add_connection))
-        }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(onClick = onFreeCatalogs) {
-            Icon(Icons.Outlined.AutoStories, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.browse_free_books))
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            stringResource(R.string.browse_free_books_detail),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
     }
+}
+
+/**
+ * Names one saved connection, or clears its name back to the address.
+ *
+ * The field starts on what the list currently shows, so renaming is
+ * editing a name rather than retyping one, and an emptied field means
+ * "call it what it is" — the same thing a connection made without a
+ * name shows.
+ */
+@Composable
+private fun RenameCatalogDialog(server: RemoteServer, onRename: (String) -> Unit, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf(server.displayName.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.browse_rename_title)) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text(stringResource(R.string.browse_rename_field)) },
+                placeholder = { Text(stringResource(R.string.browse_rename_placeholder)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onRename(name) }) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }
 
 // Connection form
@@ -465,28 +515,35 @@ private fun BrowseConnectionScreen(
     model: BrowseLibrariesViewModel,
     snackbar: SnackbarHostState,
 ) {
-    var kind by rememberSaveable { mutableStateOf(ServerKind.CALIBRE) }
+    var kind by rememberSaveable { mutableStateOf(state.formKind ?: ServerKind.CALIBRE) }
     var address by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
     var deviceToken by remember { mutableStateOf("") }
     var signIn by rememberSaveable { mutableStateOf(LiseurSyncSignIn.PASSWORD) }
+    // The second step's answers: what this library is called and where
+    // its shelf begins. Both only mean something about a server that has
+    // answered, which is why they appear after the sign-in and not on
+    // the form that asks for the address.
+    var displayName by rememberSaveable { mutableStateOf("") }
+    var startPath by rememberSaveable { mutableStateOf("") }
+    var pickingFolder by rememberSaveable { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var secretShown by rememberSaveable { mutableStateOf(false) }
     var confirmingHttp by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
+    val signedIn = state.signedIn
     val busy = state.connecting
-    val connect = { allowHttp: Boolean ->
-        val token = if (kind == ServerKind.LISEUR_SYNC && signIn == LiseurSyncSignIn.TOKEN) deviceToken else ""
-        val usesPassword = !(kind == ServerKind.LISEUR_SYNC && signIn == LiseurSyncSignIn.TOKEN)
-        model.connect(
+    val usesToken = kind == ServerKind.LISEUR_SYNC && signIn == LiseurSyncSignIn.TOKEN
+    val asked: (Boolean) -> Unit = { allowHttp ->
+        model.signIn(
             kind,
             address,
-            if (usesPassword) username else "",
-            if (usesPassword) password else "",
+            if (usesToken) "" else username,
+            if (usesToken) "" else password,
             apiKey,
-            token,
+            if (usesToken) deviceToken else "",
             allowHttp,
         )
     }
@@ -497,8 +554,11 @@ private fun BrowseConnectionScreen(
             LiseurSyncSignIn.PASSWORD -> username.isNotBlank() && password.isNotBlank()
             LiseurSyncSignIn.TOKEN -> deviceToken.isNotBlank()
         }
-        ServerKind.CUSTOM -> username.isBlank() == password.isBlank()
+        ServerKind.CUSTOM, ServerKind.WEBDAV -> username.isBlank() == password.isBlank()
     }
+    // A row with no name cannot be told from the next one in a list, and
+    // the address it would fall back to is already in the field above.
+    val named = !busy && displayName.isNotBlank()
     val secretMask = if (secretShown) VisualTransformation.None else PasswordVisualTransformation()
     val secretToggle: @Composable () -> Unit = {
         IconButton(onClick = { secretShown = !secretShown }) {
@@ -539,7 +599,7 @@ private fun BrowseConnectionScreen(
             title = { Text(stringResource(R.string.server_http_title)) },
             text = { Text(stringResource(R.string.server_http_warning)) },
             confirmButton = {
-                TextButton(onClick = { confirmingHttp = false; connect(true) }) {
+                TextButton(onClick = { confirmingHttp = false; asked(true) }) {
                     Text(stringResource(R.string.server_http_confirm))
                 }
             },
@@ -548,12 +608,22 @@ private fun BrowseConnectionScreen(
             },
         )
     }
+    if (pickingFolder) {
+        WebdavFolderPickerDialog(
+            startPath = startPath,
+            // The sign-in is what the server accepted; the fields hold a
+            // password a rotation does not keep.
+            listFolders = { path -> model.folders(path) },
+            onPick = { picked -> startPath = picked; pickingFolder = false },
+            onDismiss = { pickingFolder = false },
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.browse_add_connection)) },
                 navigationIcon = {
-                    IconButton(onClick = model::closeForm) {
+                    IconButton(onClick = model::closeForm, enabled = !busy) {
                         Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cancel))
                     }
                 },
@@ -575,102 +645,240 @@ private fun BrowseConnectionScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (!busy) {
-                FreeCatalogsShortcut(onClick = model::openFreeCatalogs)
-            }
-            Column {
-                ServerKindRow(kind = kind, enabled = !busy, onClick = { picking = true }, showSync = false)
-                TextButton(
-                    onClick = { runCatching { uriHandler.openUri(kind.homeUrl()) } },
-                    contentPadding = PaddingValues(0.dp),
-                ) {
-                    Text(stringResource(kind.linkRes()))
-                    Spacer(Modifier.width(6.dp))
-                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            if (signedIn == null) {
+                Column {
+                    ServerKindRow(kind = kind, enabled = !busy, onClick = { picking = true }, showSync = false)
+                    TextButton(
+                        onClick = { runCatching { uriHandler.openUri(kind.homeUrl()) } },
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
+                        Text(stringResource(kind.linkRes()))
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
-            }
-            OutlinedTextField(
-                value = address,
-                onValueChange = { address = it },
-                label = {
-                    Text(stringResource(if (kind == ServerKind.CUSTOM) R.string.server_url_opds else R.string.server_url))
-                },
-                placeholder = { Text(if (kind == ServerKind.CUSTOM) "books.example.com/opds" else "books.example.com") },
-                singleLine = true,
-                enabled = !busy,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            when (kind) {
-                ServerKind.CALIBRE, ServerKind.BOOKORBIT -> {
-                    textField(username, { username = it }, R.string.server_username, false, ImeAction.Next)
-                    textField(password, { password = it }, R.string.server_password, true, ImeAction.Done)
-                    if (kind == ServerKind.BOOKORBIT) FieldHelp(stringResource(R.string.server_bookorbit_password_help))
-                }
-                ServerKind.CUSTOM -> {
-                    textField(username, { username = it }, R.string.server_username_optional, false, ImeAction.Next)
-                    textField(password, { password = it }, R.string.server_password_optional, true, ImeAction.Done)
-                    FieldHelp(stringResource(R.string.server_custom_credentials_help))
-                }
-                ServerKind.KOMGA -> {
-                    textField(apiKey, { apiKey = it }, R.string.server_api_key, true, ImeAction.Done)
-                    FieldHelp(stringResource(R.string.server_api_key_help))
-                }
-                ServerKind.LISEUR_SYNC -> {
-                    SegmentedChoiceRow(Modifier.fillMaxWidth()) {
-                        LiseurSyncSignIn.entries.forEachIndexed { index, way ->
-                            Segment(
-                                index,
-                                LiseurSyncSignIn.entries.size,
-                                selected = signIn == way,
-                                enabled = !busy,
-                                onClick = { signIn = way },
-                            ) {
-                                Text(
-                                    stringResource(
-                                        when (way) {
-                                            LiseurSyncSignIn.PASSWORD -> R.string.liseur_sync_sign_in_password
-                                            LiseurSyncSignIn.TOKEN -> R.string.liseur_sync_sign_in_token
-                                        },
-                                    ),
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    label = {
+                        Text(
+                            stringResource(
+                                if (kind == ServerKind.CUSTOM) R.string.server_url_opds else R.string.server_url,
+                            ),
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            when (kind) {
+                                ServerKind.CUSTOM -> "books.example.com/opds"
+                                ServerKind.WEBDAV -> "nas.local:5005/dav"
+                                else -> "books.example.com"
+                            },
+                        )
+                    },
+                    singleLine = true,
+                    enabled = !busy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                when (kind) {
+                    ServerKind.CALIBRE, ServerKind.BOOKORBIT -> {
+                        textField(username, { username = it }, R.string.server_username, false, ImeAction.Next)
+                        textField(password, { password = it }, R.string.server_password, true, ImeAction.Done)
+                        if (kind == ServerKind.BOOKORBIT) {
+                            FieldHelp(stringResource(R.string.server_bookorbit_password_help))
+                        }
+                    }
+                    ServerKind.CUSTOM, ServerKind.WEBDAV -> {
+                        textField(username, { username = it }, R.string.server_username_optional, false, ImeAction.Next)
+                        textField(password, { password = it }, R.string.server_password_optional, true, ImeAction.Done)
+                        FieldHelp(
+                            stringResource(
+                                if (kind == ServerKind.WEBDAV) {
+                                    R.string.server_webdav_credentials_help
+                                } else {
+                                    R.string.server_custom_credentials_help
+                                },
+                            ),
+                        )
+                    }
+                    ServerKind.KOMGA -> {
+                        textField(apiKey, { apiKey = it }, R.string.server_api_key, true, ImeAction.Done)
+                        FieldHelp(stringResource(R.string.server_api_key_help))
+                    }
+                    ServerKind.LISEUR_SYNC -> {
+                        SegmentedChoiceRow(Modifier.fillMaxWidth()) {
+                            LiseurSyncSignIn.entries.forEachIndexed { index, way ->
+                                Segment(
+                                    index,
+                                    LiseurSyncSignIn.entries.size,
+                                    selected = signIn == way,
+                                    enabled = !busy,
+                                    onClick = { signIn = way },
+                                ) {
+                                    Text(
+                                        stringResource(
+                                            when (way) {
+                                                LiseurSyncSignIn.PASSWORD -> R.string.liseur_sync_sign_in_password
+                                                LiseurSyncSignIn.TOKEN -> R.string.liseur_sync_sign_in_token
+                                            },
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        when (signIn) {
+                            LiseurSyncSignIn.PASSWORD -> {
+                                textField(username, { username = it }, R.string.server_username, false, ImeAction.Next)
+                                textField(password, { password = it }, R.string.server_password, true, ImeAction.Done)
+                            }
+                            LiseurSyncSignIn.TOKEN -> {
+                                textField(
+                                    deviceToken,
+                                    { deviceToken = it },
+                                    R.string.liseur_sync_token,
+                                    true,
+                                    ImeAction.Done,
                                 )
+                                FieldHelp(stringResource(R.string.liseur_sync_token_help))
                             }
                         }
                     }
-                    when (signIn) {
-                        LiseurSyncSignIn.PASSWORD -> {
-                            textField(username, { username = it }, R.string.server_username, false, ImeAction.Next)
-                            textField(password, { password = it }, R.string.server_password, true, ImeAction.Done)
-                        }
-                        LiseurSyncSignIn.TOKEN -> {
-                            textField(deviceToken, { deviceToken = it }, R.string.liseur_sync_token, true, ImeAction.Done)
-                            FieldHelp(stringResource(R.string.liseur_sync_token_help))
+                }
+                state.connectionFailure?.let { failure ->
+                    val error = failure.toUiError()
+                    Notice(stringResource(error.messageRes(kind)), NoticeTone.PROBLEM)
+                    if (error == AccountError.UNREACHABLE_TRY_HTTP) {
+                        TextButton(onClick = { confirmingHttp = true }, enabled = !busy) {
+                            Text(stringResource(R.string.server_try_http))
                         }
                     }
                 }
-            }
-            state.connectionFailure?.let { failure ->
-                val error = failure.toUiError()
-                Notice(stringResource(error.messageRes(kind)), NoticeTone.PROBLEM)
-                if (error == AccountError.UNREACHABLE_TRY_HTTP) {
-                    TextButton(onClick = { confirmingHttp = true }, enabled = !busy) {
-                        Text(stringResource(R.string.server_try_http))
+                Button(
+                    onClick = { asked(false) },
+                    enabled = ready,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (busy) {
+                        BusyIndicator(
+                            Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Text(stringResource(R.string.browse_sign_in))
                     }
                 }
-            }
-            Button(
-                onClick = { connect(false) },
-                enabled = ready,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                if (busy) {
-                    BusyIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                } else {
-                    Text(stringResource(R.string.browse_save_connection))
+            } else {
+                // The server answered, so what is left is naming this
+                // library and saying where its shelf begins.
+                SignedInCard(
+                    address = signedIn.resolvedAddress,
+                    username = signedIn.username,
+                    onChange = {
+                        model.signOut()
+                        displayName = ""
+                        startPath = ""
+                    },
+                    enabled = !busy,
+                )
+                OutlinedTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it },
+                    label = { Text(stringResource(R.string.browse_name_label)) },
+                    placeholder = { Text(stringResource(R.string.browse_rename_placeholder)) },
+                    singleLine = true,
+                    enabled = !busy,
+                    isError = displayName.isBlank(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FieldHelp(stringResource(R.string.browse_name_help))
+                if (signedIn.kind == ServerKind.WEBDAV) {
+                    OutlinedTextField(
+                        value = startPath,
+                        onValueChange = { startPath = it },
+                        label = { Text(stringResource(R.string.server_webdav_start_folder)) },
+                        placeholder = { Text("电子书") },
+                        singleLine = true,
+                        enabled = !busy,
+                        trailingIcon = {
+                            IconButton(onClick = { pickingFolder = true }, enabled = !busy) {
+                                Icon(
+                                    Icons.Outlined.FolderOpen,
+                                    contentDescription = stringResource(R.string.webdav_picker_open),
+                                )
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Done,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FieldHelp(stringResource(R.string.server_webdav_start_folder_help))
+                }
+                state.connectionFailure?.let { failure ->
+                    Notice(
+                        stringResource(failure.toUiError().messageRes(signedIn.kind)),
+                        NoticeTone.PROBLEM,
+                    )
+                }
+                Button(
+                    onClick = { model.save(displayName, startPath) },
+                    enabled = named,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (busy) {
+                        BusyIndicator(
+                            Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Text(stringResource(R.string.browse_save_connection))
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+/**
+ * What the sign-in found, and the way back to the address.
+ *
+ * Shown instead of the fields rather than above them: once a share has
+ * answered, the address and the password are no longer the question,
+ * and leaving them editable would let a save name one server while the
+ * fields show another.
+ */
+@Composable
+private fun SignedInCard(address: String, username: String, onChange: () -> Unit, enabled: Boolean) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = { Icon(Icons.Outlined.Check, contentDescription = null) },
+            headlineContent = { Text(browseCatalogName(address), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            supportingContent = {
+                Text(
+                    if (username.isBlank()) {
+                        stringResource(R.string.browse_signed_in_anonymous)
+                    } else {
+                        stringResource(R.string.browse_signed_in_as, username)
+                    },
+                )
+            },
+            trailingContent = {
+                TextButton(onClick = onChange, enabled = enabled) {
+                    Text(stringResource(R.string.browse_sign_in_change))
+                }
+            },
+        )
     }
 }
 
@@ -792,9 +1000,6 @@ private fun FreeCatalogRow(
 private fun freeCatalogName(preset: FreeCatalog): String = stringResource(
     when (preset) {
         FreeCatalog.GUTENBERG -> R.string.browse_gutenberg_name
-        FreeCatalog.TEXTOS_INFO -> R.string.browse_textos_name
-        FreeCatalog.MANYBOOKS -> R.string.browse_manybooks_name
-        FreeCatalog.GALLICA -> R.string.browse_gallica_name
     },
 )
 
@@ -802,17 +1007,11 @@ private fun freeCatalogName(preset: FreeCatalog): String = stringResource(
 private fun freeCatalogDetail(preset: FreeCatalog): String = stringResource(
     when (preset) {
         FreeCatalog.GUTENBERG -> R.string.browse_gutenberg_detail
-        FreeCatalog.TEXTOS_INFO -> R.string.browse_textos_detail
-        FreeCatalog.MANYBOOKS -> R.string.browse_manybooks_detail
-        FreeCatalog.GALLICA -> R.string.browse_gallica_detail
     },
 )
 
 private fun freeCatalogIcon(preset: FreeCatalog): ImageVector = when (preset) {
     FreeCatalog.GUTENBERG -> Icons.Outlined.AutoStories
-    FreeCatalog.TEXTOS_INFO -> Icons.Outlined.MenuBook
-    FreeCatalog.MANYBOOKS -> Icons.Outlined.LibraryBooks
-    FreeCatalog.GALLICA -> Icons.Outlined.AccountBalance
 }
 
 @Composable
@@ -1372,14 +1571,19 @@ private fun RemoteBookTile(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = book.author ?: stringResource(R.string.browse_unknown_author),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            // A source that knows no author says so by saying nothing: a
+            // column of "Unknown author" under every tile of a shared
+            // folder is noise, not information.
+            book.author?.takeIf { it.isNotBlank() }?.let { author ->
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = author,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1486,11 +1690,13 @@ private fun BookDetailSheet(book: RemoteBook, state: BrowseLibrariesState, model
                 BookCover(preview, Modifier.width(112.dp).aspectRatio(2f / 3f))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                     Text(preview.displayTitle, style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        book.author ?: stringResource(R.string.browse_unknown_author),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    book.author?.takeIf { it.isNotBlank() }?.let { author ->
+                        Text(
+                            text = author,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     SeriesLine(preview)
                     DownloadFormats.sizeOf(chosenFormat, book.sizeBytes)?.let {
                         Text(

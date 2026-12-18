@@ -44,18 +44,20 @@ class FreeCatalogTest {
         val identities = FreeCatalog.entries.map { FreeCatalog.identity(it.address) }
         assertEquals(FreeCatalog.entries.size, identities.filterNotNull().distinct().size)
         assertTrue(FreeCatalog.entries.all { it.address.startsWith("https://") })
-        assertEquals(StarterCatalog.BROWSE_URL, FreeCatalog.GUTENBERG.address)
+        // The free catalog opens on the books in Chinese, not on the root
+        // feed whose first three entries are Popular, Latest and Random.
+        assertEquals(StarterCatalog.CHINESE_URL, FreeCatalog.GUTENBERG.address)
     }
 
     @Test
     fun `a saved catalog is matched whatever spelling answered the probe`() {
         listOf(
-            "https://www.textos.info/catalogo.atom",
-            "https://textos.info/catalogo.atom/",
-            "http://TEXTOS.info/catalogo.atom",
+            "https://www.gutenberg.org/ebooks/search.opds/?query=l.zh&sort_order=downloads",
+            "https://gutenberg.org/ebooks/search.opds?query=l.zh&sort_order=downloads",
+            "http://GUTENBERG.org/ebooks/search.opds?query=l.zh&sort_order=downloads",
         ).forEach { address ->
             assertEquals(
-                FreeCatalog.TEXTOS_INFO,
+                FreeCatalog.GUTENBERG,
                 FreeCatalog.of(server(address)),
             )
         }
@@ -63,16 +65,15 @@ class FreeCatalogTest {
 
     @Test
     fun `another path on the same host is another catalog`() {
-        val gutenbergShelf = StarterCatalog.Category.POPULAR.url
-        assertNull(FreeCatalog.of(server(gutenbergShelf)))
-        assertEquals(FreeCatalog.GUTENBERG, FreeCatalog.of(server(StarterCatalog.BROWSE_URL)))
-        assertEquals(FreeCatalog.MANYBOOKS, FreeCatalog.of(server("https://manybooks.net/opds")))
+        assertNull(FreeCatalog.of(server(StarterCatalog.BROWSE_URL)))
+        assertNull(FreeCatalog.of(server(StarterCatalog.Category.POPULAR.url)))
+        assertEquals(FreeCatalog.GUTENBERG, FreeCatalog.of(server(StarterCatalog.CHINESE_URL)))
     }
 
     @Test
     fun `only a custom OPDS connection can be a preset`() {
-        assertNull(FreeCatalog.of(server(FreeCatalog.MANYBOOKS.address, ServerKind.CALIBRE)))
+        assertNull(FreeCatalog.of(server(FreeCatalog.GUTENBERG.address, ServerKind.CALIBRE)))
         assertNull(FreeCatalog.of(server(null)))
-        assertFalse(FreeCatalog.MANYBOOKS.matches(server("https://example.org/opds")))
+        assertFalse(FreeCatalog.GUTENBERG.matches(server("https://example.org/opds")))
     }
 }

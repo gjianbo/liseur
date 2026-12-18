@@ -1378,10 +1378,9 @@
     <string name="server_sync_off_bookorbit">Las posiciones de lectura no se sincronizan con BookOrbit.</string>
     <string name="browse_libraries">Explorar bibliotecas remotas</string>
     <string name="browse_add_connection">Añadir un catálogo</string>
-    <string name="browse_save_connection">Guardar y explorar</string>
+    <string name="browse_save_connection">Guardar</string>
     <string name="browse_add_category">Añadir esta categoría</string>
     <string name="browse_already_added">Ya está en tu biblioteca</string>
-    <string name="browse_unknown_author">Autor desconocido</string>
     <string name="browse_confirm_title">¿Añadir libros a tu biblioteca?</string>
     <string name="browse_download_size">Tamaño de descarga: %1$s</string>
     <string name="browse_add_download">Añadir y descargar</string>
@@ -1401,16 +1400,13 @@
     </plurals>
     <string name="browse_title">Bibliotecas remotas</string>
     <string name="browse_empty">Aún no hay catálogos guardados</string>
-    <string name="browse_empty_detail">Guarda un catálogo de calibre-web, Komga, BookOrbit, liseur-sync u OPDS para explorarlo y elegir libros para descargar. Las posiciones de lectura no se sincronizan con estos catálogos.</string>
+    <string name="browse_empty_detail">Añade una biblioteca para explorarla y elegir libros que descargar. Sirven un recurso WebDAV, calibre-web, Komga, BookOrbit y los catálogos OPDS.</string>
     <string name="browse_gutenberg_languages">Idiomas</string>
     <string name="browse_gutenberg_categories">Categorías</string>
-    <string name="browse_gutenberg_detail">Clásicos libres de derechos, gratis.</string>
+    <string name="browse_gutenberg_detail">Clásicos libres de derechos, abriendo en los libros en chino.</string>
     <string name="browse_free_books">Explorar libros gratis</string>
     <string name="browse_free_books_detail">Libros gratis de catálogos públicos. Sin cuenta.</string>
     <string name="browse_free_no_account">Sin cuenta.</string>
-    <string name="browse_textos_detail">Libros en español, gratis para leer.</string>
-    <string name="browse_manybooks_detail">Ebooks gratis de muchos géneros, de autores independientes.</string>
-    <string name="browse_gallica_detail">EPUB en francés de la Biblioteca Nacional de Francia.</string>
     <string name="browse_download_on_website">Descarga este libro desde el sitio web.</string>
     <string name="browse_open_browser">Abrir en el navegador</string>
     <string name="browse_catalog_unavailable">El catálogo no está disponible en este momento.</string>
@@ -1423,7 +1419,7 @@
     <string name="browse_refresh">Actualizar</string>
     <string name="browse_section_collections">Colecciones</string>
     <string name="browse_section_books">Libros</string>
-    <string name="browse_section_empty">No hay nada en esta sección.</string>
+    <string name="browse_section_empty">Aquí no hay nada.</string>
     <string name="browse_partial">Solo se pudo leer una parte de esta sección.</string>
     <string name="browse_select_all">Seleccionar todo</string>
     <string name="browse_clear_selection">Borrar selección</string>
@@ -2530,4 +2526,44 @@
     <string name="spotify_playing">Se inició la reproducción en tu dispositivo activo de %1$s.</string>
     <string name="spotify_aligned">Posiciones alineadas.</string>
     <string name="spotify_align_confirm">¿Vincular el %1$d %% del EPUB con %2$s en %3$s en %4$s?</string>
+    <string name="server_tagline_webdav">Una carpeta en tu NAS o en un disco en la nube.</string>
+    <string name="server_link_webdav">Qué es WebDAV</string>
+    <string name="server_webdav_credentials_help">Deja ambos campos vacíos si el recurso compartido está abierto a todos.</string>
+    <string name="server_webdav_storage_note">La contraseña se guarda en este dispositivo y firma cada petición; WebDAV no tiene sesión por la que cambiarla.</string>
+    <string name="server_no_download_right_webdav">Este recurso compartido no permite descargas.</string>
+    <string name="server_error_not_webdav">Esa dirección no respondió como WebDAV.</string>
+    <string name="zidian_title">Diccionario chino</string>
+    <string name="zidian_detail">Definiciones en chino para palabras chinas, se descarga una vez</string>
+    <string name="zidian_downloading">Descargando %1$s de %2$s</string>
+    <string name="zidian_downloading_unknown">Descargando %1$s</string>
+    <string name="zidian_verifying">Comprobando la descarga…</string>
+    <string name="zidian_installing">Instalando…</string>
+    <string name="zidian_installed">Instalado · %1$s</string>
+    <string name="zidian_error">No se pudo descargar el diccionario</string>
+    <string name="zidian_remove">Quitar</string>
+    <string name="zidian_remove_title">¿Quitar el diccionario chino?</string>
+    <string name="zidian_remove_body">Se puede volver a descargar en cualquier momento.</string>
+    <string name="server_error_folder_missing">Esa carpeta no está en este recurso compartido.</string>
+    <string name="browse_connect_webdav">Conectar un recurso WebDAV</string>
+    <string name="server_webdav_start_folder">Carpeta inicial</string>
+    <string name="server_webdav_start_folder_help">Opcional. Déjalo vacío para empezar en la dirección de arriba, o elige una carpeta del recurso.</string>
+
+    <string name="browse_rename">Cambiar nombre</string>
+    <string name="browse_rename_title">Pon un nombre a esta biblioteca</string>
+    <string name="browse_rename_field">Nombre</string>
+    <string name="browse_rename_placeholder">Recurso Estudio A</string>
+    <string name="webdav_picker_title">Elegir una carpeta</string>
+    <string name="webdav_picker_root">Raíz del recurso</string>
+    <string name="webdav_picker_up">Carpeta superior</string>
+    <string name="webdav_picker_empty">Aquí no hay carpetas</string>
+    <string name="webdav_picker_failed">No se pudo leer esta carpeta</string>
+    <string name="webdav_picker_use">Usar esta carpeta</string>
+    <string name="webdav_picker_open">Elegir carpeta</string>
+
+    <string name="browse_sign_in">Conectar</string>
+    <string name="browse_sign_in_change">Cambiar</string>
+    <string name="browse_name_label">Nombre de la biblioteca</string>
+    <string name="browse_name_help">Se muestra en la lista de bibliotecas. Dos recursos en un mismo servidor necesitan dos nombres.</string>
+    <string name="browse_signed_in_as">Sesión iniciada como %1$s</string>
+    <string name="browse_signed_in_anonymous">Sesión iniciada como invitado</string>
 </resources>

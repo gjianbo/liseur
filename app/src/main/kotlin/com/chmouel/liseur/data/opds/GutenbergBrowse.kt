@@ -12,7 +12,19 @@ internal object GutenbergBrowse {
     private const val LANGUAGE_PREFIX = "gutenberg:language:"
     private const val SHELF_PREFIX = "gutenberg:shelf:"
 
-    fun isRoot(server: RemoteServer): Boolean = FreeCatalog.GUTENBERG.matches(server)
+    /**
+     * Whether [server] is a Gutenberg catalog this adds folders to.
+     *
+     * The preset opens on the Chinese shelf, and a connection saved by
+     * an earlier version points at the root feed instead; both are the
+     * same catalog to a reader, so both get the language and topic
+     * folders. Another feed on the same host is a shelf, not the root.
+     */
+    fun isRoot(server: RemoteServer): Boolean =
+        FreeCatalog.GUTENBERG.matches(server) || savedRoot(server) == FreeCatalog.identity(StarterCatalog.BROWSE_URL)
+
+    private fun savedRoot(server: RemoteServer): String? =
+        server.catalogUrl?.takeIf { server.kind == ServerKind.CUSTOM }?.let(FreeCatalog::identity)
 
     /** A main connection made by the old "Start with free books" shelf, before it opened this catalog instead. */
     fun isStarterShelf(server: RemoteServer): Boolean =
@@ -31,7 +43,7 @@ internal object GutenbergBrowse {
         LANGUAGES -> BrowseListing(categories = StarterCatalog.OFFERED_LANGUAGES.map { code ->
             BrowseCategory("$LANGUAGE_PREFIX$code", code)
         })
-        CATEGORIES -> shelves(StarterCatalog.DEFAULT_LANGUAGE)
+        CATEGORIES -> shelves(StarterCatalog.PREFERRED_LANGUAGE)
         else -> languageCode(id)?.let(::shelves)
     }
 

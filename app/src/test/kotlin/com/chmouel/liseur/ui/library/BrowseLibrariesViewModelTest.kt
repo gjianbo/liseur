@@ -58,6 +58,9 @@ class BrowseLibrariesViewModelTest {
     private lateinit var models: ViewModelStore
     private var modelCount = 0
 
+    /** One share, two logins: the case a name and an account key both exist for. */
+    private val SHARED_ADDRESS = "https://nas.local:5005/dav"
+
     @Before
     fun open() {
         val context = ApplicationProvider.getApplicationContext<android.app.Application>()
@@ -147,11 +150,11 @@ class BrowseLibrariesViewModelTest {
 
     @Test
     fun `a catalog already saved is reopened instead of probed again`() = withMain {
-        db.remoteServerDao().upsert(saved(FreeCatalog.MANYBOOKS.address))
+        db.remoteServerDao().upsert(saved(FreeCatalog.GUTENBERG.address))
         val model = model()
         ready(model)
         model.openFreeCatalogs()
-        model.connectPreset(FreeCatalog.MANYBOOKS)
+        model.connectPreset(FreeCatalog.GUTENBERG)
         runCurrent()
 
         assertEquals(0, setup.calls)
@@ -185,7 +188,6 @@ class BrowseLibrariesViewModelTest {
         model.connectPreset(FreeCatalog.GUTENBERG)
         runCurrent()
         model.connectPreset(FreeCatalog.GUTENBERG)
-        model.connectPreset(FreeCatalog.TEXTOS_INFO)
         setup.gate?.complete(Unit)
         model.state.first { it.serverId != null }
 
@@ -195,27 +197,45 @@ class BrowseLibrariesViewModelTest {
     }
 
     @Test
+    fun `adding a library leaves the reader on the list, not inside it`() = withMain {
+        val model = model()
+        ready(model)
+        // Custom is the kind the fake setup answers for; where the
+        // library is does not change where the reader lands.
+        model.openForm(ServerKind.CUSTOM)
+        model.signIn(ServerKind.CUSTOM, FreeCatalog.GUTENBERG.address, "", "", "", "", false)
+        model.state.first { it.signedIn != null }
+        model.save("A share", "")
+        model.state.first { !it.connecting }
+
+        // Adding a source and picking a book from it are two decisions.
+        assertNull(model.state.value.serverId)
+        assertFalse(model.state.value.formOpen)
+        assertEquals(1, db.remoteServerDao().browseServers().size)
+    }
+
+    @Test
     fun `a failed catalog keeps the chooser open and retries in place`() = withMain {
         setup.result = SetupResult.Failure(SetupFailure.Unreachable("No answer", httpMayWork = false))
         val model = model()
         ready(model)
         model.openFreeCatalogs()
-        model.connectPreset(FreeCatalog.TEXTOS_INFO)
+        model.connectPreset(FreeCatalog.GUTENBERG)
         runCurrent()
 
         assertTrue(model.state.value.chooserOpen)
-        assertEquals(FreeCatalog.TEXTOS_INFO, model.state.value.presetFailure)
+        assertEquals(FreeCatalog.GUTENBERG, model.state.value.presetFailure)
         assertNull(model.state.value.serverId)
         assertTrue(db.remoteServerDao().browseServers().isEmpty())
 
-        setup.result = SetupResult.Success(capabilities(FreeCatalog.TEXTOS_INFO.address))
-        model.connectPreset(FreeCatalog.TEXTOS_INFO)
+        setup.result = SetupResult.Success(capabilities(FreeCatalog.GUTENBERG.address))
+        model.connectPreset(FreeCatalog.GUTENBERG)
         model.state.first { it.serverId != null }
 
         assertFalse(model.state.value.chooserOpen)
         assertNull(model.state.value.presetFailure)
         val saved = db.remoteServerDao().browseServers().single()
-        assertEquals(FreeCatalog.TEXTOS_INFO.address, saved.catalogUrl)
+        assertEquals(FreeCatalog.GUTENBERG.address, saved.catalogUrl)
         assertEquals(saved.id, model.state.value.serverId)
     }
 
@@ -253,11 +273,11 @@ class BrowseLibrariesViewModelTest {
 
     @Test
     fun `a catalog left open earlier does not keep the library's chooser from leaving`() = withMain {
-        db.remoteServerDao().upsert(saved(FreeCatalog.MANYBOOKS.address))
+        db.remoteServerDao().upsert(saved(FreeCatalog.GUTENBERG.address))
         val model = model()
         ready(model)
         model.openFreeCatalogs()
-        model.connectPreset(FreeCatalog.MANYBOOKS)
+        model.connectPreset(FreeCatalog.GUTENBERG)
         runCurrent()
         assertEquals(2L, model.state.value.serverId)
         // The reader left the browser, which keeps the catalog it was on.
@@ -282,11 +302,11 @@ class BrowseLibrariesViewModelTest {
 
     @Test
     fun `picking a catalog from the library chooser does not leave the browser`() = withMain {
-        db.remoteServerDao().upsert(saved(FreeCatalog.GALLICA.address))
+        db.remoteServerDao().upsert(saved(FreeCatalog.GUTENBERG.address))
         val model = model()
         ready(model)
         model.openFreeCatalogs(fromLibrary = true)
-        model.connectPreset(FreeCatalog.GALLICA)
+        model.connectPreset(FreeCatalog.GUTENBERG)
         runCurrent()
 
         assertFalse(model.state.value.leaveForLibrary)
@@ -321,6 +341,129 @@ class BrowseLibrariesViewModelTest {
 
         assertTrue(model.back())
         assertFalse(model.state.value.formOpen)
+    }
+
+    @Test
+    fun `a refused sign-in saves nothing and asks for nothing else`() = withMain {
+        // A name and a start folder only mean something about a server
+        // that answered: asking for them first and saving afterwards
+        // would leave a row behind for every wrong password.
+        setup.result = SetupResult.Failure(SetupFailure.BadCredentials)
+        val model = model()
+        ready(model)
+        model.openForm(ServerKind.CUSTOM)
+        model.signIn(ServerKind.CUSTOM, SHARED_ADDRESS, "alice", "wrong", "", "", false)
+        model.state.first { !it.connecting }
+
+        assertEquals(SetupFailure.BadCredentials, model.state.value.connectionFailure)
+        assertNull(model.state.value.signedIn)
+        assertTrue(model.state.value.formOpen)
+        assertTrue(db.remoteServerDao().browseServers().isEmpty())
+        // Signed in once, asked once: a form that probed again on the way
+        // out would be telling the server twice that a password is wrong.
+        assertEquals(1, setup.calls)
+    }
+
+    @Test
+    fun `a name given while connecting is what the list shows, and can change`() = withMain {
+        setup.result = SetupResult.Success(capabilities(SHARED_ADDRESS))
+        val model = model()
+        ready(model)
+        model.openForm(ServerKind.CUSTOM)
+        model.signIn(ServerKind.CUSTOM, SHARED_ADDRESS, "", "", "", "", false)
+        model.state.first { it.signedIn != null }
+        model.save("Study share A", "")
+        model.state.first { !it.connecting }
+
+        val saved = db.remoteServerDao().browseServers().single()
+        assertEquals("Study share A", saved.displayName)
+
+        model.rename(saved.id, "  Study share B  ")
+        model.state.first { it.saved.single().displayName == "Study share B" }
+
+        // An emptied name goes back to the address rather than to a blank
+        // line in a list whose job is telling connections apart.
+        model.rename(saved.id, "   ")
+        model.state.first { it.saved.single().displayName == null }
+    }
+
+    @Test
+    fun `a second library at one address is added beside the first`() = withMain {
+        setup.result = SetupResult.Success(capabilities(SHARED_ADDRESS))
+        val model = model()
+        ready(model)
+        model.openForm(ServerKind.CUSTOM)
+        model.signIn(ServerKind.CUSTOM, SHARED_ADDRESS, "", "", "", "", false)
+        model.state.first { it.signedIn != null }
+        model.save("A", "")
+        model.state.first { !it.connecting }
+        // The same address again, under another name: a share is not an
+        // account, and the list holds one card per shelf, not per host.
+        model.signIn(ServerKind.CUSTOM, SHARED_ADDRESS, "", "", "", "", false)
+        model.state.first { it.signedIn != null }
+        model.save("B", "")
+        model.state.first { it.saved.size == 2 }
+
+        val saved = db.remoteServerDao().browseServers()
+        assertEquals(listOf("A", "B"), saved.map { it.displayName })
+        assertEquals(2, saved.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun `a save on its way is not abandoned by closing the form`() = withMain {
+        // The write may already have landed when the ✕ is pressed;
+        // cancelling it then leaves either a library nobody saw being
+        // added or a request whose answer is thrown away.
+        setup.result = SetupResult.Success(capabilities(SHARED_ADDRESS))
+        val model = model()
+        ready(model)
+        model.openForm(ServerKind.CUSTOM)
+        model.signIn(ServerKind.CUSTOM, SHARED_ADDRESS, "", "", "", "", false)
+        model.state.first { it.signedIn != null }
+
+        setup.gate = CompletableDeferred()
+        model.save("Study share A", "")
+        runCurrent()
+        model.closeForm()
+        assertTrue(model.state.value.formOpen)
+
+        setup.gate?.complete(Unit)
+        model.state.first { it.saved.isNotEmpty() }
+        assertFalse(model.state.value.formOpen)
+        assertEquals("Study share A", model.state.value.saved.single().displayName)
+    }
+
+    @Test
+    fun `a second sign-in while the first is still running asks nothing new`() = withMain {
+        setup.gate = CompletableDeferred()
+        val model = model()
+        ready(model)
+        model.openForm(ServerKind.CUSTOM)
+        model.signIn(ServerKind.CUSTOM, SHARED_ADDRESS, "", "", "", "", false)
+        runCurrent()
+        model.signIn(ServerKind.CUSTOM, SHARED_ADDRESS, "", "", "", "", false)
+        setup.gate?.complete(Unit)
+        model.state.first { it.signedIn != null }
+
+        assertEquals(1, setup.calls)
+    }
+
+    @Test
+    fun `renaming a library leaves its stored secret alone`() = withMain {
+        // The row holds a sealed password. Renaming is a column update,
+        // never a whole row written back from a copy that was read
+        // before the password changed; this pins that it stays so.
+        db.remoteServerDao().upsert(
+            saved(SHARED_ADDRESS).copy(username = "alice", passwordCipher = "sealed-old-password"),
+        )
+        val model = model()
+        ready(model)
+        model.rename(2L, "Study share A")
+        model.state.first { it.saved.single().displayName == "Study share A" }
+
+        val stored = db.remoteServerDao().get(2L)!!
+        assertEquals("sealed-old-password", stored.passwordCipher)
+        assertEquals("alice", stored.username)
     }
 
     private fun saved(address: String) = RemoteServer(

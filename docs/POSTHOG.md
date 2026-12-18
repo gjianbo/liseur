@@ -110,7 +110,7 @@ not people.
 
 Every event carries `distribution=play`. The
 `app_foregrounded` event also carries `server_type`, read from the connected account on
-every foreground: `calibre_web`, `komga`, `bookorbit`, `liseur_sync`, `google_drive` (active Drive sync), `custom`
+every foreground: `calibre_web`, `komga`, `bookorbit`, `liseur_sync`, `webdav`, `google_drive` (active Drive sync), `custom`
 (an OPDS catalog, a KOReader sync address or both) or `none` (no primary server
 connected; saved catalogs and local books do not count). `none` is a value
 rather than a missing property, so it can be counted; a report without one

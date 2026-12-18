@@ -155,6 +155,20 @@ class StarterCatalogTest {
     }
 
     @Test
+    fun `the preset shelf is the preferred language's most downloaded`() {
+        // The free catalog's address is written out as a constant, and
+        // this is what keeps it the same shelf the language and topic
+        // folders would build: drift here would open a different list
+        // than the one the reader is offered one tap away.
+        assertTrue(StarterCatalog.PREFERRED_LANGUAGE in StarterCatalog.SUPPORTED_LANGUAGES)
+        assertEquals(
+            StarterCatalog.Category.POPULAR.url(StarterCatalog.PREFERRED_LANGUAGE),
+            StarterCatalog.CHINESE_URL,
+        )
+        assertEquals(StarterCatalog.CHINESE_URL, normalised(StarterCatalog.CHINESE_URL))
+    }
+
+    @Test
     fun `every offered language names an address the catalog may walk`() {
         for (lang in StarterCatalog.OFFERED_LANGUAGES) {
             for (category in StarterCatalog.Category.entries) {

@@ -390,6 +390,72 @@ class RemoteAccountRepository(
      * and once one exists neither is needed again. Nothing writes the
      * password down.
      */
+    /**
+     * Connects a WebDAV share.
+     *
+     * The password signs every request, so unlike Komga's key it has to
+     * be kept — there is no session to trade it for. An empty pair is an
+     * anonymous share, which is what a read-only folder opened to the
+     * household is.
+     */
+    suspend fun connectWebdav(
+        url: String,
+        username: String,
+        password: String,
+        allowHttp: Boolean = false,
+        /**
+         * The folder under [url] the shelf starts in, empty for the
+         * address itself. Kept as the account's catalog address, so the
+         * share stays one account however the start folder moves.
+         */
+        startPath: String = "",
+        /**
+         * Run once the server has answered and before the account is
+         * written, for work that has to stop before the account it runs
+         * against is retired. Never run when the probe fails, so a
+         * mistyped address costs nothing.
+         */
+        beforePublish: suspend () -> Unit = {},
+    ): SetupResult = connect(
+        kind = ServerKind.WEBDAV,
+        url = url,
+        credentials = if (username.isBlank() && password.isBlank()) {
+            RemoteCredentials.Anonymous
+        } else {
+            RemoteCredentials.Basic(username, password)
+        },
+        allowHttp = allowHttp,
+        beforePublish = beforePublish,
+        startPath = startPath,
+    )
+
+    /**
+     * The folders inside [path] of the share being connected, so the
+     * account form offers a start folder instead of asking for one typed
+     * from memory.
+     *
+     * The same contract the saved-library form uses: only a kind whose
+     * setup client can list folders answers, and every other kind — or a
+     * server that refuses — answers an empty list rather than a failure,
+     * because a folder nobody can list is a folder the reader types.
+     */
+    suspend fun folders(
+        kind: ServerKind,
+        address: String,
+        path: String,
+        username: String,
+        password: String,
+        allowHttp: Boolean = false,
+    ): List<String> {
+        val picker = (setups[kind] as? FolderPicker) ?: return emptyList()
+        val credentials = if (username.isBlank() && password.isBlank()) {
+            RemoteCredentials.Anonymous
+        } else {
+            RemoteCredentials.Basic(username.trim(), password)
+        }
+        return picker.folders(address, path, credentials, allowHttp)
+    }
+
     suspend fun connectLiseurSync(
         url: String,
         username: String,
@@ -640,6 +706,8 @@ class RemoteAccountRepository(
         credentials: RemoteCredentials,
         allowHttp: Boolean,
         beforePublish: suspend () -> Unit = {},
+        /** Where the shelf starts, for the kinds a reader can point. */
+        startPath: String = "",
     ): SetupResult {
         val setup = setups[kind] ?: return SetupResult.Failure(SetupFailure.WrongServer)
         // What the stored account of the same kind knew about itself.
@@ -656,7 +724,13 @@ class RemoteAccountRepository(
                     refreshToken = it.orbitRefreshCipher?.let(CredentialCipher::decrypt),
                 )
             }
-        val result = if (prior != null) {
+        val result = if (setup is StartDirectory) {
+            // Asked of the setup rather than of the kind: a share is the
+            // one account with somewhere to start, and a reader who
+            // moves that folder is correcting the connection rather than
+            // signing in again.
+            setup.connectAt(url, startPath, credentials, allowHttp)
+        } else if (prior != null) {
             setup.reconnect(url, credentials, allowHttp, prior)
         } else {
             setup.connect(url, credentials, allowHttp)

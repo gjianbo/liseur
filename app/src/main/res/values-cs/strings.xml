@@ -1522,10 +1522,9 @@
     <string name="server_sync_off_bookorbit">Pozice čtení se s BookOrbit nesynchronizují.</string>
     <string name="browse_libraries">Procházet vzdálené knihovny</string>
     <string name="browse_add_connection">Přidat katalog</string>
-    <string name="browse_save_connection">Uložit a procházet</string>
+    <string name="browse_save_connection">Uložit</string>
     <string name="browse_add_category">Přidat tuto kategorii</string>
     <string name="browse_already_added">Už je v knihovně</string>
-    <string name="browse_unknown_author">Neznámý autor</string>
     <string name="browse_confirm_title">Přidat knihy do knihovny?</string>
     <string name="browse_download_size">Velikost stažení: %1$s</string>
     <string name="browse_add_download">Přidat a stáhnout</string>
@@ -1549,16 +1548,13 @@
     </plurals>
     <string name="browse_title">Vzdálené knihovny</string>
     <string name="browse_empty">Zatím nejsou uloženy žádné katalogy</string>
-    <string name="browse_empty_detail">Ulož si katalog calibre-web, Komga, BookOrbit, liseur-sync nebo OPDS a procházej jeho knihy ke stažení. Pozice čtení se s těmito katalogy nesynchronizují.</string>
+    <string name="browse_empty_detail">Přidejte knihovnu, procházejte ji a vybírejte knihy ke stažení. Funguje sdílení WebDAV, calibre-web, Komga, BookOrbit i katalog OPDS.</string>
     <string name="browse_gutenberg_languages">Jazyky</string>
     <string name="browse_gutenberg_categories">Kategorie</string>
-    <string name="browse_gutenberg_detail">Klasická díla bez autorských omezení, zdarma a bez nutnosti účtu.</string>
+    <string name="browse_gutenberg_detail">Volně dostupná klasická díla, otevře se na čínských knihách.</string>
     <string name="browse_free_books">Procházet knihy zdarma</string>
     <string name="browse_free_books_detail">Knihy zdarma z veřejných katalogů. Bez nutnosti účtu.</string>
     <string name="browse_free_no_account">Není potřeba žádný účet.</string>
-    <string name="browse_textos_detail">Knihy ve španělštině ke čtení zdarma.</string>
-    <string name="browse_manybooks_detail">E-knihy zdarma v mnoha žánrech od nezávislých autorů.</string>
-    <string name="browse_gallica_detail">Francouzské EPUB z Francouzské národní knihovny.</string>
     <string name="browse_download_on_website">Stáhněte si tuto knihu z webu.</string>
     <string name="browse_open_browser">Otevřít v prohlížeči</string>
     <string name="browse_catalog_unavailable">Katalog je momentálně nedostupný.</string>
@@ -1571,7 +1567,7 @@
     <string name="browse_refresh">Obnovit</string>
     <string name="browse_section_collections">Sbírky</string>
     <string name="browse_section_books">Knihy</string>
-    <string name="browse_section_empty">V této části nic není.</string>
+    <string name="browse_section_empty">Tady nic není.</string>
     <string name="browse_partial">Podařilo se načíst jen část této sekce.</string>
     <string name="browse_select_all">Vybrat vše</string>
     <string name="browse_clear_selection">Zrušit výběr</string>
@@ -2730,4 +2726,44 @@
     <string name="spotify_playing">Přehrávání bylo spuštěno na aktivním zařízení služby %1$s.</string>
     <string name="spotify_aligned">Pozice byly sladěny.</string>
     <string name="spotify_align_confirm">Propojit pozici %1$d %% v EPUBu s kapitolou %2$s v čase %3$s ve službě %4$s?</string>
+    <string name="server_tagline_webdav">Složka na vašem NAS nebo v cloudovém úložišti.</string>
+    <string name="server_link_webdav">Co je WebDAV</string>
+    <string name="server_webdav_credentials_help">Nechte obě pole prázdná, pokud je sdílení otevřené všem.</string>
+    <string name="server_webdav_storage_note">Heslo se ukládá v tomto zařízení a podepisuje každý požadavek; WebDAV nemá relaci, za kterou by se dalo vyměnit.</string>
+    <string name="server_no_download_right_webdav">Toto sdílení nepovoluje stahování.</string>
+    <string name="server_error_not_webdav">Tato adresa neodpověděla jako WebDAV.</string>
+    <string name="zidian_title">Čínský slovník</string>
+    <string name="zidian_detail">Čínské výklady čínských slov, stáhne se jednou</string>
+    <string name="zidian_downloading">Stahování %1$s z %2$s</string>
+    <string name="zidian_downloading_unknown">Stahování %1$s</string>
+    <string name="zidian_verifying">Kontrola staženého souboru…</string>
+    <string name="zidian_installing">Instalace…</string>
+    <string name="zidian_installed">Nainstalováno · %1$s</string>
+    <string name="zidian_error">Slovník se nepodařilo stáhnout</string>
+    <string name="zidian_remove">Odebrat</string>
+    <string name="zidian_remove_title">Odebrat čínský slovník?</string>
+    <string name="zidian_remove_body">Lze jej kdykoli stáhnout znovu.</string>
+    <string name="server_error_folder_missing">Tato složka na tomto sdílení není.</string>
+    <string name="browse_connect_webdav">Připojit sdílení WebDAV</string>
+    <string name="server_webdav_start_folder">Počáteční složka</string>
+    <string name="server_webdav_start_folder_help">Volitelné. Ponechte prázdné pro začátek na adrese výše, nebo vyberte složku ze sdílení.</string>
+
+    <string name="browse_rename">Přejmenovat</string>
+    <string name="browse_rename_title">Pojmenovat tuto knihovnu</string>
+    <string name="browse_rename_field">Název</string>
+    <string name="browse_rename_placeholder">Sdílená složka A</string>
+    <string name="webdav_picker_title">Vybrat složku</string>
+    <string name="webdav_picker_root">Kořen sdílení</string>
+    <string name="webdav_picker_up">Nadřazená složka</string>
+    <string name="webdav_picker_empty">Nejsou tu žádné složky</string>
+    <string name="webdav_picker_failed">Tuto složku nelze přečíst</string>
+    <string name="webdav_picker_use">Použít tuto složku</string>
+    <string name="webdav_picker_open">Vybrat složku</string>
+
+    <string name="browse_sign_in">Připojit</string>
+    <string name="browse_sign_in_change">Změnit</string>
+    <string name="browse_name_label">Název knihovny</string>
+    <string name="browse_name_help">Zobrazuje se v seznamu knihoven. Dvě sdílení na jednom serveru potřebují dva názvy.</string>
+    <string name="browse_signed_in_as">Přihlášen jako %1$s</string>
+    <string name="browse_signed_in_anonymous">Přihlášen jako host</string>
 </resources>

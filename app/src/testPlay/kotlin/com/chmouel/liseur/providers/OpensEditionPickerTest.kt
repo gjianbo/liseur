@@ -188,6 +188,7 @@ class OpensEditionPickerTest {
                 com.chmouel.liseur.ui.settings.ServerProviderChoice.Remote(com.chmouel.liseur.data.remote.ServerKind.LISEUR_SYNC),
                 com.chmouel.liseur.ui.settings.ServerProviderChoice.Remote(com.chmouel.liseur.data.remote.ServerKind.CALIBRE),
                 com.chmouel.liseur.ui.settings.ServerProviderChoice.Remote(com.chmouel.liseur.data.remote.ServerKind.KOMGA),
+                com.chmouel.liseur.ui.settings.ServerProviderChoice.Remote(com.chmouel.liseur.data.remote.ServerKind.WEBDAV),
                 com.chmouel.liseur.ui.settings.ServerProviderChoice.Remote(com.chmouel.liseur.data.remote.ServerKind.CUSTOM),
             ),
             choices,

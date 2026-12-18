@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDownload
@@ -130,6 +131,7 @@ import com.chmouel.liseur.ui.LocalEInk
 import com.chmouel.liseur.ui.Segment
 import com.chmouel.liseur.ui.SegmentedChoiceRow
 import com.chmouel.liseur.ui.contentWidthCap
+import com.chmouel.liseur.ui.library.WebdavFolderPickerDialog
 import com.chmouel.liseur.ui.messageRes
 import com.chmouel.liseur.ui.windowWidth
 
@@ -146,6 +148,10 @@ fun ServerAccountScreen(
     onUsernameChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     onApiKeyChange: (String) -> Unit,
+    /** Where a WebDAV share's shelf begins; empty for the address itself. */
+    onStartPathChange: (String) -> Unit,
+    /** Lists the folders inside one path of the share being connected. */
+    listStartFolders: (suspend (String) -> Result<List<String>>)? = null,
     onLiseurSyncSignInChange: (LiseurSyncSignIn) -> Unit,
     onDeviceTokenChange: (String) -> Unit,
     onConnect: (Boolean) -> Unit,
@@ -374,6 +380,8 @@ fun ServerAccountScreen(
                                 onUsernameChange = onUsernameChange,
                                 onPasswordChange = onPasswordChange,
                                 onApiKeyChange = onApiKeyChange,
+                                onStartPathChange = onStartPathChange,
+                                listFolders = listStartFolders,
                                 onLiseurSyncSignInChange = onLiseurSyncSignInChange,
                                 onDeviceTokenChange = onDeviceTokenChange,
                                 onKosyncUrlChange = onKosyncUrlChange,
@@ -562,6 +570,7 @@ fun ServerAccountScreen(
                             } else {
                                 R.string.server_custom_storage_note
                             }
+                            ServerKind.WEBDAV -> R.string.server_webdav_storage_note
                         }
                         Text(
                             stringResource(secretNote),
@@ -894,6 +903,13 @@ private fun ConnectForm(
     onUsernameChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     onApiKeyChange: (String) -> Unit,
+    onStartPathChange: (String) -> Unit,
+    /**
+     * Reads the folders inside one path, for the start-folder picker.
+     * Null where nothing can answer, which hides the picker and leaves
+     * the field typed by hand.
+     */
+    listFolders: (suspend (String) -> Result<List<String>>)? = null,
     onLiseurSyncSignInChange: (LiseurSyncSignIn) -> Unit,
     onDeviceTokenChange: (String) -> Unit,
     /**
@@ -988,7 +1004,42 @@ private fun ConnectForm(
                 FieldHelp(stringResource(R.string.server_bookorbit_password_help))
             }
         }
-        ServerKind.CUSTOM -> {
+        ServerKind.CUSTOM, ServerKind.WEBDAV -> {
+            if (state.kind == ServerKind.WEBDAV) {
+                var pickingFolder by rememberSaveable { mutableStateOf(false) }
+                OutlinedTextField(
+                    value = state.startPath,
+                    onValueChange = onStartPathChange,
+                    label = { Text(stringResource(R.string.server_webdav_start_folder)) },
+                    placeholder = { Text("电子书") },
+                    singleLine = true,
+                    enabled = !state.connecting,
+                    trailingIcon = listFolders?.let { list ->
+                        {
+                            IconButton(
+                                onClick = { pickingFolder = true },
+                                enabled = !state.connecting && state.url.isNotBlank(),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.FolderOpen,
+                                    contentDescription = stringResource(R.string.webdav_picker_open),
+                                )
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (pickingFolder && listFolders != null) {
+                    WebdavFolderPickerDialog(
+                        startPath = state.startPath,
+                        listFolders = listFolders,
+                        onPick = { picked -> onStartPathChange(picked); pickingFolder = false },
+                        onDismiss = { pickingFolder = false },
+                    )
+                }
+                FieldHelp(stringResource(R.string.server_webdav_start_folder_help))
+            }
             OutlinedTextField(
                 value = state.username,
                 onValueChange = onUsernameChange,
@@ -1012,13 +1063,26 @@ private fun ConnectForm(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
-            FieldHelp(stringResource(R.string.server_custom_credentials_help))
+            FieldHelp(
+                stringResource(
+                    if (state.kind == ServerKind.WEBDAV) {
+                        R.string.server_webdav_credentials_help
+                    } else {
+                        R.string.server_custom_credentials_help
+                    },
+                ),
+            )
+            if (state.kind == ServerKind.WEBDAV) {
+                // A share has one address and nothing else to ask, so
+                // the failure belongs right under it.
+                ConnectError(state = state, onConnect = onConnect, prompt = prompt)
+            }
             // A two-address form needs each failure next to the address
             // that caused it. Left at the foot of the form, a catalog
             // refusal reads as a complaint about the sync server.
-            ConnectError(state = state, onConnect = onConnect, prompt = prompt)
+            if (state.kind != ServerKind.WEBDAV) ConnectError(state = state, onConnect = onConnect, prompt = prompt)
 
-            if (!addressOnly) {
+            if (!addressOnly && state.kind != ServerKind.WEBDAV) {
                 SectionLabel(stringResource(R.string.server_custom_kosync_section))
                 OutlinedTextField(
                     value = state.kosyncUrl,
@@ -1138,6 +1202,10 @@ private fun ConnectForm(
             // credentials are its own: a catalog may be open to anyone,
             // a sync server never is, and a half-filled pair is a typo
             // rather than a choice.
+            // One address, optional credentials, and half a pair is a
+            // typo rather than a choice.
+            ServerKind.WEBDAV -> state.url.isNotBlank() &&
+                state.username.isBlank() == state.password.isBlank()
             ServerKind.CUSTOM -> {
                 val catalogReady = state.url.isBlank() ||
                     state.username.isBlank() == state.password.isBlank()
@@ -1462,6 +1530,7 @@ private fun ConnectedCard(
                     ServerKind.LISEUR_SYNC -> R.string.server_no_download_right_liseur_sync
                     ServerKind.BOOKORBIT -> R.string.server_no_download_right_bookorbit
                     ServerKind.CUSTOM -> R.string.server_no_download_right_custom
+                    ServerKind.WEBDAV -> R.string.server_no_download_right_webdav
                 },
             ),
             tone = NoticeTone.PROBLEM,
@@ -2174,6 +2243,7 @@ internal fun AccountError.messageRes(kind: ServerKind): Int = when (this) {
         ServerKind.LISEUR_SYNC -> R.string.server_error_credentials_liseur_sync
         ServerKind.BOOKORBIT -> R.string.server_error_credentials_bookorbit
         ServerKind.CUSTOM -> R.string.server_error_credentials_custom
+        ServerKind.WEBDAV -> R.string.server_error_credentials
     }
     // Only a Custom catalog is ever connected to anonymously, so this
     // is the only kind that can reach here. The others keep their own
@@ -2188,7 +2258,9 @@ internal fun AccountError.messageRes(kind: ServerKind): Int = when (this) {
         ServerKind.LISEUR_SYNC -> R.string.server_error_not_liseur_sync
         ServerKind.BOOKORBIT -> R.string.server_error_not_bookorbit
         ServerKind.CUSTOM -> R.string.server_error_not_custom
+        ServerKind.WEBDAV -> R.string.server_error_not_webdav
     }
+    AccountError.FOLDER_MISSING -> R.string.server_error_folder_missing
     AccountError.UNREACHABLE -> R.string.server_error_unreachable
     AccountError.UNREACHABLE_TRY_HTTP -> R.string.server_error_https
     AccountError.INSECURE_TRANSPORT -> R.string.server_sync_insecure

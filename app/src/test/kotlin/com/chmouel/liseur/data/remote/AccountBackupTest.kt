@@ -37,6 +37,7 @@ class AccountBackupTest {
                 ServerKind.LISEUR_SYNC to null,
                 ServerKind.BOOKORBIT to RemoteCredentials.Bearer("access-token"),
                 ServerKind.CUSTOM to RemoteCredentials.Basic("reader", ""),
+                ServerKind.WEBDAV to RemoteCredentials.Basic("reader", ""),
             )
             backups.forEach { (kind, json) ->
                 assertFalse(json.toString().contains("cursor"))

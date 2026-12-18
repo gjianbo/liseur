@@ -46,6 +46,25 @@ object StarterCatalog {
         "https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads"
 
     /**
+     * The language this fork's readers arrive in.
+     *
+     * The free catalog opens on this shelf rather than on the English
+     * one, and the topic folder lists it: a Chinese reader who taps
+     * "Categories" should not find poetry in English.
+     */
+    const val PREFERRED_LANGUAGE = "zh"
+
+    /**
+     * The same catalog, counted down within [PREFERRED_LANGUAGE] only.
+     *
+     * Spelled out rather than built from [Category.POPULAR] so that a
+     * preset address stays a compile-time constant; `StarterCatalogTest`
+     * holds the two equal, so they cannot drift apart.
+     */
+    const val CHINESE_URL =
+        "https://www.gutenberg.org/ebooks/search.opds/?query=l.zh&sort_order=downloads"
+
+    /**
      * Gutenberg's root navigation feed, for saving as a browse catalog.
      *
      * Unlike a starter shelf, browsing wants the root: its Popular,

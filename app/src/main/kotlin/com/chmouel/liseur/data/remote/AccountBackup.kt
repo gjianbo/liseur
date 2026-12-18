@@ -77,7 +77,8 @@ internal object AccountBackup {
             ServerKind.KOMGA -> server.apiKeyCipher != null
             ServerKind.LISEUR_SYNC -> server.accountId == null && server.liseurTokenCipher == null
             ServerKind.BOOKORBIT -> server.orbitAccessCipher != null && server.orbitRefreshCipher != null
-            ServerKind.CUSTOM -> server.passwordCipher == null || server.username != null
+            ServerKind.CUSTOM, ServerKind.WEBDAV ->
+                server.passwordCipher == null || server.username != null
         })
         return server
     }

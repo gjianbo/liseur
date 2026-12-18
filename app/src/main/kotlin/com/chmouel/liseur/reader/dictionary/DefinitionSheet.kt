@@ -131,9 +131,11 @@ import com.chmouel.liseur.tts.VoiceLabel
 import com.chmouel.liseur.ui.LiseurModalBottomSheet
 import com.chmouel.liseur.ui.LocalEInk
 import com.chmouel.liseur.ui.contentWidthCap
+import com.chmouel.liseur.data.zidian.ZidianSource
 import com.chmouel.liseur.ui.settings.OfflineDictionaryPickerSheet
 import com.chmouel.liseur.ui.settings.dictionaryLanguageTitle
 import com.chmouel.liseur.ui.windowWidth
+import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -264,13 +266,36 @@ fun DefinitionSheet(
             }
         }.value
     }
+    // FORK(gjianbo/liseur): the downloaded Chinese-Chinese pack answers first; a miss here
+    // falls through to the StarDict packs and then to the network exactly as before.
+    val zidianResult = key(term, fallbackWords) {
+        produceState<Result<OfflineDictionary.Lookup?>?>(null) {
+            value = try {
+                ZidianSource.lookup(context, term, fallbackWords)?.let { Result.success(it) }
+            } catch (error: IOException) {
+                Result.failure(error)
+            }
+        }.value
+    }
+    val zidianSuggestions = key(term) {
+        produceState(emptyList<String>(), zidianResult) {
+            if (zidianResult?.getOrNull() != null) return@produceState
+            value = try {
+                ZidianSource.suggestions(context, term)
+            } catch (error: IOException) {
+                emptyList()
+            }
+        }.value
+    }
     var choosingOffline by rememberSaveable { mutableStateOf(false) }
     val offlineLookup = localResult?.getOrNull()
-    val offlineEntries = offlineLookup?.entries
-    val definitionPack = offlineLookup?.pack ?: offline
+    val offlineEntries = zidianResult?.getOrNull()?.entries ?: offlineLookup?.entries
+    val definitionPack = zidianResult?.getOrNull()?.pack ?: offlineLookup?.pack ?: offline
     // When an offline dictionary is active, only reach over the network if the
     // reader has online lookup enabled AND the offline pack had no entry for this word.
-    val useOnline = shouldUseOnlineLookup(offline != null, enabled, localResult)
+    val effectiveResult = zidianResult ?: localResult
+    val allSuggestions = (suggestions + zidianSuggestions).distinct().take(MAX_SUGGESTIONS)
+    val useOnline = shouldUseOnlineLookup(offline != null || zidianResult != null, enabled, effectiveResult)
 
     var state by remember(term, fallbackWords, languages, strictLanguage, enabled, baseUrl, useOnline) {
         mutableStateOf<DictionaryState>(
@@ -507,9 +532,9 @@ fun DefinitionSheet(
                                 } else {
                                     LookupResult(DictionaryState.NotFound, term) {}
                                 }
-                                if (suggestions.isNotEmpty() && state !is DictionaryState.Found) {
+                                if (allSuggestions.isNotEmpty() && state !is DictionaryState.Found) {
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        suggestions.forEach { suggestion ->
+                                        allSuggestions.forEach { suggestion ->
                                             AssistChip(
                                                 onClick = {
                                                     onLookupSuggestion(suggestion, offline.language.takeIf(String::isNotBlank))
