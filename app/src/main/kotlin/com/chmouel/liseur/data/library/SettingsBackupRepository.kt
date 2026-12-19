@@ -100,6 +100,15 @@ data class SettingsBackupProgress(
 internal data class BookArchiveLimits(
     val maxBookBytes: Long = SettingsBackupRepository.MAX_BOOK_BYTES,
     val maxBooksTotalBytes: Long = SettingsBackupRepository.MAX_BOOKS_TOTAL_BYTES,
+    /**
+     * How many book files an archive may hold.
+     *
+     * The write side passes this to both prepares and the read side prices every
+     * `books/` entry against it, so one value bounds the whole archive. A knob
+     * rather than a constant read in three places, so a test can make the count
+     * bind without writing two thousand books.
+     */
+    val maxBookFiles: Int = SettingsBackupRepository.MAX_BOOK_FILES,
     val usableSpace: (File) -> Long = { it.usableSpace },
 )
 
@@ -431,7 +440,7 @@ class SettingsBackupRepository internal constructor(
                         maxIndexBytes = MAX_BOOK_INDEX_BYTES,
                         maxBookBytes = bookLimits.maxBookBytes,
                         maxBooksTotalBytes = bookLimits.maxBooksTotalBytes,
-                        maxBookFiles = MAX_BOOK_FILES,
+                        maxBookFiles = bookLimits.maxBookFiles,
                     ) { done, total ->
                         onProgress(SettingsBackupProgress(SettingsBackupProgress.Phase.HASHING_BOOKS, done, total))
                     }
@@ -444,7 +453,7 @@ class SettingsBackupRepository internal constructor(
             // entry against a single limit, so two prepares each taking the
             // whole of it would write an archive it then refuses to read.
             val mdBytesLeft = (bookLimits.maxBooksTotalBytes - preparedBooks.bookBytes).coerceAtLeast(0L)
-            val mdFilesLeft = (MAX_BOOK_FILES - preparedBooks.entries.size).coerceAtLeast(0)
+            val mdFilesLeft = (bookLimits.maxBookFiles - preparedBooks.entries.size).coerceAtLeast(0)
 
             var preparedMdBooks = PreparedBooksResult()
             if (mdUrls.isNotEmpty() && markdown != null) {
@@ -1473,7 +1482,7 @@ class SettingsBackupRepository internal constructor(
                 return ArchiveResult.Error(SettingsBackupFailure.TOO_LARGE)
             }
             val bookEntryPaths = allSeenEntries.keys.filter { it.startsWith("books/") }
-            if (bookEntryPaths.size > MAX_BOOK_FILES) {
+            if (bookEntryPaths.size > bookLimits.maxBookFiles) {
                 return ArchiveResult.Error(SettingsBackupFailure.TOO_LARGE)
             }
 

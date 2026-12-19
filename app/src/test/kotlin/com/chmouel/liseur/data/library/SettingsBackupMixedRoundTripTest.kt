@@ -82,7 +82,11 @@ class SettingsBackupMixedRoundTripTest {
         md.close()
     }
 
-    private fun store(name: String) = PreferenceDataStoreFactory.create { folder.newFile(name) }
+    // A test may build more than one repository; a second DataStore over the
+    // same file is an IO error, so each store gets its own file.
+    private var stores = 0
+    private fun store(name: String) =
+        PreferenceDataStoreFactory.create { folder.newFile("${stores++}-$name") }
 
     private fun markdownBackup(): MdBackupRepository = MdBackupRepository(
         md,
@@ -355,6 +359,28 @@ class SettingsBackupMixedRoundTripTest {
         val zip = Uri.fromFile(File(folder.root, "over-budget.zip"))
 
         val exported = backup.exportTo(zip, bookUrls = setOf(epubUrl, MdShelfBridge.urlFor(bookId)))
+
+        assertEquals(SettingsBackupExportResult.Failed(SettingsBackupFailure.TOO_LARGE), exported)
+    }
+
+    /** The same shared budget, on the file count instead of the byte total. */
+    @Test
+    fun `the markdown files are only what the epub left of the file count`() = runTest {
+        val epubFile = seedEpub()
+        seedEpubRows(epubFile)
+        seedMarkdown()
+        val urls = setOf(epubUrl, MdShelfBridge.urlFor(bookId))
+        // Two slots for two books: the selection fits.
+        val roomy = repository(this, BookArchiveLimits(maxBookFiles = 2))
+        val fits = roomy.exportTo(Uri.fromFile(File(folder.root, "fits.zip")), bookUrls = urls)
+
+        assertTrue("export failed: $fits", fits is SettingsBackupExportResult.Exported)
+        assertEquals(1, (fits as SettingsBackupExportResult.Exported).mdBooks)
+
+        // One slot: the EPUB takes it, so the bundle has no file left and the
+        // archive would not be readable back against a limit of one.
+        val tight = repository(this, BookArchiveLimits(maxBookFiles = 1))
+        val exported = tight.exportTo(Uri.fromFile(File(folder.root, "over-count.zip")), bookUrls = urls)
 
         assertEquals(SettingsBackupExportResult.Failed(SettingsBackupFailure.TOO_LARGE), exported)
     }
