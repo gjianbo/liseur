@@ -437,6 +437,35 @@ answered. `BrowseConnectionScreen`, `SignedInCard` and the
 `state.saved.filterNot { FreeCatalog.of(it) != null }` list filter are
 part of the same row.
 
+### 19. A settings backup carries Markdown books
+
+A backup was EPUB-only: `books.json` listed EPUB files, `positions.json` held
+Readium locators, and `annotations.json` held `annotations` rows. A Markdown
+book's content, place and marks live in `mdbooks.db` and were not in any of
+them. ADR-0094 has the reasoning; this row is what a merge has to keep.
+
+| File | Where | Change |
+|---|---|---|
+| `SettingsBackupRepository.kt` | `prepareExportLocked()`, after the books are chosen | `bookUrls` splits into `epubUrls` / `mdUrls` on `MdShelfBridge.isMarkdownUrl`, each kind prepared by its own repository, and both record sets concatenated into the one `books.json` |
+| | `prepareExportLocked()`, before the Markdown prepare | the second prepare spends what the first left of `maxBooksTotalBytes` / `MAX_BOOK_FILES`, because a restore prices every entry against one limit |
+| | `bookCandidates()` | the EPUB candidates drop `md:` urls and the Markdown ones are appended |
+| | `planRestoreBooks()` | the restore plan counts both kinds, so the preview reports `bookCount` and `mdBookCount` separately |
+| | `writeExport()` / `readArchive()`, the restore branches | `books.restore()` takes the EPUB records, `markdown.restore()` the `kind == MARKDOWN` ones, and both `aliases` maps travel together to annotations, positions and sessions |
+| `AnnotationBackupRepository.kt` | `writeContents()` / `importContents()` | Markdown marks are appended to `annotations.json` and routed back to `md_note` / `md_bookmark` by the `md:` prefix |
+| `SettingsZipBackupUi.kt` | the saved-state keys | `PREPARED_MD_BOOKS` rides beside `PREPARED_BOOKS` so the confirm dialog can say how many of each kind the archive holds |
+
+**Why it cannot be undone piecewise.** A `books.json` that lists a Markdown
+book means the restore has to route it somewhere, so the split in `writeExport`
+and the `kind` branch in the restore are one change; and the two budgets are one
+change because two prepares each taking the whole allowance write an archive the
+restore then refuses (`TOO_LARGE`) after promising a successful export.
+
+**Check.** Select one EPUB and one Markdown book, create a backup: the file
+holds two `books/` entries, one `.epub` and one `.mdz`, and the restore on a
+wiped install brings back both, with each book's marks, place and sessions on
+the url it now has. Then a budget of exactly the EPUB's size must fail the
+export rather than write it.
+
 ### Additional registrations
 
 | Upstream file | Registration | Check after a merge |
