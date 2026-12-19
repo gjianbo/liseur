@@ -624,6 +624,14 @@ class AppContainer(
                     database.bookDao(),
                     libraryRepository::importBackupBook,
                 ),
+            // Fork: Markdown books travel as the reader's own bundle, because
+            // there is no file to copy. See docs/UPSTREAM_EDITS.md.
+            markdown =
+                com.chmouel.liseur.data.markdown.MdBackupRepository(
+                    mdDatabase,
+                    mdBundleExporter,
+                    mdImporter,
+                ),
             metadataOverrides =
                 com.chmouel.liseur.data.library.BookMetadataOverrideBackupRepository(
                     database.bookDao(),

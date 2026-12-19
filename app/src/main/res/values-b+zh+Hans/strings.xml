@@ -94,7 +94,7 @@
     </plurals>
     <string name="settings_backup_include_stats">包含阅读统计</string>
     <string name="settings_backup_include_books">包含图书文件</string>
-    <string name="settings_backup_include_books_detail">离线 EPUB 文件将以未加密形式放入备份。</string>
+    <string name="settings_backup_include_books_detail">离线书籍（EPUB 与 Markdown）将以未加密形式放入备份。</string>
     <string name="settings_backup_books_choose">选择图书</string>
     <plurals name="settings_backup_books_selected">
         <item quantity="other">已选 %1$d 本书，%2$s</item>
@@ -115,6 +115,15 @@
     </plurals>
     <plurals name="settings_backup_books_skipped">
         <item quantity="other">%1$d 本书无法读取，已略过。</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_count">
+        <item quantity="other">%1$d 本 Markdown 书</item>
+    </plurals>
+    <plurals name="settings_backup_exported_md_books">
+        <item quantity="other">已包含 %1$d 本 Markdown 书。</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_restored">
+        <item quantity="other">已向书架添加 %1$d 本 Markdown 书。</item>
     </plurals>
     <plurals name="settings_backup_exported_sessions">
         <item quantity="other">已包含 %1$d 条阅读记录。</item>

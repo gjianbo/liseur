@@ -1151,7 +1151,7 @@
     <string name="settings_backup_error_partial">Zálohu se podařilo obnovit jen zčásti.</string>
     <string name="settings_backup_include_stats">Zahrnout statistiky čtení</string>
     <string name="settings_backup_include_books">Zahrnout soubory knih</string>
-    <string name="settings_backup_include_books_detail">Offline soubory EPUB se uloží do zálohy nešifrovaně.</string>
+    <string name="settings_backup_include_books_detail">Offline knihy, EPUB i Markdown, se ukládají do zálohy nešifrovaně.</string>
     <string name="settings_backup_books_choose">Vybrat knihy</string>
     <plurals name="settings_backup_books_selected">
         <item quantity="one">Vybrána %1$d kniha, %2$s</item>
@@ -1181,6 +1181,24 @@
         <item quantity="few">%1$d knihy se nepodařilo přečíst a byly vynechány.</item>
         <item quantity="many">%1$d knihy se nepodařilo přečíst a bylo vynecháno.</item>
         <item quantity="other">%1$d knih se nepodařilo přečíst a bylo vynecháno.</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_count">
+        <item quantity="one">%1$d kniha Markdown</item>
+        <item quantity="few">%1$d knihy Markdown</item>
+        <item quantity="many">%1$d knih Markdown</item>
+        <item quantity="other">%1$d knih Markdown</item>
+    </plurals>
+    <plurals name="settings_backup_exported_md_books">
+        <item quantity="one">Přiložena %1$d kniha Markdown.</item>
+        <item quantity="few">Přiloženy %1$d knihy Markdown.</item>
+        <item quantity="many">Přiloženo %1$d knih Markdown.</item>
+        <item quantity="other">Přiloženo %1$d knih Markdown.</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_restored">
+        <item quantity="one">%1$d kniha Markdown přidána do knihovny.</item>
+        <item quantity="few">%1$d knihy Markdown přidány do knihovny.</item>
+        <item quantity="many">Do knihovny přidáno %1$d knih Markdown.</item>
+        <item quantity="other">Do knihovny přidáno %1$d knih Markdown.</item>
     </plurals>
     <plurals name="settings_backup_exported_sessions">
         <item quantity="one">Zahrnuta %1$d relace čtení.</item>

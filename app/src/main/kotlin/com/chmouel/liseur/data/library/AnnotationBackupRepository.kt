@@ -150,6 +150,32 @@ class AnnotationBackupRepository(
                     page = annotationDao.nextBackupPage(checkNotNull(lastBook), checkNotNull(lastId))
                 }
                 if (lastBook != null) writer.endArray().endObject()
+                // The settings backup reads this file for both readers: the
+                // Markdown marks live in mdbooks.db, which the pages above
+                // never open, so they are appended in the same shape.
+                for (book in markdownContents()) {
+                    currentCoroutineContext().ensureActive()
+                    writer.beginObject().name("book_id").value(book.bookId)
+                    book.title?.let { writer.name("title").value(it) }
+                    book.author?.let { writer.name("author").value(it) }
+                    writer.name("annotations").beginArray()
+                    for (mark in book.annotations) {
+                        writer.beginObject().name("id").value(mark.id).name("kind").value(mark.kind)
+                            .name("locator").value(mark.locatorJson)
+                        mark.text?.let { writer.name("text").value(it) }
+                        mark.note?.let { writer.name("note").value(it) }
+                        mark.tint?.let { writer.name("tint").value(it) }
+                        mark.chapter?.let { writer.name("chapter").value(it) }
+                        mark.position?.let { writer.name("position").value(it) }
+                        mark.totalProgression?.let { writer.name("progression").value(it) }
+                        writer.name("created_at").value(mark.createdAt).name("updated_at").value(mark.updatedAt)
+                        mark.noteCreatedAt?.let { writer.name("note_created_at").value(it) }
+                        mark.noteUpdatedAt?.let { writer.name("note_updated_at").value(it) }
+                        writer.endObject()
+                        count++
+                    }
+                    writer.endArray().endObject()
+                }
                 writer.endArray().endObject()
             }
         }
@@ -265,7 +291,7 @@ class AnnotationBackupRepository(
             // restoring it there would file it where the Markdown reader cannot
             // see it and where an EPUB of the same name might claim it.
             val (markdown, epub) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
-            val restored = importMarkdown(markdown)
+            val restored = importMarkdown(markdown, aliases)
             val incoming = epub.flatMap { book ->
                 val bookId = aliases[book.bookId] ?: matchBackedUpBook(book, known)
                 book.annotations.map { mark ->
@@ -308,20 +334,31 @@ class AnnotationBackupRepository(
      * Importing the book afterwards and restoring again is the way to bring
      * those back, and a second restore is harmless because every mark is
      * skipped when it is already present.
+     *
+     * [aliases] is the restore's map from the id a book was exported under to
+     * the id it got on this device; a mark follows its book through it.
      */
-    private suspend fun importMarkdown(books: List<BackedUpBook>): Restored {
+    private suspend fun importMarkdown(
+        books: List<BackedUpBook>,
+        aliases: Map<String, String> = emptyMap(),
+    ): Restored {
         val md = markdown ?: return Restored(0, books.sumOf { it.annotations.size })
         var added = 0
         var alreadyHere = 0
         for (book in books) {
-            val bookId = book.bookId.removePrefix(MdShelfBridge.URL_PREFIX)
+            val url = aliases[book.bookId] ?: book.bookId
+            if (!MdShelfBridge.isMarkdownUrl(url)) {
+                alreadyHere += book.annotations.size
+                continue
+            }
+            val bookId = url.removePrefix(MdShelfBridge.URL_PREFIX)
             if (md.books().get(bookId) == null) {
                 alreadyHere += book.annotations.size
                 continue
             }
             for (mark in book.annotations) {
                 if (mark.kind == MARKDOWN_BOOKMARK) {
-                    val ribbon = mark.toMdBookmark()
+                    val ribbon = mark.toMdBookmark()?.copy(bookId = bookId)
                     if (ribbon == null ||
                         md.bookmarks().exists(bookId, ribbon.chapterId, ribbon.anchor) > 0
                     ) {
@@ -331,7 +368,7 @@ class AnnotationBackupRepository(
                         added++
                     }
                 } else {
-                    val note = mark.toMdNote()
+                    val note = mark.toMdNote()?.copy(bookId = bookId)
                     if (note == null || md.notes().forChapter(bookId, note.chapterId).any { it.noteId == note.noteId }) {
                         alreadyHere++
                     } else {

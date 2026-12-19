@@ -25,9 +25,11 @@ import com.chmouel.liseur.data.settings.fonts.UserFont
 import com.chmouel.liseur.data.settings.validateBackupJson
 import com.chmouel.liseur.domain.BackedUpBookFile
 import com.chmouel.liseur.domain.BackedUpBookSessions
+import com.chmouel.liseur.domain.BackedUpMdPosition
 import com.chmouel.liseur.domain.BackedUpReadingPosition
 import com.chmouel.liseur.domain.BackedUpTranslation
 import com.chmouel.liseur.domain.BackupContents
+import com.chmouel.liseur.domain.BookFileKind
 import com.chmouel.liseur.domain.BookRestorePlan
 import com.chmouel.liseur.domain.CompanionBackupContents
 import com.chmouel.liseur.domain.DictionaryUrl
@@ -35,9 +37,16 @@ import com.chmouel.liseur.domain.LibraryFilters
 import com.chmouel.liseur.domain.decodeAnnotationBackup
 import com.chmouel.liseur.domain.decodeBookBackup
 import com.chmouel.liseur.domain.decodeCompanionBackup
+import com.chmouel.liseur.domain.decodeMdPositionBackup
 import com.chmouel.liseur.domain.decodeReadingPositionBackup
 import com.chmouel.liseur.domain.decodeSessionBackup
 import com.chmouel.liseur.domain.decodeTranslationBackup
+import com.chmouel.liseur.domain.encodeBookBackup
+import com.chmouel.liseur.domain.encodeMdPositionBackup
+import com.chmouel.liseur.data.markdown.MdBackupRepository
+import com.chmouel.liseur.data.markdown.MdBackupTooLarge
+import com.chmouel.liseur.data.markdown.MdRestoreOutcome
+import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.reader.annotations.HighlightTint
 import com.chmouel.liseur.data.remote.ServerKind
 import java.io.File
@@ -110,6 +119,9 @@ data class SettingsBackupPreview(
     val bookImportBytes: Long = 0,
     val sessionCount: Int = 0,
     val metadataBookCount: Int = 0,
+    /** Markdown books in the archive, and how many of them this device lacks. */
+    val mdBookCount: Int = 0,
+    val mdBooksToImport: Int = 0,
 )
 
 sealed interface SettingsBackupInspection {
@@ -128,6 +140,7 @@ sealed interface SettingsBackupExportResult {
         val booksSkipped: Int = 0,
         val sessions: Int = 0,
         val bookBytes: Long = 0,
+        val mdBooks: Int = 0,
     ) : SettingsBackupExportResult
     data class Failed(val failure: SettingsBackupFailure) : SettingsBackupExportResult
 }
@@ -144,6 +157,7 @@ data class PreparedExport(
     val booksSkipped: Int = 0,
     val sessions: Int = 0,
     val bookBytes: Long = 0,
+    val mdBooks: Int = 0,
 )
 
 sealed interface SettingsBackupPreparation {
@@ -168,6 +182,9 @@ sealed interface SettingsBackupRestoreResult {
         val bookFailures: Int = 0,
         val sessionsAdded: Int = 0,
         val sessionsAlreadyPresent: Int = 0,
+        val mdBooksImported: Int = 0,
+        val mdBooksAlreadyPresent: Int = 0,
+        val mdBookFailures: Int = 0,
     ) : SettingsBackupRestoreResult
 
     data class Failed(val failure: SettingsBackupFailure) : SettingsBackupRestoreResult
@@ -191,6 +208,11 @@ class SettingsBackupRepository internal constructor(
     private val sessions: ReadingSessionBackupRepository? = null,
     private val books: BookBackupRepository? = null,
     private val metadataOverrides: BookMetadataOverrideBackupRepository? = null,
+    /**
+     * Markdown books, which have no file to copy: their content is a bundle
+     * this repository writes and reads back through the reader's own importer.
+     */
+    private val markdown: MdBackupRepository? = null,
     internal val bookLimits: BookArchiveLimits = BookArchiveLimits(),
 ) {
     constructor(
@@ -208,6 +230,7 @@ class SettingsBackupRepository internal constructor(
         sessions: ReadingSessionBackupRepository? = null,
         books: BookBackupRepository? = null,
         metadataOverrides: BookMetadataOverrideBackupRepository? = null,
+        markdown: MdBackupRepository? = null,
     ) : this(
         context = context,
         appSettings = appSettings,
@@ -223,12 +246,14 @@ class SettingsBackupRepository internal constructor(
         sessions = sessions,
         books = books,
         metadataOverrides = metadataOverrides,
+        markdown = markdown,
         bookLimits = BookArchiveLimits(),
     )
     private val operationMutex = Mutex()
 
     suspend fun bookCandidates(): List<BookBackupCandidate> =
-        books?.candidates() ?: emptyList()
+        (books?.candidates() ?: emptyList()).filterNot { MdShelfBridge.isMarkdownUrl(it.url) } +
+            (markdown?.candidates() ?: emptyList())
 
     suspend fun exportTo(
         target: Uri,
@@ -324,6 +349,7 @@ class SettingsBackupRepository internal constructor(
         var translationFile: File? = null
         var sessionFile: File? = null
         var booksIndexFile: File? = null
+        var mdPositionsFile: File? = null
         try {
             val settings = JSONObject()
                 .put("app", appSettings.backupValues())
@@ -393,14 +419,15 @@ class SettingsBackupRepository internal constructor(
                 hashFile(SESSIONS_PATH, staged)
             } else null
 
+            val mdUrls = bookUrls.filterTo(linkedSetOf()) { MdShelfBridge.isMarkdownUrl(it) }
+            val epubUrls = bookUrls - mdUrls
+
             var preparedBooks = PreparedBooksResult()
-            val booksIndexMetadata = if (bookUrls.isNotEmpty() && books != null) {
-                val staged = File.createTempFile("books-export-", ".json", context.cacheDir)
-                booksIndexFile = staged
+            if (epubUrls.isNotEmpty() && books != null) {
                 preparedBooks = try {
                     books.prepareContents(
-                        selectedUrls = bookUrls,
-                        file = staged,
+                        selectedUrls = epubUrls,
+                        file = null,
                         maxIndexBytes = MAX_BOOK_INDEX_BYTES,
                         maxBookBytes = bookLimits.maxBookBytes,
                         maxBooksTotalBytes = bookLimits.maxBooksTotalBytes,
@@ -411,7 +438,47 @@ class SettingsBackupRepository internal constructor(
                 } catch (e: BookBackupTooLarge) {
                     throw BackupFailureException(SettingsBackupFailure.TOO_LARGE)
                 }
-                if (preparedBooks.books > 0) hashFile(BOOKS_PATH, staged) else null
+            }
+
+            var preparedMdBooks = PreparedBooksResult()
+            if (mdUrls.isNotEmpty() && markdown != null) {
+                preparedMdBooks = try {
+                    markdown.prepareContents(
+                        selectedUrls = mdUrls,
+                        maxBookBytes = bookLimits.maxBookBytes,
+                        maxBooksTotalBytes = bookLimits.maxBooksTotalBytes,
+                        maxBookFiles = MAX_BOOK_FILES,
+                    ) { done, total ->
+                        onProgress(SettingsBackupProgress(SettingsBackupProgress.Phase.HASHING_BOOKS, done, total))
+                    }
+                } catch (e: MdBackupTooLarge) {
+                    throw BackupFailureException(SettingsBackupFailure.TOO_LARGE)
+                }
+            }
+
+            // One index for both kinds: a restore reads it before it knows which
+            // entry holds what, and two files would be two chances to disagree.
+            val bookRecords = preparedBooks.records + preparedMdBooks.records
+            val booksIndexMetadata = if (bookRecords.isNotEmpty()) {
+                val staged = File.createTempFile("books-export-", ".json", context.cacheDir)
+                booksIndexFile = staged
+                val index = encodeBookBackup(bookRecords)
+                if (index.size > MAX_BOOK_INDEX_BYTES) {
+                    throw BackupFailureException(SettingsBackupFailure.TOO_LARGE)
+                }
+                staged.writeBytes(index)
+                hashFile(BOOKS_PATH, staged)
+            } else null
+
+            val mdPositions = markdown?.exportPositions().orEmpty()
+            val mdPositionsMetadata = if (mdPositions.isNotEmpty()) {
+                val staged = File.createTempFile("md-positions-export-", ".json", context.cacheDir)
+                mdPositionsFile = staged
+                staged.writeBytes(encodeMdPositionBackup(mdPositions))
+                if (staged.length() > MAX_MD_POSITIONS_BYTES) {
+                    throw BackupFailureException(SettingsBackupFailure.TOO_LARGE)
+                }
+                hashFile(MD_POSITIONS_PATH, staged)
             } else null
 
             val fonts = userFonts.backupFonts()
@@ -441,6 +508,7 @@ class SettingsBackupRepository internal constructor(
             connectionBytes?.let { listed += EntryMetadata(CONNECTIONS_PATH, it.size.toLong(), sha256(it)) }
             sessionMetadata?.let { listed += it }
             booksIndexMetadata?.let { listed += it }
+            mdPositionsMetadata?.let { listed += it }
             metadataOverridesMetadata?.let { listed += it }
 
             var totalBytes = settingsBytes.size.toLong() +
@@ -451,6 +519,7 @@ class SettingsBackupRepository internal constructor(
                 (translationMetadata?.size ?: 0) +
                 (sessionMetadata?.size ?: 0) +
                 (booksIndexMetadata?.size ?: 0) +
+                (mdPositionsMetadata?.size ?: 0) +
                 (metadataOverridesMetadata?.size ?: 0)
 
             preparedMetadataOverrides?.covers?.forEach { cover ->
@@ -484,6 +553,9 @@ class SettingsBackupRepository internal constructor(
             }
 
             for (bookEntry in preparedBooks.entries) {
+                listed += EntryMetadata(bookEntry.path, bookEntry.size, bookEntry.sha256)
+            }
+            for (bookEntry in preparedMdBooks.entries) {
                 listed += EntryMetadata(bookEntry.path, bookEntry.size, bookEntry.sha256)
             }
 
@@ -523,6 +595,7 @@ class SettingsBackupRepository internal constructor(
                 if (booksIndexMetadata != null && booksIndexFile != null) {
                     writeFileEntry(zip, BOOKS_PATH, booksIndexFile)
                 }
+                mdPositionsFile?.let { writeFileEntry(zip, MD_POSITIONS_PATH, it) }
                 preparedMetadataOverrides?.let { overridesBackup ->
                     writeEntry(zip, METADATA_OVERRIDES_PATH, overridesBackup.jsonBytes)
                     overridesBackup.covers.zip(metadataCoverMetadata).forEach { (cover, expected) ->
@@ -551,9 +624,10 @@ class SettingsBackupRepository internal constructor(
                     translationBooks = translationResult.books,
                     translationBooksSkipped = translationResult.skipped,
                     books = preparedBooks.books,
-                    booksSkipped = preparedBooks.skipped,
+                    booksSkipped = preparedBooks.skipped + preparedMdBooks.skipped,
                     sessions = sessionCount,
                     bookBytes = preparedBooks.bookBytes,
+                    mdBooks = preparedMdBooks.books,
                 ),
             )
         } catch (e: CancellationException) {
@@ -574,6 +648,7 @@ class SettingsBackupRepository internal constructor(
             translationFile?.delete()
             sessionFile?.delete()
             booksIndexFile?.delete()
+            mdPositionsFile?.delete()
             if (!completed) archiveFile?.delete()
         }
     }
@@ -616,11 +691,15 @@ class SettingsBackupRepository internal constructor(
                     booksSkipped = prepared.booksSkipped,
                     sessions = prepared.sessions,
                     bookBytes = prepared.bookBytes,
+                    mdBooks = prepared.mdBooks,
                 )
             } else {
-                val bookBackup = books ?: return SettingsBackupExportResult.Failed(SettingsBackupFailure.FILE_ACCESS)
                 val records = decodeBookBackup(booksJsonText)
-                val distinctBookBytes = records.distinctBy { it.sha256 }.sumOf { it.size }
+                val epubRecords = records.filter { it.kind == BookFileKind.EPUB }
+                val mdRecords = records.filter { it.kind == BookFileKind.MARKDOWN }
+                val distinctBookBytes = records
+                    .distinctBy { "${it.sha256}|${it.kind.label}" }
+                    .sumOf { it.size }
                 val totalExpectedBytes = prepared.file.length() + distinctBookBytes
                 var writtenBytes = 0L
                 onProgress(SettingsBackupProgress(SettingsBackupProgress.Phase.WRITING, 0L, totalExpectedBytes))
@@ -644,9 +723,21 @@ class SettingsBackupRepository internal constructor(
                         }
                     }
                     zip.setLevel(Deflater.NO_COMPRESSION)
-                    bookBackup.streamBooksToZip(records, zip) { delta ->
-                        writtenBytes += delta
-                        onProgress(SettingsBackupProgress(SettingsBackupProgress.Phase.WRITING, writtenBytes, totalExpectedBytes))
+                    if (epubRecords.isNotEmpty()) {
+                        val bookBackup = books
+                            ?: return SettingsBackupExportResult.Failed(SettingsBackupFailure.FILE_ACCESS)
+                        bookBackup.streamBooksToZip(epubRecords, zip) { delta ->
+                            writtenBytes += delta
+                            onProgress(SettingsBackupProgress(SettingsBackupProgress.Phase.WRITING, writtenBytes, totalExpectedBytes))
+                        }
+                    }
+                    if (mdRecords.isNotEmpty()) {
+                        val markdownBackup = markdown
+                            ?: return SettingsBackupExportResult.Failed(SettingsBackupFailure.FILE_ACCESS)
+                        markdownBackup.streamBooksToZip(mdRecords, zip) { delta ->
+                            writtenBytes += delta
+                            onProgress(SettingsBackupProgress(SettingsBackupProgress.Phase.WRITING, writtenBytes, totalExpectedBytes))
+                        }
                     }
                 }
                 completed = true
@@ -656,10 +747,11 @@ class SettingsBackupRepository internal constructor(
                     liseurSyncNeedsPairing = prepared.liseurSyncNeedsPairing,
                     translationBooks = prepared.translationBooks,
                     translationBooksSkipped = prepared.translationBooksSkipped,
-                    books = records.size,
+                    books = epubRecords.size,
                     booksSkipped = prepared.booksSkipped,
                     sessions = prepared.sessions,
                     bookBytes = distinctBookBytes,
+                    mdBooks = mdRecords.size,
                 )
             }
         } catch (e: CancellationException) {
@@ -711,10 +803,10 @@ class SettingsBackupRepository internal constructor(
                         val settings = decodeSettings(result.entries.getValue(SETTINGS_PATH).file)
                         validateSettings(settings)
                         val bookFiles = decodeBooks(result.entries)
-                        val bookPlan = if (bookFiles.isNotEmpty() && books != null) {
-                            books.planRestore(bookFiles)
-                        } else {
+                        val bookPlan = if (bookFiles.isEmpty()) {
                             BookRestorePlan(emptyMap(), emptyList())
+                        } else {
+                            planRestoreBooks(bookFiles)
                         }
                         val previewAliases = buildMap {
                             putAll(bookPlan.matched)
@@ -724,6 +816,7 @@ class SettingsBackupRepository internal constructor(
                         }
                         val annotationPreview = annotations.previewContents(decodeAnnotations(result.entries), previewAliases)
                         val positionContents = decodePositions(result.entries)
+                        val mdPositions = decodeMdPositions(result.entries)
                         val companionContents = decodeCompanion(result.entries)
                         val translationContents = decodeTranslations(result.entries)
                         val sessionContents = decodeSessions(result.entries)
@@ -746,8 +839,10 @@ class SettingsBackupRepository internal constructor(
                             throw BackupFailureException(SettingsBackupFailure.STORAGE, e)
                         }
                         val distinctMissingStaged = bookPlan.missing
-                            .distinctBy { it.sha256 }
-                            .filter { "books/${it.sha256}.epub" in result.entries }
+                            .distinctBy { "${it.sha256}|${it.kind.label}" }
+                            .filter { it.entryPath in result.entries }
+                        val markdownBooks = bookFiles.filter { it.kind == BookFileKind.MARKDOWN }
+                        val markdownToImport = bookPlan.missing.count { it.kind == BookFileKind.MARKDOWN }
                         retained = true
                         SettingsBackupInspection.Ready(
                             SettingsBackupPreview(
@@ -756,15 +851,23 @@ class SettingsBackupRepository internal constructor(
                                 annotationCount = annotationPreview.marks,
                                 annotationBookCount = annotationPreview.books,
                                 matchedAnnotationBooks = annotationPreview.matchedBooks,
-                                positionCount = positionContents.size,
+                                // Both kinds of place are places: the archive only
+                                // carries a Markdown one as a chapter plus an anchor.
+                                positionCount = positionContents.size + mdPositions.size,
                                 companionRecapCount = companionContents.recaps.size,
                                 includesConnections = CONNECTIONS_PATH in result.entries,
                                 translationBookCount = translationContents.size,
-                                bookCount = bookFiles.size,
-                                booksInLibrary = bookPlan.matched.size,
-                                booksToImport = distinctMissingStaged.size,
-                                bookImportBytes = distinctMissingStaged.sumOf { it.size },
+                                bookCount = bookFiles.count { it.kind == BookFileKind.EPUB },
+                                booksInLibrary = bookFiles.count {
+                                    it.kind == BookFileKind.EPUB && it.bookId in bookPlan.matched
+                                },
+                                booksToImport = distinctMissingStaged.count { it.kind == BookFileKind.EPUB },
+                                bookImportBytes = distinctMissingStaged
+                                    .filter { it.kind == BookFileKind.EPUB }
+                                    .sumOf { it.size },
                                 sessionCount = sessionContents.sumOf { it.sessions.size },
+                                mdBookCount = markdownBooks.size,
+                                mdBooksToImport = markdownToImport,
                                 metadataBookCount = result.entries[METADATA_OVERRIDES_PATH]?.let { entry ->
                                     runCatching {
                                         val bytes = readStagedBytes(
@@ -855,6 +958,14 @@ class SettingsBackupRepository internal constructor(
                     return@withContext SettingsBackupRestoreResult.Failed(e.failure)
                 }
 
+                // A Markdown place is meaningless without its chapter, so it is
+                // read here and applied only after the books are back.
+                val mdPositionContents = try {
+                    decodeMdPositions(archive.entries)
+                } catch (e: BackupFailureException) {
+                    return@withContext SettingsBackupRestoreResult.Failed(e.failure)
+                }
+
                 val connections = archive.entries[CONNECTIONS_PATH]?.let { entry ->
                     val plaintext = try {
                         if (password == null) throw IllegalArgumentException("Password required")
@@ -940,7 +1051,7 @@ class SettingsBackupRepository internal constructor(
                             onProgress(SettingsBackupProgress(SettingsBackupProgress.Phase.IMPORTING_BOOKS, done, total))
                         }
                     } else {
-                        BookRestoreOutcome(failures = bookContents.size)
+                        BookRestoreOutcome(failures = bookContents.count { it.kind == BookFileKind.EPUB })
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -949,7 +1060,44 @@ class SettingsBackupRepository internal constructor(
                     return@withContext SettingsBackupRestoreResult.PartiallyRestored(liseurSyncNeedsPairing)
                 }
 
-                val aliases = bookOutcome.aliases
+                val markdownContents = bookContents.filter { it.kind == BookFileKind.MARKDOWN }
+                val markdownOutcome = try {
+                    if (markdownContents.isEmpty()) {
+                        MdRestoreOutcome()
+                    } else if (markdown != null) {
+                        val stagedBundles = archive.entries
+                            .filterKeys { it.startsWith("books/") }
+                            .mapValues { (_, entry) -> entry.file }
+                        markdown.restore(markdownContents, stagedBundles)
+                    } else {
+                        MdRestoreOutcome(failures = markdownContents.size)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Markdown book restore stopped after settings were restored", e)
+                    return@withContext SettingsBackupRestoreResult.PartiallyRestored(liseurSyncNeedsPairing)
+                }
+
+                val mdPositionsRestored = try {
+                    if (mdPositionContents.isEmpty()) {
+                        0
+                    } else {
+                        markdown?.restorePositions(
+                            mdPositionContents,
+                            bookOutcome.aliases + markdownOutcome.aliases,
+                        ) ?: 0
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Markdown place restore stopped after settings were restored", e)
+                    return@withContext SettingsBackupRestoreResult.PartiallyRestored(liseurSyncNeedsPairing)
+                }
+
+                // A restored Markdown book keeps the id its marks were exported
+                // under, so the marks and the places find it as they are.
+                val aliases = bookOutcome.aliases + markdownOutcome.aliases
 
                 try {
                     val overridesEntry = archive.entries[METADATA_OVERRIDES_PATH]
@@ -1026,7 +1174,7 @@ class SettingsBackupRepository internal constructor(
                     fontFailures = failures,
                     annotationsAdded = annotationResult.added,
                     annotationsAlreadyPresent = annotationResult.alreadyHere,
-                    positionsRestored = restoredPositions,
+                    positionsRestored = restoredPositions + mdPositionsRestored,
                     companionRecapsAdded = companionRecapsAdded,
                     liseurSyncNeedsPairing = liseurSyncNeedsPairing,
                     translationBooks = translationResult.books,
@@ -1036,6 +1184,9 @@ class SettingsBackupRepository internal constructor(
                     bookFailures = bookOutcome.failures,
                     sessionsAdded = sessionResult.added,
                     sessionsAlreadyPresent = sessionResult.alreadyPresent,
+                    mdBooksImported = markdownOutcome.imported,
+                    mdBooksAlreadyPresent = markdownOutcome.alreadyPresent,
+                    mdBookFailures = markdownOutcome.failures,
                 )
             } finally {
                 if (!retainForRetry) removeStaging(archive.stagingDirectory)
@@ -1101,8 +1252,13 @@ class SettingsBackupRepository internal constructor(
                     TRANSLATIONS_PATH,
                     SESSIONS_PATH,
                     BOOKS_PATH,
+                    MD_POSITIONS_PATH,
                     METADATA_OVERRIDES_PATH,
-                ) && !it.startsWith("fonts/") && !BOOK_ENTRY_PATH.matches(it) && !METADATA_COVER_ENTRY_PATH.matches(it)
+                ) &&
+                    !it.startsWith("fonts/") &&
+                    !BOOK_ENTRY_PATH.matches(it) &&
+                    !MD_BOOK_ENTRY_PATH.matches(it) &&
+                    !METADATA_COVER_ENTRY_PATH.matches(it)
             }
         ) {
             return null
@@ -1182,6 +1338,7 @@ class SettingsBackupRepository internal constructor(
                         SETTINGS_PATH,
                         ANNOTATIONS_PATH,
                         POSITIONS_PATH,
+                        MD_POSITIONS_PATH,
                         COMPANION_PATH,
                         CONNECTIONS_PATH,
                         TRANSLATIONS_PATH,
@@ -1192,7 +1349,7 @@ class SettingsBackupRepository internal constructor(
                     if (
                         entry.isDirectory ||
                         !safePath(path) ||
-                        (!isKnownNonBook && !BOOK_ENTRY_PATH.matches(path)) ||
+                        (!isKnownNonBook && !BOOK_ENTRY_PATH.matches(path) && !MD_BOOK_ENTRY_PATH.matches(path)) ||
                         path in entries ||
                         path in hashedOnlyEntries ||
                         (entries.size + hashedOnlyEntries.size) >= MAX_ARCHIVE_ENTRIES
@@ -1206,14 +1363,17 @@ class SettingsBackupRepository internal constructor(
                         }
                         val (recordsBySha, missingShas) = cachedBooksPlan ?: run {
                             val decoded = decodeBooks(entries)
-                            val plan = books?.planRestore(decoded)
-                                ?: BookRestorePlan(emptyMap(), decoded)
-                            val grouped = decoded.groupBy { it.sha256 }
-                            val missing = plan.missing.mapTo(mutableSetOf()) { it.sha256 }
+                            val plan = planRestoreBooks(decoded)
+                            // A digest and a kind together name one entry: the
+                            // same bytes can be an EPUB and a Markdown bundle.
+                            val grouped = decoded.groupBy { "${it.sha256}|${it.kind.label}" }
+                            val missing = plan.missing.mapTo(mutableSetOf()) { "${it.sha256}|${it.kind.label}" }
                             (grouped to missing).also { cachedBooksPlan = it }
                         }
-                        val sha = path.removePrefix("books/").removeSuffix(".epub")
-                        val recordsForSha = recordsBySha[sha]
+                        val kind = if (MD_BOOK_ENTRY_PATH.matches(path)) BookFileKind.MARKDOWN else BookFileKind.EPUB
+                        val sha = path.removePrefix("books/").substringBeforeLast('.')
+                        val key = "$sha|${kind.label}"
+                        val recordsForSha = recordsBySha[key]
                             ?: return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
                         val declaredSizes = recordsForSha.map { it.size }.distinct()
                         if (declaredSizes.size != 1) {
@@ -1224,7 +1384,7 @@ class SettingsBackupRepository internal constructor(
                         if (sizeLimit < 0 || declaredSize > sizeLimit) {
                             return ArchiveResult.Error(SettingsBackupFailure.TOO_LARGE)
                         }
-                        if (sha in missingShas) {
+                        if (key in missingShas) {
                             if (bookLimits.usableSpace(staging) - declaredSize < CACHE_HEADROOM_BYTES) {
                                 return ArchiveResult.Error(SettingsBackupFailure.STORAGE)
                             }
@@ -1323,7 +1483,7 @@ class SettingsBackupRepository internal constructor(
             if (manifest.opt("application") != "liseur") {
                 return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
             }
-            if (manifest.opt("format") !in setOf(1, 2, 3, 4, 5, 6, FORMAT)) {
+            if (manifest.opt("format") !in setOf(1, 2, 3, 4, 5, 6, 7, FORMAT)) {
                 return ArchiveResult.Error(SettingsBackupFailure.UNSUPPORTED_VERSION)
             }
             val formatVersion = manifest.optInt("format")
@@ -1345,17 +1505,21 @@ class SettingsBackupRepository internal constructor(
             if (formatVersion < 7 && (SESSIONS_PATH in entries || BOOKS_PATH in entries || bookEntryPaths.isNotEmpty())) {
                 return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
             }
+            val markdownEntryPaths = bookEntryPaths.filter { MD_BOOK_ENTRY_PATH.matches(it) }
+            if (formatVersion < 8 && (MD_POSITIONS_PATH in entries || markdownEntryPaths.isNotEmpty())) {
+                return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
+            }
             if ((BOOKS_PATH in entries) != bookEntryPaths.isNotEmpty()) {
                 return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
             }
             if (BOOKS_PATH in entries) {
                 val decodedBooks = decodeBooks(entries)
-                val expectedBookPaths = decodedBooks.mapTo(mutableSetOf()) { "books/${it.sha256}.epub" }
+                val expectedBookPaths = decodedBooks.mapTo(mutableSetOf()) { it.entryPath }
                 if (expectedBookPaths.isEmpty() || expectedBookPaths != bookEntryPaths.toSet()) {
                     return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
                 }
                 for (record in decodedBooks) {
-                    val bookEntry = allSeenEntries["books/${record.sha256}.epub"]
+                    val bookEntry = allSeenEntries[record.entryPath]
                         ?: return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
                     if (record.size != bookEntry.size) {
                         return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
@@ -1421,8 +1585,12 @@ class SettingsBackupRepository internal constructor(
                     }
                 }
                 if (path.startsWith("books/")) {
-                    val expectedName = "${entry.sha256}.epub"
-                    if (!BOOK_ENTRY_PATH.matches(path) || path.removePrefix("books/") != expectedName) {
+                    val extension = when {
+                        BOOK_ENTRY_PATH.matches(path) -> BookFileKind.EPUB.extension
+                        MD_BOOK_ENTRY_PATH.matches(path) -> BookFileKind.MARKDOWN.extension
+                        else -> return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
+                    }
+                    if (path.removePrefix("books/") != "${entry.sha256}.$extension") {
                         return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
                     }
                 }
@@ -1547,6 +1715,31 @@ class SettingsBackupRepository internal constructor(
         }
         return try {
             entry.file.reader(Charsets.UTF_8).buffered().use(::decodeTranslationBackup)
+        } catch (e: Exception) {
+            throw BackupFailureException(SettingsBackupFailure.INVALID_ARCHIVE, e)
+        }
+    }
+
+    /**
+     * The restore plan for both kinds of book record.
+     *
+     * [BookBackupRepository.planRestore] only answers for EPUBs — a Markdown
+     * record stands for a bundle its importer reads — so the Markdown side is
+     * asked separately. With no repository to ask, every record is one this
+     * device is missing: an unknown book is not a present one.
+     */
+    private suspend fun planRestoreBooks(bookFiles: List<BackedUpBookFile>): BookRestorePlan {
+        val epubPlan = books?.planRestore(bookFiles)
+            ?: BookRestorePlan(emptyMap(), bookFiles.filter { it.kind == BookFileKind.EPUB })
+        val markdownPlan = markdown?.planRestore(bookFiles)
+            ?: BookRestorePlan(emptyMap(), bookFiles.filter { it.kind == BookFileKind.MARKDOWN })
+        return BookRestorePlan(epubPlan.matched + markdownPlan.matched, epubPlan.missing + markdownPlan.missing)
+    }
+
+    private fun decodeMdPositions(entries: Map<String, StagedEntry>): List<BackedUpMdPosition> {
+        val entry = entries[MD_POSITIONS_PATH] ?: return emptyList()
+        return try {
+            decodeMdPositionBackup(readStagedBytes(entry.file, MAX_MD_POSITIONS_BYTES).toString(Charsets.UTF_8))
         } catch (e: Exception) {
             throw BackupFailureException(SettingsBackupFailure.INVALID_ARCHIVE, e)
         }
@@ -1856,6 +2049,7 @@ class SettingsBackupRepository internal constructor(
         path.startsWith("metadata_covers/") -> BookMetadataOverrideBackupRepository.MAX_COVER_BYTES
         path == METADATA_OVERRIDES_PATH -> BookMetadataOverrideBackupRepository.MAX_JSON_BYTES
         path == SESSIONS_PATH -> MAX_SESSIONS_BYTES
+        path == MD_POSITIONS_PATH -> MAX_MD_POSITIONS_BYTES
         path == BOOKS_PATH -> MAX_BOOK_INDEX_BYTES
         path == TRANSLATIONS_PATH -> TranslationBackupRepository.MAX_BYTES
         else -> MAX_ENTRY_BYTES
@@ -1894,7 +2088,7 @@ class SettingsBackupRepository internal constructor(
         private const val INDEX_PATH = "inspection.json"
         private val ARCHIVE_ID = Regex("[0-9a-f-]{36}")
         private val ENTRY_FILE = Regex("entry-[0-9]+")
-        internal const val FORMAT = 7
+        internal const val FORMAT = 8
         private const val MANIFEST_PATH = "manifest.json"
         private const val SETTINGS_PATH = "settings.json"
         private const val ANNOTATIONS_PATH = "annotations.json"
@@ -1904,11 +2098,14 @@ class SettingsBackupRepository internal constructor(
         private const val TRANSLATIONS_PATH = "translations.json"
         private const val SESSIONS_PATH = "sessions.json"
         private const val BOOKS_PATH = "books.json"
+        /** Markdown places; see `BackedUpMdPosition`. Absent from every archive before format 8. */
+        private const val MD_POSITIONS_PATH = "md_positions.json"
         private const val METADATA_OVERRIDES_PATH = "metadata_overrides.json"
         private val METADATA_COVER_ENTRY_PATH = Regex("metadata_covers/[0-9a-f]{64}\\.jpg")
         // JSON trees expand well beyond their file size during inspection and restore.
         private const val MAX_READING_DATA_BYTES = 4L * 1024 * 1024
         private const val MAX_POSITIONS_BYTES = MAX_READING_DATA_BYTES
+        private const val MAX_MD_POSITIONS_BYTES = MAX_READING_DATA_BYTES
         private const val MAX_ANNOTATIONS_BYTES = MAX_READING_DATA_BYTES
         private const val MAX_COMPANION_BYTES = 16L * 1024 * 1024
         internal const val MAX_SESSIONS_BYTES = 16L * 1024 * 1024
@@ -1921,13 +2118,14 @@ class SettingsBackupRepository internal constructor(
         private const val MAX_MANIFEST_BYTES = 1024L * 1024
         private const val MAX_FONT_FILES = UserFontRepository.MAX_FONTS
         private const val MAX_ENTRY_BYTES = UserFontRepository.MAX_BYTES
-        internal const val MAX_ARCHIVE_ENTRIES = MAX_FONT_FILES + 9 + MAX_BOOK_FILES
+        internal const val MAX_ARCHIVE_ENTRIES = MAX_FONT_FILES + 10 + MAX_BOOK_FILES
         internal const val MAX_TOTAL_BYTES =
             MAX_FONT_FILES * MAX_ENTRY_BYTES +
                 MAX_SETTINGS_BYTES +
                 MAX_MANIFEST_BYTES +
                 MAX_ANNOTATIONS_BYTES +
                 MAX_POSITIONS_BYTES +
+                MAX_MD_POSITIONS_BYTES +
                 MAX_COMPANION_BYTES +
                 BackupEncryption.MAX_BYTES +
                 TranslationBackupRepository.MAX_BYTES +
@@ -1938,11 +2136,13 @@ class SettingsBackupRepository internal constructor(
         // hours, so only a day-old staging file counts as one no live picker waits on.
         private const val STALE_EXPORT_AGE_MS = 24L * 60 * 60 * 1000
         private val EXPORT_TEMP_FILE =
-            Regex("(settings|annotations|positions|companion|translations|sessions|books)-export-[0-9]+\\.[a-z]+")
+            Regex("(settings|annotations|positions|md-positions|companion|translations|sessions|books)-export-[0-9]+\\.[a-z]+")
         private val PREPARED_EXPORT_FILE = Regex("settings-export-[0-9]+\\.zip")
         private const val NUMBER_EPSILON = 0.000001
         private val SHA256 = Regex("[0-9a-f]{64}")
         private val BOOK_ENTRY_PATH = Regex("books/[0-9a-f]{64}\\.epub")
+        /** A Markdown book's bundle: the archive the reader's importer reads back. */
+        private val MD_BOOK_ENTRY_PATH = Regex("books/[0-9a-f]{64}\\.mdz")
 
         private fun safePath(path: String) = path.isNotBlank() && !path.startsWith('/') &&
             '\\' !in path && path.split('/').none { it.isEmpty() || it == "." || it == ".." }

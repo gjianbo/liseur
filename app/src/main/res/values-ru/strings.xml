@@ -1127,7 +1127,7 @@
     <string name="settings_backup_error_partial">Резервную копию удалось восстановить лишь частично.</string>
     <string name="settings_backup_include_stats">Включить статистику чтения</string>
     <string name="settings_backup_include_books">Включить файлы книг</string>
-    <string name="settings_backup_include_books_detail">Офлайн-файлы EPUB добавляются в копию без шифрования.</string>
+    <string name="settings_backup_include_books_detail">Офлайн-книги, EPUB и Markdown, добавляются в копию без шифрования.</string>
     <string name="settings_backup_books_choose">Выбрать книги</string>
     <plurals name="settings_backup_books_selected">
         <item quantity="one">Выбрана %1$d книга, %2$s</item>
@@ -1157,6 +1157,24 @@
         <item quantity="few">%1$d книги не удалось прочитать, они пропущены.</item>
         <item quantity="many">%1$d книг не удалось прочитать, они пропущены.</item>
         <item quantity="other">%1$d книги не удалось прочитать, они пропущены.</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_count">
+        <item quantity="one">%1$d книга Markdown</item>
+        <item quantity="few">%1$d книги Markdown</item>
+        <item quantity="many">%1$d книг Markdown</item>
+        <item quantity="other">%1$d книги Markdown</item>
+    </plurals>
+    <plurals name="settings_backup_exported_md_books">
+        <item quantity="one">Включена %1$d книга Markdown.</item>
+        <item quantity="few">Включено %1$d книги Markdown.</item>
+        <item quantity="many">Включено %1$d книг Markdown.</item>
+        <item quantity="other">Включено %1$d книги Markdown.</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_restored">
+        <item quantity="one">В библиотеку добавлена %1$d книга Markdown.</item>
+        <item quantity="few">В библиотеку добавлено %1$d книги Markdown.</item>
+        <item quantity="many">В библиотеку добавлено %1$d книг Markdown.</item>
+        <item quantity="other">В библиотеку добавлено %1$d книги Markdown.</item>
     </plurals>
     <plurals name="settings_backup_exported_sessions">
         <item quantity="one">Включена %1$d сессия чтения.</item>

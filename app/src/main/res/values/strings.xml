@@ -1103,7 +1103,7 @@
     <string name="settings_backup_error_partial">Only part of the backup could be restored.</string>
     <string name="settings_backup_include_stats">Include reading stats</string>
     <string name="settings_backup_include_books">Include book files</string>
-    <string name="settings_backup_include_books_detail">Offline EPUBs go inside the backup, unencrypted.</string>
+    <string name="settings_backup_include_books_detail">Offline books, EPUB and Markdown, go inside the backup, unencrypted.</string>
     <string name="settings_backup_books_choose">Choose books</string>
     <plurals name="settings_backup_books_selected">
         <item quantity="one">%1$d book selected, %2$s</item>
@@ -1127,6 +1127,18 @@
     <plurals name="settings_backup_books_skipped">
         <item quantity="one">%1$d book could not be read and was left out.</item>
         <item quantity="other">%1$d books could not be read and were left out.</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_count">
+        <item quantity="one">%1$d Markdown book</item>
+        <item quantity="other">%1$d Markdown books</item>
+    </plurals>
+    <plurals name="settings_backup_exported_md_books">
+        <item quantity="one">%1$d Markdown book included.</item>
+        <item quantity="other">%1$d Markdown books included.</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_restored">
+        <item quantity="one">%1$d Markdown book added to your library.</item>
+        <item quantity="other">%1$d Markdown books added to your library.</item>
     </plurals>
     <plurals name="settings_backup_exported_sessions">
         <item quantity="one">%1$d reading session included.</item>

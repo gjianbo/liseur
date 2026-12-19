@@ -313,6 +313,10 @@ abstract class MdProgressDao {
     @Query("SELECT * FROM md_progress WHERE book_id = :bookId")
     abstract suspend fun get(bookId: String): MdProgress?
 
+    /** Every book's place, for the settings backup's `md_positions.json`. */
+    @Query("SELECT * FROM md_progress")
+    abstract suspend fun all(): List<MdProgress>
+
     @Upsert
     abstract suspend fun upsert(progress: MdProgress)
 

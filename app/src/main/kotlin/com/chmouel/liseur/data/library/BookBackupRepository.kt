@@ -7,7 +7,9 @@ import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.BookDao
 import com.chmouel.liseur.domain.BackedUpBookFile
 import com.chmouel.liseur.domain.BookRestorePlan
+import com.chmouel.liseur.domain.BookFileKind
 import com.chmouel.liseur.domain.KnownBook
+import com.chmouel.liseur.domain.encodeBookBackup
 import com.chmouel.liseur.domain.planBookRestore
 import java.io.File
 import java.io.IOException
@@ -20,8 +22,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 
 data class BookBackupCandidate(
     val url: String,
@@ -43,6 +43,8 @@ internal data class PreparedBooksResult(
     val skipped: Int = 0,
     val bookBytes: Long = 0,
     val entries: List<PreparedBookEntry> = emptyList(),
+    /** The index records this repository prepared, for the archive's combined `books.json`. */
+    val records: List<BackedUpBookFile> = emptyList(),
 )
 
 internal data class BookRestoreOutcome(
@@ -74,7 +76,8 @@ class BookBackupRepository(
 
     internal suspend fun prepareContents(
         selectedUrls: Set<String>,
-        file: File,
+        /** Where to write `books.json`, or null when the caller assembles one for both kinds. */
+        file: File?,
         maxIndexBytes: Long,
         maxBookBytes: Long,
         maxBooksTotalBytes: Long,
@@ -125,35 +128,21 @@ class BookBackupRepository(
             return PreparedBooksResult(skipped = skipped)
         }
 
-        val json = JSONObject()
-            .put("format", 1)
-            .put("application", "liseur")
-            .put(
-                "books",
-                JSONArray().also { array ->
-                    for (record in records) {
-                        val obj = JSONObject()
-                            .put("book_id", record.bookId)
-                            .put("title", record.title ?: JSONObject.NULL)
-                            .put("author", record.author ?: JSONObject.NULL)
-                            .put("sha256", record.sha256)
-                            .put("size", record.size)
-                        array.put(obj)
-                    }
-                },
-            )
-        val bytes = json.toString().toByteArray(Charsets.UTF_8)
-        if (bytes.size > maxIndexBytes) throw BookBackupTooLarge()
-        file.writeBytes(bytes)
+        if (file != null) {
+            val bytes = encodeBookBackup(records)
+            if (bytes.size > maxIndexBytes) throw BookBackupTooLarge()
+            file.writeBytes(bytes)
+        }
 
         val entries = distinctShas.map { (sha, size) ->
-            PreparedBookEntry(path = "books/$sha.epub", sha256 = sha, size = size)
+            PreparedBookEntry(path = "books/$sha.${BookFileKind.EPUB.extension}", sha256 = sha, size = size)
         }
         return PreparedBooksResult(
             books = records.size,
             skipped = skipped,
             bookBytes = totalBookBytes,
             entries = entries,
+            records = records,
         )
     }
 
@@ -194,10 +183,13 @@ class BookBackupRepository(
     }
 
     internal suspend fun planRestore(files: List<BackedUpBookFile>): BookRestorePlan {
+        // A Markdown record stands for a bundle, not for a file this repository
+        // can open: its restore is the reader importer's job.
+        val epubs = files.filter { it.kind == BookFileKind.EPUB }
         val shelf = bookDao.allOnce()
         val known = shelf.map { KnownBook(it.url, it.title, it.author) }
         val copies = existingCopiesMap(shelf)
-        return planBookRestore(files, known, copies)
+        return planBookRestore(epubs, known, copies)
     }
 
     internal suspend fun restore(
@@ -205,8 +197,9 @@ class BookBackupRepository(
         stagedFiles: Map<String, File>,
         onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
     ): BookRestoreOutcome {
-        if (files.isEmpty()) return BookRestoreOutcome()
-        val plan = planRestore(files)
+        val epubs = files.filter { it.kind == BookFileKind.EPUB }
+        if (epubs.isEmpty()) return BookRestoreOutcome()
+        val plan = planRestore(epubs)
         val aliases = LinkedHashMap<String, String>(plan.matched)
         var alreadyPresent = plan.matched.size
         var imported = 0
@@ -219,7 +212,7 @@ class BookBackupRepository(
 
         for ((sha, recordsForSha) in missingBySha) {
             currentCoroutineContext().ensureActive()
-            val entryPath = "books/$sha.epub"
+            val entryPath = "books/$sha.${BookFileKind.EPUB.extension}"
             val staged = stagedFiles[entryPath]
             if (staged == null || !staged.isFile) {
                 failures += recordsForSha.size

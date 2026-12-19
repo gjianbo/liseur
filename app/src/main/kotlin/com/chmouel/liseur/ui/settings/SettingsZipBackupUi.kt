@@ -88,6 +88,7 @@ sealed interface SettingsBackupUiStatus {
         val booksSkipped: Int = 0,
         val sessions: Int = 0,
         val bookBytes: Long = 0,
+        val mdBooks: Int = 0,
     ) : SettingsBackupUiStatus
     data class Restored(
         val fontsImported: Int,
@@ -105,6 +106,9 @@ sealed interface SettingsBackupUiStatus {
         val bookFailures: Int = 0,
         val sessionsAdded: Int = 0,
         val sessionsAlreadyPresent: Int = 0,
+        val mdBooksImported: Int = 0,
+        val mdBooksAlreadyPresent: Int = 0,
+        val mdBookFailures: Int = 0,
     ) : SettingsBackupUiStatus
 
     data class Failed(val failure: SettingsBackupFailure) : SettingsBackupUiStatus
@@ -278,6 +282,7 @@ internal class SettingsBackupViewModel(
                                 booksSkipped = result.booksSkipped,
                                 sessions = result.sessions,
                                 bookBytes = result.bookBytes,
+                                mdBooks = result.mdBooks,
                             )
                         is SettingsBackupExportResult.Failed -> SettingsBackupUiStatus.Failed(result.failure)
                     })
@@ -316,6 +321,7 @@ internal class SettingsBackupViewModel(
         savedState[PREPARED_BOOKS_SKIPPED] = prepared.booksSkipped
         savedState[PREPARED_SESSIONS] = prepared.sessions
         savedState[PREPARED_BOOK_BYTES] = prepared.bookBytes
+        savedState[PREPARED_MD_BOOKS] = prepared.mdBooks
     }
 
     private fun takePreparedExport(): PreparedExport? {
@@ -331,6 +337,7 @@ internal class SettingsBackupViewModel(
         val booksSkipped = savedState.remove<Any>(PREPARED_BOOKS_SKIPPED) as? Int ?: 0
         val sessions = savedState.remove<Any>(PREPARED_SESSIONS) as? Int ?: 0
         val bookBytes = savedState.remove<Any>(PREPARED_BOOK_BYTES) as? Long ?: 0L
+        val mdBooks = savedState.remove<Any>(PREPARED_MD_BOOKS) as? Int ?: 0
         // A prepared archive swept from the cache counts as absent, not as a failed copy.
         val file = name?.let(repository::preparedExportFile)?.takeIf { it.isFile } ?: return null
         return PreparedExport(
@@ -344,6 +351,7 @@ internal class SettingsBackupViewModel(
             booksSkipped = booksSkipped,
             sessions = sessions,
             bookBytes = bookBytes,
+            mdBooks = mdBooks,
         )
     }
 
@@ -430,6 +438,9 @@ internal class SettingsBackupViewModel(
                                     bookFailures = result.bookFailures,
                                     sessionsAdded = result.sessionsAdded,
                                     sessionsAlreadyPresent = result.sessionsAlreadyPresent,
+                                    mdBooksImported = result.mdBooksImported,
+                                    mdBooksAlreadyPresent = result.mdBooksAlreadyPresent,
+                                    mdBookFailures = result.mdBookFailures,
                                 )
                                 is SettingsBackupRestoreResult.Failed ->
                                     SettingsBackupUiStatus.Failed(result.failure)
@@ -502,6 +513,7 @@ internal class SettingsBackupViewModel(
         private const val PREPARED_BOOKS_SKIPPED = "prepared_export_books_skipped"
         private const val PREPARED_SESSIONS = "prepared_export_sessions"
         private const val PREPARED_BOOK_BYTES = "prepared_export_book_bytes"
+        private const val PREPARED_MD_BOOKS = "prepared_export_md_books"
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {

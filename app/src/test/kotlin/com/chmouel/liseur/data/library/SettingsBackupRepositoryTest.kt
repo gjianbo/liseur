@@ -1308,7 +1308,7 @@ class SettingsBackupRepositoryTest {
         ZipFile(File(uri.path!!)).use { zip ->
             assertTrue(zip.getEntry("annotations.json") != null)
             val manifest = JSONObject(zip.getInputStream(zip.getEntry("manifest.json")).bufferedReader().readText())
-            assertEquals(7, manifest.getInt("format"))
+            assertEquals(SettingsBackupRepository.FORMAT, manifest.getInt("format"))
         }
 
         db.annotationDao().deleteForBook("source-book")

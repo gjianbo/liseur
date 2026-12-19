@@ -478,6 +478,9 @@ fun SettingsBackupScreen(
                             if (status.books > 0) {
                                 pluralStringResource(R.plurals.settings_backup_exported_books, status.books, status.books)
                             } else { null },
+                            if (status.mdBooks > 0) {
+                                pluralStringResource(R.plurals.settings_backup_exported_md_books, status.mdBooks, status.mdBooks)
+                            } else { null },
                             if (status.booksSkipped > 0) {
                                 pluralStringResource(R.plurals.settings_backup_books_skipped, status.booksSkipped, status.booksSkipped)
                             } else { null },
@@ -531,6 +534,15 @@ fun SettingsBackupScreen(
                                 } else { null },
                                 if (status.booksAlreadyPresent > 0) {
                                     pluralStringResource(R.plurals.settings_backup_books_already_here, status.booksAlreadyPresent, status.booksAlreadyPresent)
+                                } else { null },
+                                if (status.mdBooksImported > 0) {
+                                    pluralStringResource(R.plurals.settings_backup_md_books_restored, status.mdBooksImported, status.mdBooksImported)
+                                } else { null },
+                                if (status.mdBooksAlreadyPresent > 0) {
+                                    pluralStringResource(R.plurals.settings_backup_books_already_here, status.mdBooksAlreadyPresent, status.mdBooksAlreadyPresent)
+                                } else { null },
+                                if (status.mdBookFailures > 0) {
+                                    pluralStringResource(R.plurals.settings_backup_book_failures, status.mdBookFailures, status.mdBookFailures)
                                 } else { null },
                                 if (status.bookFailures > 0) {
                                     pluralStringResource(R.plurals.settings_backup_book_failures, status.bookFailures, status.bookFailures)
@@ -883,8 +895,14 @@ private fun restoreEntryContent(
     )
     RestoreCategory.BOOKS -> {
         val count = pluralStringResource(R.plurals.annotations_backup_book_count, preview.bookCount, preview.bookCount)
+        val markdown = if (preview.mdBookCount > 0) {
+            pluralStringResource(R.plurals.settings_backup_md_books_count, preview.mdBookCount, preview.mdBookCount)
+        } else {
+            null
+        }
         val detail = if (preview.booksToImport > 0) {
-            listOf(
+            listOfNotNull(
+                markdown,
                 pluralStringResource(
                     R.plurals.settings_backup_books_to_add,
                     preview.booksToImport,
@@ -894,7 +912,7 @@ private fun restoreEntryContent(
                 stringResource(R.string.restore_books_existing_kept),
             ).joinToString(" ")
         } else {
-            stringResource(R.string.restore_books_all_present)
+            listOfNotNull(markdown, stringResource(R.string.restore_books_all_present)).joinToString(" ")
         }
         Triple(
             Icons.AutoMirrored.Outlined.LibraryBooks,

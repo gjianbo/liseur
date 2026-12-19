@@ -124,4 +124,23 @@ class MdBackupRoundTripTest {
         assertEquals(0, result.added)
         assertTrue(md.notes().list("b1").isEmpty())
     }
+
+    @Test
+    fun `a mark follows its book through the restore's alias map`() = runBlocking {
+        seed()
+        val contents = repository().exportContents()
+        md.notes().delete("n1")
+        md.books().delete("b1")
+        md.books().upsert(
+            MdBook(bookId = "b2", title = "A Markdown book", author = "Someone", source = "ZIP", rootPath = "/tmp/b2"),
+        )
+
+        val result = repository().importContents(
+            contents,
+            aliases = mapOf(MdShelfBridge.urlFor("b1") to MdShelfBridge.urlFor("b2")),
+        )
+
+        assertEquals(1, result.added)
+        assertEquals("原来的句子", md.notes().list("b2").single().selectedText)
+    }
 }

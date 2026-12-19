@@ -1063,7 +1063,7 @@
     <string name="settings_backup_error_partial">Solo se pudo restaurar parte de la copia.</string>
     <string name="settings_backup_include_stats">Incluir estadísticas de lectura</string>
     <string name="settings_backup_include_books">Incluir archivos de libros</string>
-    <string name="settings_backup_include_books_detail">Los EPUB sin conexión se incluyen en la copia, sin cifrar.</string>
+    <string name="settings_backup_include_books_detail">Los libros sin conexión, EPUB y Markdown, se incluyen en la copia, sin cifrar.</string>
     <string name="settings_backup_books_choose">Elegir libros</string>
     <plurals name="settings_backup_books_selected">
         <item quantity="one">%1$d libro seleccionado, %2$s</item>
@@ -1087,6 +1087,18 @@
     <plurals name="settings_backup_books_skipped">
         <item quantity="one">No se pudo leer %1$d libro y se omitió.</item>
         <item quantity="other">No se pudieron leer %1$d libros y se omitieron.</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_count">
+        <item quantity="one">%1$d libro Markdown</item>
+        <item quantity="other">%1$d libros Markdown</item>
+    </plurals>
+    <plurals name="settings_backup_exported_md_books">
+        <item quantity="one">%1$d libro Markdown incluido.</item>
+        <item quantity="other">%1$d libros Markdown incluidos.</item>
+    </plurals>
+    <plurals name="settings_backup_md_books_restored">
+        <item quantity="one">%1$d libro Markdown añadido a tu biblioteca.</item>
+        <item quantity="other">%1$d libros Markdown añadidos a tu biblioteca.</item>
     </plurals>
     <plurals name="settings_backup_exported_sessions">
         <item quantity="one">Se incluyó %1$d sesión de lectura.</item>
