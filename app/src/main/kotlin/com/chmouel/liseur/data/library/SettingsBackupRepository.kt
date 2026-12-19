@@ -440,14 +440,20 @@ class SettingsBackupRepository internal constructor(
                 }
             }
 
+            // Both kinds spend one budget: a restore prices every books.json
+            // entry against a single limit, so two prepares each taking the
+            // whole of it would write an archive it then refuses to read.
+            val mdBytesLeft = (bookLimits.maxBooksTotalBytes - preparedBooks.bookBytes).coerceAtLeast(0L)
+            val mdFilesLeft = (MAX_BOOK_FILES - preparedBooks.entries.size).coerceAtLeast(0)
+
             var preparedMdBooks = PreparedBooksResult()
             if (mdUrls.isNotEmpty() && markdown != null) {
                 preparedMdBooks = try {
                     markdown.prepareContents(
                         selectedUrls = mdUrls,
                         maxBookBytes = bookLimits.maxBookBytes,
-                        maxBooksTotalBytes = bookLimits.maxBooksTotalBytes,
-                        maxBookFiles = MAX_BOOK_FILES,
+                        maxBooksTotalBytes = mdBytesLeft,
+                        maxBookFiles = mdFilesLeft,
                     ) { done, total ->
                         onProgress(SettingsBackupProgress(SettingsBackupProgress.Phase.HASHING_BOOKS, done, total))
                     }
