@@ -1074,8 +1074,8 @@
         <item quantity="other">Bibliotecas restauradas: %1$d. Precisam de sessão iniciada antes de mostrar livros.</item>
     </plurals>
     <plurals name="settings_backup_catalogs_skipped">
-        <item quantity="one">Não foi possível guardar a biblioteca %1$d com a palavra-passe, por isso não está nesta cópia.</item>
-        <item quantity="other">Não foi possível guardar %1$d bibliotecas com a palavra-passe, por isso não estão nesta cópia.</item>
+        <item quantity="one">A biblioteca %1$d foi guardada apenas com o endereço; precisa de sessão iniciada para ser usada.</item>
+        <item quantity="other">%1$d bibliotecas foram guardadas apenas com o endereço; precisam de sessão iniciada para serem usadas.</item>
     </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">%1$d fonte restaurada.</item>

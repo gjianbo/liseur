@@ -1045,8 +1045,8 @@
         <item quantity="other">Bibliothèques restaurées : %1$d. Elles demandent une connexion avant d’afficher des livres.</item>
     </plurals>
     <plurals name="settings_backup_catalogs_skipped">
-        <item quantity="one">La bibliothèque %1$d n’a pas pu être enregistrée avec son mot de passe, elle n’est donc pas dans cette sauvegarde.</item>
-        <item quantity="other">%1$d bibliothèques n’ont pas pu être enregistrées avec leur mot de passe, elles ne sont donc pas dans cette sauvegarde.</item>
+        <item quantity="one">La bibliothèque %1$d n’a été sauvegardée qu’avec son adresse ; elle demande une connexion pour être utilisée.</item>
+        <item quantity="other">%1$d bibliothèques n’ont été sauvegardées qu’avec leur adresse ; elles demandent une connexion pour être utilisées.</item>
     </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">%1$d police restaurée.</item>

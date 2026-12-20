@@ -51,6 +51,14 @@ counts the ones a Keystore could not open — their credential is left out rathe
 than failing the whole export, which with several catalogs would cost the reader
 every other setting too.
 
+Reading a payload that an older build wrote is part of the decision, not a
+detail of it: `decode()` treats a key it does not find as null — false or zero
+for a capability flag — and only `kind` and `baseUrl` are required. The keys
+here grew over time (the catalog label and format are new in this change), so a
+strict read would turn every archive made before it into `INVALID_ARCHIVE`, and
+an archive is the file a reader opens when something has already gone wrong.
+A backup that a later version cannot open is worse than one with fewer fields.
+
 **Always**, `settings.json` gains a top-level `catalogs` array with the id, the
 kind, the address, the catalog address, the login name, the reader's own label
 and the format they last picked — and nothing that signs in. It is a key of
@@ -60,9 +68,14 @@ archive, while an unknown key is ignored by every build. A restore on this
 version sees the catalogs; an older one restores its settings and does without.
 
 A restore puts catalogs back under the id they were saved with. An id already
-holding another connection is left alone: replacing it would hand this device's
-books to a server they never came from, and the reader can still add the missing
-catalog by hand.
+holding another connection is left alone — replacing it would hand this device's
+books to a server they never came from — with one exception: a row at that id
+holding **no secret at all**, of the same kind at the same address, is replaced
+by the archived catalog that has one. Without that exception a plain restore
+followed by a protected one would leave the password behind for good, since both
+the payload and the list skip an id already present. "Holds no secret" is read
+off the credential columns rather than `credentials`, because a WebDAV row with
+no password answers `Anonymous` there rather than null.
 
 The plain list is applied after the encrypted payload, not instead of it. That
 ordering is what makes one rule serve both cases: a catalog that came back with

@@ -1056,8 +1056,8 @@
         <item quantity="other">%1$d Bibliothekskataloge wiederhergestellt. Sie brauchen eine Anmeldung, bevor sie Bücher zeigen.</item>
     </plurals>
     <plurals name="settings_backup_catalogs_skipped">
-        <item quantity="one">%1$d Bibliothekskatalog konnte nicht mit Passwort gesichert werden und fehlt in dieser Sicherung.</item>
-        <item quantity="other">%1$d Bibliothekskataloge konnten nicht mit Passwort gesichert werden und fehlen in dieser Sicherung.</item>
+        <item quantity="one">%1$d Bibliothekskatalog wurde nur mit Adresse gesichert; er braucht eine Anmeldung, bevor er nutzbar ist.</item>
+        <item quantity="other">%1$d Bibliothekskataloge wurden nur mit Adresse gesichert; sie brauchen eine Anmeldung, bevor sie nutzbar sind.</item>
     </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">%1$d Schriftart wiederhergestellt.</item>

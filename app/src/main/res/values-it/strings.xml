@@ -1045,8 +1045,8 @@
         <item quantity="other">Biblioteche ripristinate: %1$d. Serve un accesso prima di mostrare i libri.</item>
     </plurals>
     <plurals name="settings_backup_catalogs_skipped">
-        <item quantity="one">La biblioteca %1$d non è stata salvata con la password, quindi non è in questo backup.</item>
-        <item quantity="other">%1$d biblioteche non sono state salvate con la password, quindi non sono in questo backup.</item>
+        <item quantity="one">La biblioteca %1$d è stata salvata solo con l’indirizzo; serve un accesso per usarla.</item>
+        <item quantity="other">%1$d biblioteche sono state salvate solo con l’indirizzo; serve un accesso per usarle.</item>
     </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">Ripristinato %1$d carattere.</item>

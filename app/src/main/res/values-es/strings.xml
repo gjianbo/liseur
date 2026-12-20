@@ -1045,8 +1045,8 @@
         <item quantity="other">Bibliotecas restauradas: %1$d. Necesitan iniciar sesión antes de mostrar libros.</item>
     </plurals>
     <plurals name="settings_backup_catalogs_skipped">
-        <item quantity="one">No se pudo guardar la biblioteca %1$d con su contraseña, así que no está en esta copia.</item>
-        <item quantity="other">No se pudieron guardar %1$d bibliotecas con su contraseña, así que no están en esta copia.</item>
+        <item quantity="one">La biblioteca %1$d solo se guardó con su dirección; hace falta iniciar sesión para usarla.</item>
+        <item quantity="other">%1$d bibliotecas solo se guardaron con su dirección; hace falta iniciar sesión para usarlas.</item>
     </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">Se restauró %1$d fuente.</item>

@@ -475,20 +475,23 @@ reasoning; this row is what a merge has to keep.
 | File | Where | Change |
 |---|---|---|
 | `AccountBackup.kt` | `encode()` / `decode()` | `displayName` and `preferredFormat` travel; `liseurToken` is always written as null, so a device token minted for one phone never moves to another |
+| | `decode()`, every field but `kind` and `baseUrl` | **a key that is not there reads as null** — false, or zero, for a capability flag. The payload's keys grew over time, so a strict read turns every archive an earlier version wrote into `INVALID_ARCHIVE`. Keep this and keep the two cases in `CatalogBackupTest` that hand-write the old shape; drop it and old backups stop opening |
 | | `encodeCatalog()` / `decodeCatalog()` / `encodeListedCatalog()` / `decodeListedCatalog()` | the catalog shapes: one with the row id and credentials, one with the row id and nothing that signs in |
 | `ConnectionBackupRepository.kt` | `export()` | `catalogs` and `catalogsSkipped` ride in the payload, read through `serverDao` |
 | | `listedCatalogs()` / `restoreListedCatalogs()` | the secret-free list, and putting it back |
 | | `prepareRestore()` / `validate()` | the catalogs are decoded before anything is written, and restored after the account |
 | `CatalogBackup.kt` (new) | whole file | export, the plain list, and both restores, over `RemoteServerDao` only, so a test needs no network |
+| `CatalogBackup.kt` | `restore()` / `isAnonymousRowOf()` | an id already taken is skipped, **except** a row with no secret at the same kind and address, which the archived copy with credentials replaces — otherwise a plain restore followed by a protected one drops the password for good. "No secret" is read off the credential columns, not `credentials`, which answers `Anonymous` for a passwordless WebDAV row |
 | `SettingsBackupRepository.kt` | `prepareExportLocked()`, after `canonicalizeBackupSettings` | `settings.json` gains a top-level `catalogs` key |
 | | `restore()`, right after the settings block | the list is applied after the payload, so it fills in what the payload could not carry and never replaces a catalog that came back with its password; `catalogsRestored` reports it |
 | | both constructors | `exportListedCatalogs` / `restoreListedCatalogs` hooks |
 | `AppContainer.kt` | the settings backup, and `connectionBackup` | the hooks and `serverDao` |
 
 **Why it cannot be undone piecewise.** The catalog array and the restore that
-reads it are one change, and the plain list is only correct together with the
-rule that the encrypted payload wins: half of it would either lose the catalogs
-or replace a working connection with one that cannot sign in.
+reads it are one change; the plain list is one change with the ordering that
+applies it after the payload; and the tolerant read in `decode()` is one change
+with the payload's growth — undoing that half alone makes every archive written
+before the growth unreadable.
 
 **Check.** Add a WebDAV share beside the library, export with a password: the
 archive's `connections.enc.json` holds it, and a restore on a wiped install

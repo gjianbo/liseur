@@ -1129,10 +1129,10 @@
         <item quantity="other">Obnoveno knihoven: %1$d. Než ukážou knihy, je nutné se přihlásit.</item>
     </plurals>
     <plurals name="settings_backup_catalogs_skipped">
-        <item quantity="one">Knihovnu %1$d nešlo uložit s heslem, proto v záloze není.</item>
-        <item quantity="few">Knihovny %1$d nešlo uložit s heslem, proto v záloze nejsou.</item>
-        <item quantity="many">Knihoven %1$d nešlo uložit s heslem, proto v záloze nejsou.</item>
-        <item quantity="other">Knihoven %1$d nešlo uložit s heslem, proto v záloze nejsou.</item>
+        <item quantity="one">U knihovny %1$d je v záloze jen adresa; před použitím je nutné se přihlásit.</item>
+        <item quantity="few">U knihovny %1$d je v záloze jen adresa; před použitím je nutné se přihlásit.</item>
+        <item quantity="many">U knihovny %1$d je v záloze jen adresa; před použitím je nutné se přihlásit.</item>
+        <item quantity="other">U knihovny %1$d je v záloze jen adresa; před použitím je nutné se přihlásit.</item>
     </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">Obnoveno %1$d písmo.</item>

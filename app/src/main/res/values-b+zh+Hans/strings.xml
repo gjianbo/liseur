@@ -88,8 +88,8 @@
         <item quantity="other">已恢复 %1$d 个书库，需要重新登录才能看到书。</item>
     </plurals>
     <plurals name="settings_backup_catalogs_skipped">
-        <item quantity="one">%1$d 个书库的密码读不出来，没有写进这份备份。</item>
-        <item quantity="other">%1$d 个书库的密码读不出来，没有写进这份备份。</item>
+        <item quantity="one">%1$d 个书库只备份了地址，需要重新登录才能使用。</item>
+        <item quantity="other">%1$d 个书库只备份了地址，需要重新登录才能使用。</item>
     </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="other">已恢复 %1$d 个字体。</item>

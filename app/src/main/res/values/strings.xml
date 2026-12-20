@@ -1085,8 +1085,8 @@
         <item quantity="other">Restored %1$d library catalogs. They need a sign-in before they can show books.</item>
     </plurals>
     <plurals name="settings_backup_catalogs_skipped">
-        <item quantity="one">%1$d library catalog could not be saved with its password, so it is not in this backup.</item>
-        <item quantity="other">%1$d library catalogs could not be saved with their passwords, so they are not in this backup.</item>
+        <item quantity="one">%1$d library catalog was saved without its password, so it needs a sign-in.</item>
+        <item quantity="other">%1$d library catalogs were saved without their passwords, so they need a sign-in.</item>
     </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">Restored %1$d font.</item>
