@@ -133,4 +133,144 @@ class ConnectionBackupRepositoryTest {
             CredentialCipher.keyForTesting = null
         }
     }
+
+    /**
+     * The catalogs beside the automatic connection.
+     *
+     * They live in the same table as the account but nothing used to carry them,
+     * so a restore brought back the main library and left the added shares to be
+     * typed in again. Their ids travel because a book's url spells its catalog's
+     * (`browse:<id>:…`), and their passwords only inside the encrypted payload.
+     */
+    @Test
+    fun `the catalogs travel with their passwords and come back under their ids`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, LiseurDatabase::class.java).build()
+        fun newKey() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        CredentialCipher.keyForTesting = newKey()
+        try {
+            val app = AppSettingsRepository(PreferenceDataStoreFactory.create(scope = backgroundScope) {
+                File(folder.root, "catalogs-app.preferences_pb")
+            })
+            val services = ServerConnections(
+                app, ServerKeys(folder.root, SecretCipher("catalogs-services").apply { keyForTesting = newKey() }),
+                scope = backgroundScope,
+            )
+            val kosync = KosyncAccountRepository(db.kosyncPeerDao(), db.syncPeerStateDao())
+            val account = RemoteAccountRepository(
+                dao = db.remoteServerDao(), bookDao = db.bookDao(), progressDao = db.readingProgressDao(),
+                bookRemoval = BookRemoval(db.bookDao(), db.readingSessionDao(), db.syncPeerStateDao(),
+                    db.workIdentityDao(), db.readingProgressDao(), db.annotationDao(), db.annotationSyncDao()),
+                seriesExtraDao = db.seriesExtraDao(), peerStateDao = db.syncPeerStateDao(), setups = emptyMap(),
+                inTransaction = { work -> db.withTransaction { work() } },
+            )
+            val dao = db.remoteServerDao()
+            val repository = ConnectionBackupRepository(
+                account, kosync, app, services, ServiceAccounts(context, services),
+                beforeReplace = {}, serverDao = dao,
+            )
+            dao.upsert(
+                RemoteServer(
+                    kind = ServerKind.WEBDAV, baseUrl = "https://nas.local/books", catalogUrl = "https://nas.local/books",
+                    username = "ada", passwordCipher = RemoteServer.seal("share-pw"), apiKeyCipher = null,
+                    accountId = null, userId = null, koboTokenCipher = null, canDownload = true,
+                    addedAt = 10, catalogSyncedAt = null, positionSyncedAt = null, syncToken = null,
+                ),
+            )
+            dao.upsert(
+                RemoteServer(
+                    id = 2, kind = ServerKind.WEBDAV, baseUrl = "https://nas.local/notes",
+                    catalogUrl = "https://nas.local/notes", username = "ada",
+                    passwordCipher = RemoteServer.seal("notes-pw"), apiKeyCipher = null, accountId = null,
+                    userId = null, koboTokenCipher = null, canDownload = true, addedAt = 11,
+                    catalogSyncedAt = null, positionSyncedAt = null, syncToken = null, displayName = "笔记",
+                ),
+            )
+            dao.upsert(
+                RemoteServer(
+                    id = 3, kind = ServerKind.KOMGA, baseUrl = "https://komga.local", catalogUrl = "https://komga.local",
+                    username = "reader", passwordCipher = null, apiKeyCipher = RemoteServer.seal("key-123"),
+                    accountId = null, userId = null, koboTokenCipher = null, canDownload = true,
+                    addedAt = 12, catalogSyncedAt = null, positionSyncedAt = null, syncToken = null,
+                ),
+            )
+            // validate() reads the app's AI server list, which a device that
+            // never added one does not have.
+            app.addServer("Voice", "https://voice.example/v1")
+            val values = app.backupValues()
+
+            val payload = repository.export()
+            val catalogs = payload.getJSONArray("catalogs")
+            assertEquals(2, catalogs.length())
+            assertEquals(0, payload.getInt("catalogsSkipped"))
+            ConnectionBackupRepository.validate(payload, values)
+            assertTrue(payload.toString().contains("notes-pw"))
+
+            // The plain list is what an archive without a password carries.
+            val listed = repository.listedCatalogs()!!
+            assertEquals(2, listed.length())
+            assertFalse(listed.toString().contains("notes-pw"))
+            assertFalse(listed.toString().contains("key-123"))
+
+            // A device with none of them: rows, address, credentials.
+            dao.delete(2)
+            dao.delete(3)
+
+            repository.prepareRestore(payload, values)()
+            assertEquals(listOf(2L, 3L), dao.browseServers().map { it.id })
+            assertEquals(
+                "notes-pw",
+                (dao.get(2)!!.credentials as RemoteCredentials.Basic).password,
+            )
+            assertEquals("key-123", (dao.get(3)!!.credentials as RemoteCredentials.ApiKey).key)
+            assertEquals("笔记", dao.get(2)!!.displayName)
+
+            // An id already spent on another share is left alone rather than replaced.
+            dao.delete(3)
+            dao.upsert(
+                RemoteServer(
+                    id = 3, kind = ServerKind.WEBDAV, baseUrl = "https://mine.local/books",
+                    catalogUrl = "https://mine.local/books", username = "me",
+                    passwordCipher = RemoteServer.seal("my-pw"), apiKeyCipher = null, accountId = null,
+                    userId = null, koboTokenCipher = null, canDownload = true, addedAt = 13,
+                    catalogSyncedAt = null, positionSyncedAt = null, syncToken = null,
+                ),
+            )
+            dao.delete(2)
+
+            // A share whose password this Keystore cannot open: left out of the
+            // payload and counted, and still recoverable from the plain list as
+            // a share to sign into.
+            dao.upsert(
+                RemoteServer(
+                    id = 4, kind = ServerKind.WEBDAV, baseUrl = "https://broken.local/books",
+                    catalogUrl = "https://broken.local/books", username = "bob",
+                    passwordCipher = "not-a-cipher", apiKeyCipher = null, accountId = null,
+                    userId = null, koboTokenCipher = null, canDownload = true, addedAt = 14,
+                    catalogSyncedAt = null, positionSyncedAt = null, syncToken = null,
+                ),
+            )
+            val withBroken = repository.export()
+            assertEquals(1, withBroken.getInt("catalogsSkipped"))
+            val brokenCatalogs = withBroken.getJSONArray("catalogs")
+            assertEquals(
+                "the unreadable share must not be in the payload",
+                listOf(3L),
+                (0 until brokenCatalogs.length()).map { brokenCatalogs.getJSONObject(it).getLong("id") },
+            )
+            val listedWithBroken = repository.listedCatalogs()!!
+            dao.delete(4)
+            assertTrue(repository.restoreListedCatalogs(listedWithBroken) >= 1)
+            assertEquals(RemoteCredentials.Anonymous, dao.get(4)!!.credentials)
+            dao.delete(4)
+
+            repository.prepareRestore(payload, values)()
+            assertEquals("https://mine.local/books", dao.get(3)!!.baseUrl)
+            assertEquals("my-pw", (dao.get(3)!!.credentials as RemoteCredentials.Basic).password)
+            assertEquals(listOf(2L, 3L), dao.browseServers().map { it.id })
+        } finally {
+            db.close()
+            CredentialCipher.keyForTesting = null
+        }
+    }
 }
