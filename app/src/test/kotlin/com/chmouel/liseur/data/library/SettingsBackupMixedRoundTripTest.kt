@@ -27,7 +27,9 @@ import com.chmouel.liseur.data.settings.ReaderPreferencesRepository
 import com.chmouel.liseur.data.settings.UserFontRepository
 import java.io.File
 import java.security.MessageDigest
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -68,6 +70,7 @@ class SettingsBackupMixedRoundTripTest {
     private val chapterId = "c_" + sha256((bookId + "intro.md").toByteArray()).take(12)
 
     private val epubUrl = "calibre:uuid-mixed-book"
+    private val PASSWORD = "backup password".toCharArray()
 
     @Before
     fun open() {
@@ -97,6 +100,9 @@ class SettingsBackupMixedRoundTripTest {
     private fun repository(
         scope: CoroutineScope,
         limits: BookArchiveLimits = BookArchiveLimits(),
+        /** Only a password export asks for connections; the rest never do. */
+        connections: (suspend () -> JSONObject)? = null,
+        connectionRestore: ((JSONObject, JSONObject) -> (suspend () -> Unit))? = null,
     ): SettingsBackupRepository =
         SettingsBackupRepository(
             context,
@@ -111,6 +117,10 @@ class SettingsBackupMixedRoundTripTest {
                 inTransaction = { work -> library.withTransaction { work() } },
             ),
             CompanionBackupRepository({ error("no companion here") }, library.bookDao(), storeExists = { false }),
+            exportConnections = connections ?: { error("Connection backup unavailable") },
+            prepareConnectionRestore = connectionRestore ?: { _, _ ->
+                suspend { error("Connection restore unavailable") }
+            },
             sessions = ReadingSessionBackupRepository(
                 library.readingSessionDao(),
                 library.bookDao(),
@@ -383,6 +393,142 @@ class SettingsBackupMixedRoundTripTest {
         val exported = tight.exportTo(Uri.fromFile(File(folder.root, "over-count.zip")), bookUrls = urls)
 
         assertEquals(SettingsBackupExportResult.Failed(SettingsBackupFailure.TOO_LARGE), exported)
+    }
+
+    /**
+     * A password only ever encrypts `connections.json`, so the question is
+     * whether the books ride along untouched: the archive still holds the
+     * bundle, a restore without the password brings nothing back, and the same
+     * restore with it brings the Markdown book back.
+     */
+    @Test
+    fun `a password archive carries the markdown book too`() = runTest {
+        seedMarkdown()
+        val mdUrl = MdShelfBridge.urlFor(bookId)
+        val zip = Uri.fromFile(File(folder.root, "encrypted.zip"))
+        val backup = repository(
+            this,
+            connections = { JSONObject().put("version", 1).put("account", JSONObject.NULL)
+                .put("kosync", JSONObject.NULL).put("keys", JSONObject()).put("gemini", JSONObject.NULL) },
+            connectionRestore = { _, _ -> suspend { } },
+        )
+
+        val exported = backup.exportTo(zip, password = PASSWORD, bookUrls = setOf(mdUrl))
+        assertTrue("export failed: $exported", exported is SettingsBackupExportResult.Exported)
+        ZipFile(zip.path).use { archive ->
+            assertNotNull("the archive should be encrypted", archive.getEntry("connections.enc.json"))
+            val mdEntries = archive.entries().asSequence().map { it.name }
+                .filter { it.startsWith("books/") && it.endsWith(".mdz") }.toList()
+            assertEquals(1, mdEntries.size)
+        }
+
+        dropMarkdown()
+
+        val first = backup.inspect(zip) as SettingsBackupInspection.Ready
+        assertEquals(
+            SettingsBackupRestoreResult.Failed(SettingsBackupFailure.PASSWORD),
+            backup.restore(first.archiveId),
+        )
+        assertEquals("a refused restore must not import the book", null, md.books().get(bookId))
+
+        val second = backup.inspect(zip) as SettingsBackupInspection.Ready
+        val restored = backup.restore(second.archiveId, PASSWORD)
+        assertTrue("restore failed: $restored", restored is SettingsBackupRestoreResult.Restored)
+        restored as SettingsBackupRestoreResult.Restored
+        assertEquals(1, restored.mdBooksImported)
+        assertEquals(0, restored.mdBookFailures)
+        assertNotNull(md.books().get(bookId))
+    }
+
+    /**
+     * The other direction of the same restore: the device still has the book.
+     *
+     * A restore must not shelve a second copy of it, and must not drag the
+     * reader back to where the archive says they were — the place already moved
+     * on this device and it wins.
+     */
+    @Test
+    fun `a markdown book the device already holds is not a second copy`() = runTest {
+        seedMarkdown()
+        val mdUrl = MdShelfBridge.urlFor(bookId)
+        val zip = Uri.fromFile(File(folder.root, "already-there.zip"))
+        val backup = repository(this)
+
+        val exported = backup.exportTo(zip, bookUrls = setOf(mdUrl))
+        assertTrue("export failed: $exported", exported is SettingsBackupExportResult.Exported)
+
+        // Reading continued after the backup: this place is newer than the one
+        // the archive carries and must survive the restore.
+        md.progress().upsert(
+            MdProgress(
+                bookId = bookId,
+                chapterId = chapterId,
+                anchor = "r:40:45",
+                updatedAt = 1_800_000_000_000,
+                selector = "body > p:nth-of-type(9)",
+            ),
+        )
+
+        val inspection = backup.inspect(zip) as SettingsBackupInspection.Ready
+        assertEquals(1, inspection.preview.mdBookCount)
+        assertEquals("the book is already here", 0, inspection.preview.mdBooksToImport)
+
+        val restored = backup.restore(inspection.archiveId)
+        assertTrue("restore failed: $restored", restored is SettingsBackupRestoreResult.Restored)
+        restored as SettingsBackupRestoreResult.Restored
+        assertEquals(0, restored.mdBooksImported)
+        assertEquals(1, restored.mdBooksAlreadyPresent)
+        assertEquals(0, restored.mdBookFailures)
+
+        assertEquals("a second copy was shelved", 1, md.books().list().size)
+        assertEquals("the newer local place was overwritten", "r:40:45", md.progress().get(bookId)?.anchor)
+    }
+
+    /**
+     * A bundle that arrived short.
+     *
+     * `books.json` says how big each entry is, and a `books/…mdz` that does not
+     * measure up is a torn archive: it is refused before anything is imported,
+     * rather than becoming a book with half its chapters.
+     */
+    @Test
+    fun `a truncated markdown entry is refused, not half imported`() = runTest {
+        seedMarkdown()
+        val mdUrl = MdShelfBridge.urlFor(bookId)
+        val zip = Uri.fromFile(File(folder.root, "whole.zip"))
+        val backup = repository(this)
+        assertTrue(backup.exportTo(zip, bookUrls = setOf(mdUrl)) is SettingsBackupExportResult.Exported)
+
+        val damaged = File(folder.root, "torn.zip")
+        ZipFile(zip.path).use { source ->
+            ZipOutputStream(damaged.outputStream()).use { out ->
+                for (entry in source.entries()) {
+                    val bytes = source.getInputStream(entry).readBytes()
+                    val kept = if (entry.name.endsWith(".mdz")) bytes.copyOf(bytes.size - 64) else bytes
+                    out.putNextEntry(ZipEntry(entry.name))
+                    out.write(kept)
+                    out.closeEntry()
+                }
+            }
+        }
+        dropMarkdown()
+
+        val inspection = backup.inspect(Uri.fromFile(damaged))
+
+        assertEquals(
+            SettingsBackupInspection.Failed(SettingsBackupFailure.INVALID_ARCHIVE),
+            inspection,
+        )
+        assertEquals("a refused archive must not import anything", null, md.books().get(bookId))
+    }
+
+    /** The device loses the Markdown book: rows, marks, place, bundle and shelf stub. */
+    private suspend fun dropMarkdown() {
+        library.bookDao().deleteByUrls(listOf(MdShelfBridge.urlFor(bookId)))
+        md.books().delete(bookId)
+        md.notes().delete("n1")
+        md.progress().clear(bookId)
+        File(context.filesDir, "md/books/$bookId").deleteRecursively()
     }
 
     private fun epubFileBytes(): ByteArray = context.assets.open("samples/en.epub").use { it.readBytes() }

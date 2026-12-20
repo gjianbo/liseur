@@ -225,6 +225,15 @@ class MdBackupRepository(
         for (record in files) {
             if (record.kind != BookFileKind.MARKDOWN) continue
             currentCoroutineContext().ensureActive()
+            // The archive stages only the entries a restore is missing, so a
+            // book this device already holds arrives with no file at all. That
+            // is "already here", not a failure — the same split the EPUB side
+            // makes by walking its plan's missing list rather than the records.
+            if (record.bookId.removePrefix(MdShelfBridge.URL_PREFIX) in held) {
+                aliases[record.bookId] = record.bookId
+                alreadyPresent++
+                continue
+            }
             val staged = stagedFiles[record.entryPath]
             if (staged == null || !staged.isFile) {
                 failures++
