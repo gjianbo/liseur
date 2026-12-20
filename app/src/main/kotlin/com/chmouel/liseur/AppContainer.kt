@@ -640,6 +640,8 @@ class AppContainer(
             restoreAppSettings = { values -> serverConnections.restore(values) { appSettings.restoreBackupValues(values) } },
             exportConnections = { connectionBackup.export() },
             prepareConnectionRestore = { payload, values -> connectionBackup.prepareRestore(payload, values) },
+            exportListedCatalogs = { connectionBackup.listedCatalogs() },
+            restoreListedCatalogs = { listed -> connectionBackup.restoreListedCatalogs(listed) },
         )
 
     private val connectionBackup by lazy {
@@ -652,6 +654,7 @@ class AppContainer(
             beforeReplace = { bookDownloads.cancelAll(com.chmouel.liseur.data.calibre.BulkStopReason.ACCOUNT_CHANGED) },
             exportTrackers = { readingTracker.backup(it) },
             prepareTrackers = { readingTracker.prepareRestore(it) },
+            serverDao = database.remoteServerDao(),
         )
     }
 

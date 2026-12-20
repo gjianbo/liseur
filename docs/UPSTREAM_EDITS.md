@@ -466,6 +466,36 @@ wiped install brings back both, with each book's marks, place and sessions on
 the url it now has. Then a budget of exactly the EPUB's size must fail the
 export rather than write it.
 
+### 20. A settings backup carries every catalog
+
+An archive held one connection — the library's automatic source — and only when
+it had a password. Every catalog added beside it was left out. ADR-0095 has the
+reasoning; this row is what a merge has to keep.
+
+| File | Where | Change |
+|---|---|---|
+| `AccountBackup.kt` | `encode()` / `decode()` | `displayName` and `preferredFormat` travel; `liseurToken` is always written as null, so a device token minted for one phone never moves to another |
+| | `encodeCatalog()` / `decodeCatalog()` / `encodeListedCatalog()` / `decodeListedCatalog()` | the catalog shapes: one with the row id and credentials, one with the row id and nothing that signs in |
+| `ConnectionBackupRepository.kt` | `export()` | `catalogs` and `catalogsSkipped` ride in the payload, read through `serverDao` |
+| | `listedCatalogs()` / `restoreListedCatalogs()` | the secret-free list, and putting it back |
+| | `prepareRestore()` / `validate()` | the catalogs are decoded before anything is written, and restored after the account |
+| `CatalogBackup.kt` (new) | whole file | export, the plain list, and both restores, over `RemoteServerDao` only, so a test needs no network |
+| `SettingsBackupRepository.kt` | `prepareExportLocked()`, after `canonicalizeBackupSettings` | `settings.json` gains a top-level `catalogs` key |
+| | `restore()`, right after the settings block | the list is applied after the payload, so it fills in what the payload could not carry and never replaces a catalog that came back with its password; `catalogsRestored` reports it |
+| | both constructors | `exportListedCatalogs` / `restoreListedCatalogs` hooks |
+| `AppContainer.kt` | the settings backup, and `connectionBackup` | the hooks and `serverDao` |
+
+**Why it cannot be undone piecewise.** The catalog array and the restore that
+reads it are one change, and the plain list is only correct together with the
+rule that the encrypted payload wins: half of it would either lose the catalogs
+or replace a working connection with one that cannot sign in.
+
+**Check.** Add a WebDAV share beside the library, export with a password: the
+archive's `connections.enc.json` holds it, and a restore on a wiped install
+brings it back under the same id with its password. Export again without a
+password: `settings.json` holds its address and no password, and the restore
+brings the catalog back as a share that asks for a sign-in.
+
 ### Additional registrations
 
 | Upstream file | Registration | Check after a merge |

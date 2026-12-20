@@ -15,6 +15,8 @@ internal object AccountBackup {
         put("baseUrl", server.baseUrl)
         put("catalogUrl", server.catalogUrl ?: JSONObject.NULL)
         put("username", server.username ?: JSONObject.NULL)
+        put("displayName", server.displayName ?: JSONObject.NULL)
+        put("preferredFormat", server.preferredFormat ?: JSONObject.NULL)
         put(
             "accountId",
             server.accountId.takeUnless { server.kind == ServerKind.LISEUR_SYNC } ?: JSONObject.NULL,
@@ -31,12 +33,27 @@ internal object AccountBackup {
         put("canAdmin", server.canAdmin)
         mapOf("password" to server.passwordCipher, "apiKey" to server.apiKeyCipher,
             "koboToken" to server.koboTokenCipher,
-            "liseurToken" to server.liseurTokenCipher.takeUnless { server.kind == ServerKind.LISEUR_SYNC },
+            // liseur-sync's credential is a device token minted for this phone,
+            // never a password the reader typed: it stays here and the restored
+            // device pairs again. Carrying it would make two devices one device
+            // in the server's op log, and revoking it on either would break both.
+            "liseurToken" to null,
             "orbitAccess" to server.orbitAccessCipher, "orbitRefresh" to server.orbitRefreshCipher,
         ).forEach { (name, cipher) ->
             put(name, cipher?.let { CredentialCipher.decrypt(it) ?: throw UnreadableCredentialException() } ?: JSONObject.NULL)
         }
     }
+
+    /**
+     * A browse-only catalog, with the row id it answers to.
+     *
+     * The id travels because a book's url spells it (`browse:<id>:…`), so a
+     * restored catalog that came back under another id would leave every book
+     * taken from it pointing at nothing.
+     */
+    fun encodeCatalog(server: RemoteServer): JSONObject = JSONObject()
+        .put("id", server.id)
+        .put("account", encode(server))
 
     /** With the identity seal this only validates; the restore seals on the destination device. */
     fun decode(json: JSONObject, seal: (String) -> String = { it }): RemoteServer {
@@ -71,6 +88,7 @@ internal object AccountBackup {
             liseurTokenCipher = liseurToken, liseurAccountId = text("liseurAccountId"),
             orbitAccessCipher = secret("orbitAccess"), orbitRefreshCipher = secret("orbitRefresh"),
             orbitAccessExpires = number("orbitAccessExpires"), orbitSessionId = int("orbitSessionId"),
+            displayName = text("displayName"), preferredFormat = text("preferredFormat"),
         )
         require(when (kind) {
             ServerKind.CALIBRE -> server.username != null && server.passwordCipher != null
@@ -83,8 +101,54 @@ internal object AccountBackup {
         return server
     }
 
+    /** One catalog entry of an encrypted payload, back as the row it came from. */
+    fun decodeCatalog(json: JSONObject, seal: (String) -> String = { it }): RemoteServer {
+        val id = json.getLong("id")
+        require(id > RemoteServer.SINGLE_ID)
+        return decode(json.getJSONObject("account"), seal).copy(id = id)
+    }
+
+    /**
+     * What the plain list carries: where a catalog is and what it is called,
+     * and no secret at all.
+     *
+     * A row built from this cannot reach its server until the reader signs in
+     * again — that is the point. It exists so an archive without a password
+     * still brings the libraries back as a list to sign into, rather than
+     * leaving the shelf empty and the addresses nowhere.
+     */
+    fun encodeListedCatalog(server: RemoteServer): JSONObject = JSONObject()
+        .put("id", server.id)
+        .put("kind", server.kind.name)
+        .put("baseUrl", server.baseUrl)
+        .put("catalogUrl", server.catalogUrl ?: JSONObject.NULL)
+        .put("username", server.username ?: JSONObject.NULL)
+        .put("displayName", server.displayName ?: JSONObject.NULL)
+        .put("preferredFormat", server.preferredFormat ?: JSONObject.NULL)
+
+    fun decodeListedCatalog(json: JSONObject): RemoteServer? {
+        val id = json.getLong("id")
+        if (id <= RemoteServer.SINGLE_ID) return null
+        val kind = runCatching { ServerKind.valueOf(json.getString("kind")) }.getOrNull() ?: return null
+        val base = runCatching { json.getString("baseUrl") }.getOrNull() ?: return null
+        if (runCatching { validateUrl(base) }.isFailure) return null
+        val catalog = json.text("catalogUrl")?.also { if (runCatching { validateUrl(it) }.isFailure) return null }
+        return RemoteServer(
+            id = id, kind = kind, baseUrl = base, catalogUrl = catalog,
+            username = json.text("username"), passwordCipher = null, apiKeyCipher = null,
+            accountId = null, userId = null, koboTokenCipher = null, canDownload = false,
+            addedAt = System.currentTimeMillis(), catalogSyncedAt = null, positionSyncedAt = null,
+            syncToken = null, displayName = json.text("displayName"),
+            preferredFormat = json.text("preferredFormat"),
+        )
+    }
+
     fun validateUrl(value: String) {
         val url = requireNotNull(value.toHttpUrlOrNull())
         require(url.username.isEmpty() && url.password.isEmpty() && url.fragment == null)
     }
 }
+
+/** A nullable string of the payload; a missing key and a JSON null read the same. */
+private fun JSONObject.text(name: String): String? =
+    if (!has(name) || get(name) == JSONObject.NULL) null else get(name) as? String

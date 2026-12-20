@@ -194,6 +194,8 @@ sealed interface SettingsBackupRestoreResult {
         val mdBooksImported: Int = 0,
         val mdBooksAlreadyPresent: Int = 0,
         val mdBookFailures: Int = 0,
+        /** Catalogs from the archive's plain list that this device did not hold. */
+        val catalogsRestored: Int = 0,
     ) : SettingsBackupRestoreResult
 
     data class Failed(val failure: SettingsBackupFailure) : SettingsBackupRestoreResult
@@ -222,6 +224,16 @@ class SettingsBackupRepository internal constructor(
      * this repository writes and reads back through the reader's own importer.
      */
     private val markdown: MdBackupRepository? = null,
+    /**
+     * The saved catalogs, named and addressed but with no secret.
+     *
+     * They ride in `settings.json`, which every version of this archive reads
+     * and every version ignores unknown keys of, so an archive made here still
+     * restores its settings elsewhere and an archive without them still reads.
+     */
+    private val exportListedCatalogs: suspend () -> JSONArray? = { null },
+    /** Puts those catalogs back, when the archive carried no passwords. */
+    private val restoreListedCatalogs: suspend (JSONArray) -> Int = { 0 },
     internal val bookLimits: BookArchiveLimits = BookArchiveLimits(),
 ) {
     constructor(
@@ -240,6 +252,8 @@ class SettingsBackupRepository internal constructor(
         books: BookBackupRepository? = null,
         metadataOverrides: BookMetadataOverrideBackupRepository? = null,
         markdown: MdBackupRepository? = null,
+        exportListedCatalogs: suspend () -> JSONArray? = { null },
+        restoreListedCatalogs: suspend (JSONArray) -> Int = { 0 },
     ) : this(
         context = context,
         appSettings = appSettings,
@@ -256,6 +270,8 @@ class SettingsBackupRepository internal constructor(
         books = books,
         metadataOverrides = metadataOverrides,
         markdown = markdown,
+        exportListedCatalogs = exportListedCatalogs,
+        restoreListedCatalogs = restoreListedCatalogs,
         bookLimits = BookArchiveLimits(),
     )
     private val operationMutex = Mutex()
@@ -367,6 +383,9 @@ class SettingsBackupRepository internal constructor(
                 settings.getJSONObject("app").put(ServerSettings.SERVERS_NAME, "[]")
             }
             canonicalizeBackupSettings(settings)
+            // After canonicalising, so nothing here can be mistaken for a
+            // setting the app reads back: this is the shelf's own list.
+            exportListedCatalogs()?.let { settings.put(CATALOGS_KEY, it) }
             var liseurSyncNeedsPairing = false
             val connectionBytes = password?.let {
                 val payload = try {
@@ -1005,6 +1024,10 @@ class SettingsBackupRepository internal constructor(
                 } catch (e: Exception) {
                     return@withContext SettingsBackupRestoreResult.Failed(SettingsBackupFailure.RESTORE)
                 }
+                // The list of catalogs, when the archive carried them without
+                // passwords. Applied below only if the encrypted payload did
+                // not already bring the same catalogs back with their secrets.
+                val listedCatalogs = settings.optJSONArray(CATALOGS_KEY)
                 var appSettingsRestored = false
                 try {
                     // Once a connection restore begins, any failure may follow durable writes.
@@ -1026,6 +1049,22 @@ class SettingsBackupRepository internal constructor(
                         SettingsBackupRestoreResult.Failed(SettingsBackupFailure.RESTORE)
                     }
                 }
+
+                // The list fills in what the encrypted payload could not carry:
+                // it is applied after the payload, so a catalog that came back
+                // with its password is already on the shelf under its id and is
+                // left as it is, while one whose credential this archive could
+                // not read still comes back as a share to sign into.
+                val catalogsRestored = if (listedCatalogs != null) {
+                    try {
+                        restoreListedCatalogs(listedCatalogs)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Could not restore the listed catalogs", e)
+                        0
+                    }
+                } else 0
 
                 var imported = 0
                 var present = 0
@@ -1202,6 +1241,7 @@ class SettingsBackupRepository internal constructor(
                     mdBooksImported = markdownOutcome.imported,
                     mdBooksAlreadyPresent = markdownOutcome.alreadyPresent,
                     mdBookFailures = markdownOutcome.failures,
+                    catalogsRestored = catalogsRestored,
                 )
             } finally {
                 if (!retainForRetry) removeStaging(archive.stagingDirectory)
@@ -2114,6 +2154,16 @@ class SettingsBackupRepository internal constructor(
         private const val SESSIONS_PATH = "sessions.json"
         private const val BOOKS_PATH = "books.json"
         /** Markdown places; see `BackedUpMdPosition`. Absent from every archive before format 8. */
+        /**
+         * The shelf's catalogs inside `settings.json`, without their secrets.
+         *
+         * A top-level key rather than an archive entry of its own: the entry
+         * list is versioned, so a new file would make every older build refuse
+         * the archive, while an unknown key of `settings.json` is ignored by
+         * every build — this one restores the list, an older one simply does
+         * without it.
+         */
+        private const val CATALOGS_KEY = "catalogs"
         private const val MD_POSITIONS_PATH = "md_positions.json"
         private const val METADATA_OVERRIDES_PATH = "metadata_overrides.json"
         private val METADATA_COVER_ENTRY_PATH = Regex("metadata_covers/[0-9a-f]{64}\\.jpg")

@@ -2,6 +2,8 @@ package com.chmouel.liseur.data.library
 
 import com.chmouel.liseur.data.calibre.CredentialCipher
 import com.chmouel.liseur.data.db.KosyncPeer
+import com.chmouel.liseur.data.db.RemoteServer
+import com.chmouel.liseur.data.db.RemoteServerDao
 import com.chmouel.liseur.data.kosync.KosyncAccountRepository
 import com.chmouel.liseur.data.remote.AccountBackup
 import com.chmouel.liseur.data.remote.RemoteAccountRepository
@@ -11,6 +13,7 @@ import com.chmouel.liseur.data.settings.ServerSettings
 import com.chmouel.liseur.providers.ServerConnections
 import com.chmouel.liseur.providers.ServiceAccounts
 import kotlinx.coroutines.flow.first
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal class ConnectionBackupRepository(
@@ -24,6 +27,14 @@ internal class ConnectionBackupRepository(
     private val exportTrackers: suspend (JSONObject) -> Unit = {},
     /** Reads the trackers' part of a backup up front, and returns what puts it back. */
     private val prepareTrackers: (JSONObject) -> (suspend () -> Unit) = { {} },
+    /**
+     * The saved catalogs, when there is a database to read them from.
+     *
+     * Null in the tests that only care about the account: a browse-only
+     * catalog is a second connection, and one of them missing from an archive
+     * is a library the reader has to add again by hand.
+     */
+    private val serverDao: RemoteServerDao? = null,
 ) {
     suspend fun export(): JSONObject {
         val keys = JSONObject()
@@ -31,6 +42,7 @@ internal class ConnectionBackupRepository(
         servers.mapNotNull { ServerConnections.originOf(it.url) }.distinct().forEach { origin ->
             services.key(origin)?.let { keys.put(origin, it) }
         }
+        val (catalogs, catalogsSkipped) = catalogsForExport()
         val backup = JSONObject().put("version", 1)
             .put("account", accounts.current()?.let(AccountBackup::encode) ?: JSONObject.NULL)
             .put("kosync", kosync.current()?.let { peer ->
@@ -39,9 +51,24 @@ internal class ConnectionBackupRepository(
             } ?: JSONObject.NULL)
             .put("keys", keys)
             .put("gemini", serviceAccounts.backupKey() ?: JSONObject.NULL)
+            .put("catalogs", catalogs)
+            .put("catalogsSkipped", catalogsSkipped)
         exportTrackers(backup)
         return backup
     }
+
+    private suspend fun catalogsForExport(): Pair<JSONArray, Int> =
+        serverDao?.let { CatalogBackup.export(it) } ?: (JSONArray() to 0)
+
+    /**
+     * The catalogs, named and addressed but carrying no secret.
+     *
+     * Written into the archive whether or not it has a password, so the links
+     * come back on a new device even when the reader chose not to protect the
+     * archive; the passwords then stay behind and each catalog asks for a
+     * sign-in. Null when there is nothing to list.
+     */
+    suspend fun listedCatalogs(): JSONArray? = serverDao?.let { CatalogBackup.listed(it) }
 
     fun prepareRestore(payload: JSONObject, app: JSONObject): suspend () -> Unit {
         // Seal account credentials before retiring any account, so Keystore failures cannot drop it.
@@ -53,6 +80,12 @@ internal class ConnectionBackupRepository(
         val keys = payload.getJSONObject("keys").let { json ->
             json.keys().asSequence().associateWith { json.getString(it) }
         }
+        val catalogs = payload.nullableArray("catalogs")
+            ?.let { array -> (0 until array.length()).mapNotNull { runCatching { array.getJSONObject(it) }.getOrNull() } }
+            .orEmpty()
+            .mapNotNull { entry ->
+                runCatching { AccountBackup.decodeCatalog(entry, CredentialCipher::encrypt) }.getOrNull()
+            }
         val trackers = prepareTrackers(payload)
         return {
             beforeReplace()
@@ -61,10 +94,32 @@ internal class ConnectionBackupRepository(
                 serviceAccounts.restoreKey(payload.nullableText("gemini"))
                 accounts.restoreBackup(account)
                 kosync.restoreBackup(peer)
+                restoreCatalogs(catalogs)
                 trackers()
             }
         }
     }
+
+    /**
+     * Puts the archived catalogs back under the ids they were saved with.
+     *
+     * A book's url spells its catalog's id (`browse:<id>:…`), so a catalog under
+     * a new id would orphan every book taken from it. An id already holding
+     * another connection is left alone: overwriting it would be worse than the
+     * catalog not coming back, and the reader is told how many came back.
+     */
+    private suspend fun restoreCatalogs(catalogs: List<RemoteServer>): Int =
+        serverDao?.let { CatalogBackup.restore(it, catalogs) } ?: 0
+
+    /**
+     * Adds the catalogs an archive listed without their passwords.
+     *
+     * Only the ones this device does not already hold: a catalog that came back
+     * with its password from the encrypted payload must not be replaced by the
+     * same catalog without one.
+     */
+    suspend fun restoreListedCatalogs(listed: JSONArray): Int =
+        serverDao?.let { CatalogBackup.restoreListed(it, listed) } ?: 0
 
     companion object {
         fun validate(payload: JSONObject, app: JSONObject) {
@@ -82,6 +137,14 @@ internal class ConnectionBackupRepository(
                 require(origin in origins && (keys.get(origin) as? String)?.isNotBlank() == true)
             }
             payload.nullableText("gemini")?.let { require(it.isNotBlank()) }
+            // Every catalog is decoded here, before anything is written: an
+            // archive with one bad entry is refused whole rather than leaving
+            // half the libraries on a device and half of them missing.
+            payload.nullableArray("catalogs")?.let { array ->
+                for (index in 0 until array.length()) {
+                    AccountBackup.decodeCatalog(array.getJSONObject(index))
+                }
+            }
         }
     }
 }
@@ -91,3 +154,6 @@ private fun JSONObject.nullableObject(key: String): JSONObject? =
 
 private fun JSONObject.nullableText(key: String): String? =
     if (get(key) == JSONObject.NULL) null else get(key) as? String ?: error("Invalid credential")
+
+private fun JSONObject.nullableArray(key: String): JSONArray? =
+    if (!has(key) || get(key) == JSONObject.NULL) null else get(key) as? JSONArray
