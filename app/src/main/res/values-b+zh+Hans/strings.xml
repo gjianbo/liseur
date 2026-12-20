@@ -83,6 +83,14 @@
     <plurals name="settings_backup_exported">
         <item quantity="other">备份已保存，包含 %1$d 个自定义字体。</item>
     </plurals>
+    <plurals name="settings_backup_catalogs_restored">
+        <item quantity="one">已恢复 %1$d 个书库，需要重新登录才能看到书。</item>
+        <item quantity="other">已恢复 %1$d 个书库，需要重新登录才能看到书。</item>
+    </plurals>
+    <plurals name="settings_backup_catalogs_skipped">
+        <item quantity="one">%1$d 个书库的密码读不出来，没有写进这份备份。</item>
+        <item quantity="other">%1$d 个书库的密码读不出来，没有写进这份备份。</item>
+    </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="other">已恢复 %1$d 个字体。</item>
     </plurals>

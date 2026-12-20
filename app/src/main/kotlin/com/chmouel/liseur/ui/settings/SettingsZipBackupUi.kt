@@ -89,6 +89,7 @@ sealed interface SettingsBackupUiStatus {
         val sessions: Int = 0,
         val bookBytes: Long = 0,
         val mdBooks: Int = 0,
+        val catalogsSkipped: Int = 0,
     ) : SettingsBackupUiStatus
     data class Restored(
         val fontsImported: Int,
@@ -108,6 +109,7 @@ sealed interface SettingsBackupUiStatus {
         val sessionsAlreadyPresent: Int = 0,
         val mdBooksImported: Int = 0,
         val mdBooksAlreadyPresent: Int = 0,
+        val catalogsRestored: Int = 0,
         val mdBookFailures: Int = 0,
     ) : SettingsBackupUiStatus
 
@@ -283,6 +285,7 @@ internal class SettingsBackupViewModel(
                                 sessions = result.sessions,
                                 bookBytes = result.bookBytes,
                                 mdBooks = result.mdBooks,
+                                catalogsSkipped = result.catalogsSkipped,
                             )
                         is SettingsBackupExportResult.Failed -> SettingsBackupUiStatus.Failed(result.failure)
                     })
@@ -441,6 +444,7 @@ internal class SettingsBackupViewModel(
                                     mdBooksImported = result.mdBooksImported,
                                     mdBooksAlreadyPresent = result.mdBooksAlreadyPresent,
                                     mdBookFailures = result.mdBookFailures,
+                                    catalogsRestored = result.catalogsRestored,
                                 )
                                 is SettingsBackupRestoreResult.Failed ->
                                     SettingsBackupUiStatus.Failed(result.failure)

@@ -490,6 +490,13 @@ fun SettingsBackupScreen(
                             if (status.translationBooks > 0 || status.translationBooksSkipped > 0) {
                                 stringResource(R.string.whole_book_backup_exported, status.translationBooks, status.translationBooksSkipped)
                             } else { null },
+                            if (status.catalogsSkipped > 0) {
+                                pluralStringResource(
+                                    R.plurals.settings_backup_catalogs_skipped,
+                                    status.catalogsSkipped,
+                                    status.catalogsSkipped,
+                                )
+                            } else { null },
                             if (status.liseurSyncNeedsPairing) {
                                 stringResource(
                                     R.string.settings_backup_liseur_sync_exported_notice,
@@ -540,6 +547,13 @@ fun SettingsBackupScreen(
                                 } else { null },
                                 if (status.mdBooksAlreadyPresent > 0) {
                                     pluralStringResource(R.plurals.settings_backup_books_already_here, status.mdBooksAlreadyPresent, status.mdBooksAlreadyPresent)
+                                } else { null },
+                                if (status.catalogsRestored > 0) {
+                                    pluralStringResource(
+                                        R.plurals.settings_backup_catalogs_restored,
+                                        status.catalogsRestored,
+                                        status.catalogsRestored,
+                                    )
                                 } else { null },
                                 if (status.mdBookFailures > 0) {
                                     pluralStringResource(R.plurals.settings_backup_book_failures, status.mdBookFailures, status.mdBookFailures)
@@ -804,7 +818,10 @@ private fun RestoreBackupDialog(
                     }
                 }
 
-                if (!preview.includesConnections) {
+                // A catalog list without passwords is still something the shelf
+                // gains, so the notice would be wrong: the reader would go
+                // looking for why their shares came back but nothing signs in.
+                if (!preview.includesConnections && preview.catalogCount == 0) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

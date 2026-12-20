@@ -1080,6 +1080,14 @@
         <item quantity="one">Backup saved with %1$d custom font.</item>
         <item quantity="other">Backup saved with %1$d custom fonts.</item>
     </plurals>
+    <plurals name="settings_backup_catalogs_restored">
+        <item quantity="one">Restored %1$d library catalog. It needs a sign-in before it can show books.</item>
+        <item quantity="other">Restored %1$d library catalogs. They need a sign-in before they can show books.</item>
+    </plurals>
+    <plurals name="settings_backup_catalogs_skipped">
+        <item quantity="one">%1$d library catalog could not be saved with its password, so it is not in this backup.</item>
+        <item quantity="other">%1$d library catalogs could not be saved with their passwords, so they are not in this backup.</item>
+    </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">Restored %1$d font.</item>
         <item quantity="other">Restored %1$d fonts.</item>

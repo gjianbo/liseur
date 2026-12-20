@@ -1040,6 +1040,14 @@
         <item quantity="one">Copia guardada con %1$d fuente personalizada.</item>
         <item quantity="other">Copia guardada con %1$d fuentes personalizadas.</item>
     </plurals>
+    <plurals name="settings_backup_catalogs_restored">
+        <item quantity="one">Biblioteca %1$d restaurada. Necesita iniciar sesión antes de mostrar libros.</item>
+        <item quantity="other">Bibliotecas restauradas: %1$d. Necesitan iniciar sesión antes de mostrar libros.</item>
+    </plurals>
+    <plurals name="settings_backup_catalogs_skipped">
+        <item quantity="one">No se pudo guardar la biblioteca %1$d con su contraseña, así que no está en esta copia.</item>
+        <item quantity="other">No se pudieron guardar %1$d bibliotecas con su contraseña, así que no están en esta copia.</item>
+    </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">Se restauró %1$d fuente.</item>
         <item quantity="other">Se restauraron %1$d fuentes.</item>

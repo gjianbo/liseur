@@ -174,4 +174,50 @@ class SettingsBackupCatalogListTest {
             (library.remoteServerDao().get(2)!!.credentials as RemoteCredentials.Basic).password,
         )
     }
+
+    /**
+     * An export cannot silently drop a catalog's password.
+     *
+     * The count of catalogs whose credential this device could not read only
+     * exists inside the encrypted payload, so it is lifted into the export
+     * result: a reader who is never told would restore a shelf of catalogs that
+     * look normal and cannot open.
+     */
+    @Test
+    fun `an export reports the catalogs it could not carry`() = runTest {
+        val zip = Uri.fromFile(File(folder.root, "skipping.zip"))
+        val backup = SettingsBackupRepository(
+            context,
+            AppSettingsRepository(store("app.preferences_pb")),
+            ReaderPreferencesRepository(store("reader.preferences_pb")),
+            UserFontRepository(context, this, loadCheck = { true }),
+            AnnotationBackupRepository(context, library.annotationDao(), library.bookDao()),
+            ReadingPositionBackupRepository(
+                library.readingProgressDao(),
+                library.bookDao(),
+                {},
+                inTransaction = { work -> library.withTransaction { work() } },
+            ),
+            CompanionBackupRepository({ error("no companion here") }, library.bookDao(), storeExists = { false }),
+            exportConnections = {
+                JSONObject()
+                    .put("version", 1)
+                    .put("account", JSONObject.NULL)
+                    .put("kosync", JSONObject.NULL)
+                    .put("keys", JSONObject())
+                    .put("gemini", JSONObject.NULL)
+                    .put("catalogs", org.json.JSONArray())
+                    .put("catalogsSkipped", 2)
+            },
+            prepareConnectionRestore = { _, _ -> suspend { } },
+            exportListedCatalogs = { CatalogBackup.listed(library.remoteServerDao()) },
+            restoreListedCatalogs = { listed -> CatalogBackup.restoreListed(library.remoteServerDao(), listed) },
+        )
+        seedShare()
+
+        val exported = backup.exportTo(zip, password = "backup password".toCharArray())
+
+        assertTrue("export failed: $exported", exported is SettingsBackupExportResult.Exported)
+        assertEquals(2, (exported as SettingsBackupExportResult.Exported).catalogsSkipped)
+    }
 }

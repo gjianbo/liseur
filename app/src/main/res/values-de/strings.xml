@@ -1051,6 +1051,14 @@
         <item quantity="one">Sicherung gespeichert: %1$d eigene Schriftart.</item>
         <item quantity="other">Sicherung gespeichert: %1$d eigene Schriftarten.</item>
     </plurals>
+    <plurals name="settings_backup_catalogs_restored">
+        <item quantity="one">%1$d Bibliothekskatalog wiederhergestellt. Er braucht eine Anmeldung, bevor er Bücher zeigt.</item>
+        <item quantity="other">%1$d Bibliothekskataloge wiederhergestellt. Sie brauchen eine Anmeldung, bevor sie Bücher zeigen.</item>
+    </plurals>
+    <plurals name="settings_backup_catalogs_skipped">
+        <item quantity="one">%1$d Bibliothekskatalog konnte nicht mit Passwort gesichert werden und fehlt in dieser Sicherung.</item>
+        <item quantity="other">%1$d Bibliothekskataloge konnten nicht mit Passwort gesichert werden und fehlen in dieser Sicherung.</item>
+    </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">%1$d Schriftart wiederhergestellt.</item>
         <item quantity="other">%1$d Schriftarten wiederhergestellt.</item>

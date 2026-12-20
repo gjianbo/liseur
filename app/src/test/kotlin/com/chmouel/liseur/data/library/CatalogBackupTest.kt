@@ -274,4 +274,92 @@ class CatalogBackupTest {
         assertNotNull(restored.baseUrl)
         assertEquals(RemoteCredentials.Anonymous, restored.credentials)
     }
+
+    /**
+     * A payload written before this build knew about catalogs and labels.
+     *
+     * This is the shape every archive made by an earlier version has, so a
+     * strict read of the keys added since would turn every one of them into
+     * `INVALID_ARCHIVE` — the one file a reader reaches for when something has
+     * already gone wrong would stop opening.
+     */
+    @Test
+    fun `a payload from before the label and the format still reads`() {
+        val old = JSONObject(
+            """
+            {"kind":"WEBDAV","baseUrl":"https://nas.local/books","catalogUrl":"https://nas.local/books",
+             "username":"ada","accountId":null,"userId":null,"canDownload":true,"canManageLibrary":false,
+             "canUpload":false,"canDelete":false,"canReadInsights":false,"canAdmin":false,
+             "password":"share-pw","apiKey":null,"koboToken":null,"liseurToken":null,
+             "orbitAccess":null,"orbitRefresh":null}
+            """.trimIndent(),
+        )
+
+        val decoded = AccountBackup.decode(old, CredentialCipher::encrypt)
+
+        assertEquals(ServerKind.WEBDAV, decoded.kind)
+        assertEquals("https://nas.local/books", decoded.baseUrl)
+        assertNull("no label in that archive", decoded.displayName)
+        assertNull("no format in that archive", decoded.preferredFormat)
+        assertEquals("share-pw", (decoded.credentials as RemoteCredentials.Basic).password)
+    }
+
+    @Test
+    fun `an archive that predates a capability key still reads`() {
+        val oldest = JSONObject(
+            """
+            {"kind":"CALIBRE","baseUrl":"https://calibre.example","catalogUrl":null,
+             "username":"reader","accountId":"device","userId":3,
+             "canDownload":true,"password":"calibre-pw","apiKey":null,"koboToken":null,
+             "liseurToken":null}
+            """.trimIndent(),
+        )
+
+        val decoded = AccountBackup.decode(oldest, CredentialCipher::encrypt)
+
+        assertEquals(ServerKind.CALIBRE, decoded.kind)
+        assertTrue("a missing capability reads as absent", !decoded.canUpload && !decoded.canAdmin)
+        assertEquals(0L, decoded.orbitAccessExpires)
+        assertNull(decoded.orbitSessionId)
+        assertEquals("calibre-pw", (decoded.credentials as RemoteCredentials.Basic).password)
+    }
+
+    @Test
+    fun `an anonymous row of the same share is upgraded by a payload that has its password`() = runTest {
+        // First restore: a plain archive brings the share back with no password.
+        dao.upsert(share(2, "https://nas.local/books", "ada", "x").copy(passwordCipher = null))
+        val anonymous = dao.get(2)!!
+        assertEquals(RemoteCredentials.Anonymous, anonymous.credentials)
+
+        // Second restore: the protected archive of the same share.
+        dao.upsert(share(2, "https://nas.local/books", "ada", "share-pw"))
+        val (exported, _) = CatalogBackup.export(dao)
+        val protected = listOf(AccountBackup.decodeCatalog(exported.getJSONObject(0), CredentialCipher::encrypt))
+        dao.delete(2)
+        dao.upsert(anonymous)
+
+        assertEquals(1, CatalogBackup.restore(dao, protected))
+
+        assertEquals(
+            "the password the archive carries must not be dropped",
+            "share-pw",
+            (dao.get(2)!!.credentials as RemoteCredentials.Basic).password,
+        )
+    }
+
+    @Test
+    fun `a different share under the same id is still left alone`() = runTest {
+        dao.upsert(share(2, "https://nas.local/books", "ada", "share-pw"))
+        val (exported, _) = CatalogBackup.export(dao)
+        val catalogs = listOf(AccountBackup.decodeCatalog(exported.getJSONObject(0), CredentialCipher::encrypt))
+
+        dao.delete(2)
+        // Same id, another address: upgrading this one would point the shelf's
+        // books at a server they never came from.
+        dao.upsert(share(2, "https://elsewhere.local/books", "bob", "bob-pw"))
+
+        assertEquals(0, CatalogBackup.restore(dao, catalogs))
+        assertEquals("https://elsewhere.local/books", dao.get(2)!!.baseUrl)
+        assertEquals("bob-pw", (dao.get(2)!!.credentials as RemoteCredentials.Basic).password)
+    }
 }

@@ -1122,6 +1122,18 @@
         <item quantity="many">Záloha uložena s %1$d vlastními písmy.</item>
         <item quantity="other">Záloha uložena s %1$d vlastními písmy.</item>
     </plurals>
+    <plurals name="settings_backup_catalogs_restored">
+        <item quantity="one">Obnovena knihovna %1$d. Než ukáže knihy, je nutné se přihlásit.</item>
+        <item quantity="few">Obnoveny knihovny: %1$d. Než ukážou knihy, je nutné se přihlásit.</item>
+        <item quantity="many">Obnoveno knihoven: %1$d. Než ukážou knihy, je nutné se přihlásit.</item>
+        <item quantity="other">Obnoveno knihoven: %1$d. Než ukážou knihy, je nutné se přihlásit.</item>
+    </plurals>
+    <plurals name="settings_backup_catalogs_skipped">
+        <item quantity="one">Knihovnu %1$d nešlo uložit s heslem, proto v záloze není.</item>
+        <item quantity="few">Knihovny %1$d nešlo uložit s heslem, proto v záloze nejsou.</item>
+        <item quantity="many">Knihoven %1$d nešlo uložit s heslem, proto v záloze nejsou.</item>
+        <item quantity="other">Knihoven %1$d nešlo uložit s heslem, proto v záloze nejsou.</item>
+    </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">Obnoveno %1$d písmo.</item>
         <item quantity="few">Obnovena %1$d písma.</item>

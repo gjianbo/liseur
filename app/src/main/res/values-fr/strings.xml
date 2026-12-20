@@ -1040,6 +1040,14 @@
         <item quantity="one">Sauvegarde enregistrée avec %1$d police personnalisée.</item>
         <item quantity="other">Sauvegarde enregistrée avec %1$d polices personnalisées.</item>
     </plurals>
+    <plurals name="settings_backup_catalogs_restored">
+        <item quantity="one">Bibliothèque %1$d restaurée. Elle demande une connexion avant d’afficher des livres.</item>
+        <item quantity="other">Bibliothèques restaurées : %1$d. Elles demandent une connexion avant d’afficher des livres.</item>
+    </plurals>
+    <plurals name="settings_backup_catalogs_skipped">
+        <item quantity="one">La bibliothèque %1$d n’a pas pu être enregistrée avec son mot de passe, elle n’est donc pas dans cette sauvegarde.</item>
+        <item quantity="other">%1$d bibliothèques n’ont pas pu être enregistrées avec leur mot de passe, elles ne sont donc pas dans cette sauvegarde.</item>
+    </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">%1$d police restaurée.</item>
         <item quantity="other">%1$d polices restaurées.</item>

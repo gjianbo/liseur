@@ -131,6 +131,8 @@ data class SettingsBackupPreview(
     /** Markdown books in the archive, and how many of them this device lacks. */
     val mdBookCount: Int = 0,
     val mdBooksToImport: Int = 0,
+    /** Library catalogs the archive lists, with or without their passwords. */
+    val catalogCount: Int = 0,
 )
 
 sealed interface SettingsBackupInspection {
@@ -150,6 +152,8 @@ sealed interface SettingsBackupExportResult {
         val sessions: Int = 0,
         val bookBytes: Long = 0,
         val mdBooks: Int = 0,
+        /** Catalogs whose saved password this device could not read, so they are not in the archive. */
+        val catalogsSkipped: Int = 0,
     ) : SettingsBackupExportResult
     data class Failed(val failure: SettingsBackupFailure) : SettingsBackupExportResult
 }
@@ -167,6 +171,7 @@ data class PreparedExport(
     val sessions: Int = 0,
     val bookBytes: Long = 0,
     val mdBooks: Int = 0,
+    val catalogsSkipped: Int = 0,
 )
 
 sealed interface SettingsBackupPreparation {
@@ -385,7 +390,9 @@ class SettingsBackupRepository internal constructor(
             canonicalizeBackupSettings(settings)
             // After canonicalising, so nothing here can be mistaken for a
             // setting the app reads back: this is the shelf's own list.
-            exportListedCatalogs()?.let { settings.put(CATALOGS_KEY, it) }
+            val listedCatalogs = exportListedCatalogs()
+            listedCatalogs?.let { settings.put(CATALOGS_KEY, it) }
+            var catalogsSkipped = 0
             var liseurSyncNeedsPairing = false
             val connectionBytes = password?.let {
                 val payload = try {
@@ -396,6 +403,10 @@ class SettingsBackupRepository internal constructor(
                 ConnectionBackupRepository.validate(payload, settings.getJSONObject("app"))
                 liseurSyncNeedsPairing =
                     payload.optJSONObject("account")?.optString("kind") == ServerKind.LISEUR_SYNC.name
+                // Counted here because the number only exists inside the
+                // encrypted payload, and the reader is told about it in the
+                // export result rather than having to open the archive.
+                catalogsSkipped = payload.optInt("catalogsSkipped")
                 val plaintext = payload.toString().toByteArray(Charsets.UTF_8)
                 try { BackupEncryption.encrypt(plaintext, it) } finally { plaintext.fill(0) }
             }
@@ -662,6 +673,7 @@ class SettingsBackupRepository internal constructor(
                     sessions = sessionCount,
                     bookBytes = preparedBooks.bookBytes,
                     mdBooks = preparedMdBooks.books,
+                    catalogsSkipped = catalogsSkipped,
                 ),
             )
         } catch (e: CancellationException) {
@@ -726,6 +738,7 @@ class SettingsBackupRepository internal constructor(
                     sessions = prepared.sessions,
                     bookBytes = prepared.bookBytes,
                     mdBooks = prepared.mdBooks,
+                    catalogsSkipped = prepared.catalogsSkipped,
                 )
             } else {
                 val records = decodeBookBackup(booksJsonText)
@@ -786,6 +799,7 @@ class SettingsBackupRepository internal constructor(
                     sessions = prepared.sessions,
                     bookBytes = distinctBookBytes,
                     mdBooks = mdRecords.size,
+                    catalogsSkipped = prepared.catalogsSkipped,
                 )
             }
         } catch (e: CancellationException) {
@@ -902,6 +916,10 @@ class SettingsBackupRepository internal constructor(
                                 sessionCount = sessionContents.sumOf { it.sessions.size },
                                 mdBookCount = markdownBooks.size,
                                 mdBooksToImport = markdownToImport,
+                                // The plain list, which every archive carries: the
+                                // encrypted copy needs the password, and a preview
+                                // is read before anyone types one.
+                                catalogCount = settings.optJSONArray(CATALOGS_KEY)?.length() ?: 0,
                                 metadataBookCount = result.entries[METADATA_OVERRIDES_PATH]?.let { entry ->
                                     runCatching {
                                         val bytes = readStagedBytes(
@@ -1024,9 +1042,10 @@ class SettingsBackupRepository internal constructor(
                 } catch (e: Exception) {
                     return@withContext SettingsBackupRestoreResult.Failed(SettingsBackupFailure.RESTORE)
                 }
-                // The list of catalogs, when the archive carried them without
-                // passwords. Applied below only if the encrypted payload did
-                // not already bring the same catalogs back with their secrets.
+                // The catalogs the archive lists without passwords. Applied
+                // after the encrypted payload rather than instead of it, so a
+                // catalog that came back with its password keeps it: the row is
+                // already there under its id and this list leaves it alone.
                 val listedCatalogs = settings.optJSONArray(CATALOGS_KEY)
                 var appSettingsRestored = false
                 try {

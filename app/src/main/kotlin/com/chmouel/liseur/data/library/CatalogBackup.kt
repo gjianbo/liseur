@@ -60,19 +60,51 @@ internal object CatalogBackup {
     /**
      * Puts catalogs back under the ids they were saved with.
      *
-     * An id that already holds a connection is left alone: overwriting it would
-     * hand this device's books to a server they never came from, and the reader
-     * can still add the missing catalog by hand.
+     * An id that already holds a connection is normally left alone: overwriting
+     * it would hand this device's books to a server they never came from, and
+     * the reader can still add the missing catalog by hand.
+     *
+     * The exception is a row this archive itself once restored without its
+     * password — an anonymous row at the same id, of the same kind, at the same
+     * address. Upgrading that one is the whole point of exporting with a
+     * password: without it, restoring a plain archive first and a protected one
+     * after would leave the password behind for good, because both the payload
+     * and the list skip an id that is already there.
      */
     suspend fun restore(dao: RemoteServerDao, catalogs: List<RemoteServer>): Int {
         var restored = 0
         for (catalog in catalogs) {
-            if (dao.get(catalog.id) != null) continue
+            val existing = dao.get(catalog.id)
+            if (existing != null && !isAnonymousRowOf(existing, catalog)) continue
             dao.upsert(catalog)
             restored++
         }
         return restored
     }
+
+    /** Whether [existing] is the passwordless shape of [catalog], waiting to be signed into. */
+    private fun isAnonymousRowOf(existing: RemoteServer, catalog: RemoteServer): Boolean =
+        existing.kind == catalog.kind &&
+            existing.baseUrl == catalog.baseUrl &&
+            !holdsSecret(existing) &&
+            holdsSecret(catalog)
+
+    /**
+     * Whether the row has a secret of its own to sign in with.
+     *
+     * Every kind keeps it in a different column, and a WebDAV row without one
+     * still answers `Anonymous` rather than null, so the answer is read off the
+     * columns rather than off `credentials`.
+     */
+    private fun holdsSecret(server: RemoteServer): Boolean =
+        listOf(
+            server.passwordCipher,
+            server.apiKeyCipher,
+            server.koboTokenCipher,
+            server.liseurTokenCipher,
+            server.orbitAccessCipher,
+            server.orbitRefreshCipher,
+        ).any { it != null }
 
     /**
      * The same, from the list that carries no secrets.

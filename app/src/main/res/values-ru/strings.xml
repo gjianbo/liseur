@@ -1098,6 +1098,18 @@
         <item quantity="many">Копия сохранена с %1$d пользовательскими шрифтами.</item>
         <item quantity="other">Копия сохранена с %1$d пользовательскими шрифтами.</item>
     </plurals>
+    <plurals name="settings_backup_catalogs_restored">
+        <item quantity="one">Библиотека %1$d восстановлена. Чтобы увидеть книги, нужно войти.</item>
+        <item quantity="few">Восстановлено библиотек: %1$d. Чтобы увидеть книги, нужно войти.</item>
+        <item quantity="many">Восстановлено библиотек: %1$d. Чтобы увидеть книги, нужно войти.</item>
+        <item quantity="other">Восстановлено библиотек: %1$d. Чтобы увидеть книги, нужно войти.</item>
+    </plurals>
+    <plurals name="settings_backup_catalogs_skipped">
+        <item quantity="one">Библиотеку %1$d не удалось сохранить с паролем, поэтому её нет в этой резервной копии.</item>
+        <item quantity="few">Библиотек %1$d не удалось сохранить с паролем, поэтому их нет в этой резервной копии.</item>
+        <item quantity="many">Библиотек %1$d не удалось сохранить с паролем, поэтому их нет в этой резервной копии.</item>
+        <item quantity="other">Библиотек %1$d не удалось сохранить с паролем, поэтому их нет в этой резервной копии.</item>
+    </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">Восстановлен %1$d шрифт.</item>
         <item quantity="few">Восстановлено %1$d шрифта.</item>

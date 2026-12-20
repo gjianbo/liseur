@@ -1040,6 +1040,14 @@
         <item quantity="one">Backup salvato con %1$d carattere personalizzato.</item>
         <item quantity="other">Backup salvato con %1$d caratteri personalizzati.</item>
     </plurals>
+    <plurals name="settings_backup_catalogs_restored">
+        <item quantity="one">Biblioteca %1$d ripristinata. Serve un accesso prima di mostrare i libri.</item>
+        <item quantity="other">Biblioteche ripristinate: %1$d. Serve un accesso prima di mostrare i libri.</item>
+    </plurals>
+    <plurals name="settings_backup_catalogs_skipped">
+        <item quantity="one">La biblioteca %1$d non è stata salvata con la password, quindi non è in questo backup.</item>
+        <item quantity="other">%1$d biblioteche non sono state salvate con la password, quindi non sono in questo backup.</item>
+    </plurals>
     <plurals name="settings_backup_restored_fonts">
         <item quantity="one">Ripristinato %1$d carattere.</item>
         <item quantity="other">Ripristinati %1$d caratteri.</item>

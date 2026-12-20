@@ -57,19 +57,39 @@ internal object AccountBackup {
 
     /** With the identity seal this only validates; the restore seals on the destination device. */
     fun decode(json: JSONObject, seal: (String) -> String = { it }): RemoteServer {
-        fun text(name: String): String? = if (json.get(name) == JSONObject.NULL) null else
-            (json.get(name) as? String ?: error("Invalid account text"))
+        /**
+         * Missing and null read the same.
+         *
+         * A payload written by an older build has fewer keys than this one
+         * knows — the label and the format a catalog was read in were added
+         * after the first archives went out. A strict read would turn every
+         * backup made before that into `INVALID_ARCHIVE`, and a backup is the
+         * one file a reader reaches for when something has already gone wrong.
+         */
+        fun text(name: String): String? = json.text(name)
         fun secret(name: String): String? = text(name)?.also { require(name == "password" || it.isNotEmpty()) }?.let(seal)
-        fun bool(name: String): Boolean = json.get(name) as? Boolean ?: error("Invalid account capability")
+        // A key this build knows and an older one never wrote reads as false,
+        // for the same reason: the capability is then simply absent, which is
+        // what a server that predates it would have said.
+        fun bool(name: String): Boolean = when (val value = json.opt(name)) {
+            null, JSONObject.NULL -> false
+            is Boolean -> value
+            else -> error("Invalid account capability")
+        }
         fun number(name: String): Long {
-            val value = json.get(name) as? Number ?: error("Invalid account number")
+            val value = when (val raw = json.opt(name)) {
+                null, JSONObject.NULL -> return 0
+                else -> raw as? Number ?: error("Invalid account number")
+            }
             val number = value.toDouble()
             require(number.isFinite() && number >= 0 && number % 1.0 == 0.0 && number < Long.MAX_VALUE.toDouble())
             return value.toLong()
         }
-        fun int(name: String): Int? = if (json.get(name) == JSONObject.NULL) null else
+        fun int(name: String): Int? = if (json.opt(name) == null || json.opt(name) == JSONObject.NULL) null else
             number(name).also { require(it <= Int.MAX_VALUE) }.toInt()
         val kind = ServerKind.valueOf(json.getString("kind"))
+        // The two keys a connection cannot do without: everything else may be
+        // absent on an archive written before this build knew about it.
         val base = requireNotNull(text("baseUrl"))
         validateUrl(base)
         val catalog = text("catalogUrl")?.also(::validateUrl)
