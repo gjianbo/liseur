@@ -696,6 +696,9 @@
     <string name="upload_policy_never">Hier behalten</string>
     <string name="upload_policy_never_detail">Nichts wird gesendet. Bücher bleiben auf diesem Gerät.</string>
     <string name="upload_policy_summary">Ein Buch, das du öffnest oder in einen überwachten Ordner legst, kann zum Server hochgeschickt werden, damit deine anderen Geräte es auch sehen.</string>
+    <string name="settings_bundle_auto_fetch">Markdown-Bücher automatisch abrufen</string>
+    <string name="settings_bundle_auto_fetch_detail">Ein Katalog-Abruf holt Markdown-Bücher, die der Server hat und dieses Gerät nicht. Bis zu 3 Bücher oder 200 MB pro Abruf.</string>
+    <string name="settings_bundle_auto_fetch_last">Letzter automatischer Abruf: %1$d</string>
 
     <string name="settings">Einstellungen</string>
     <string name="settings_appearance">Erscheinungsbild</string>

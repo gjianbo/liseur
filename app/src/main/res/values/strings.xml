@@ -715,6 +715,9 @@
     <string name="upload_policy_never">Keep them here</string>
     <string name="upload_policy_never_detail">Nothing is sent. Books stay on this device.</string>
     <string name="upload_policy_summary">A book you open or drop into a watched folder can be sent up to the server, so your other devices see it too.</string>
+    <string name="settings_bundle_auto_fetch">Fetch Markdown books automatically</string>
+    <string name="settings_bundle_auto_fetch_detail">A catalog refresh fetches Markdown books the server has and this device does not. Up to 3 books or 200 MB per refresh.</string>
+    <string name="settings_bundle_auto_fetch_last">Last automatic fetch: %1$d</string>
 
     <string name="settings">Settings</string>
     <string name="settings_appearance">Appearance</string>

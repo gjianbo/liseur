@@ -53,6 +53,7 @@ import com.chmouel.liseur.data.liseursync.WorkResolver
 import com.chmouel.liseur.data.remote.AndroidLocalNetworkAccess
 import com.chmouel.liseur.data.remote.BookUploadRepository
 import com.chmouel.liseur.data.remote.BrowseCatalogRepository
+import com.chmouel.liseur.data.remote.BundleAutoFetch
 import com.chmouel.liseur.data.remote.CompositePositionSync
 import com.chmouel.liseur.data.remote.DeviceIdentityRepository
 import com.chmouel.liseur.data.remote.LiveIdentity
@@ -1451,6 +1452,17 @@ class AppContainer(
             metadataDao = database.bookMetadataDao(),
             identityDao = database.workIdentityDao(),
             fingerprintOf = { bookFingerprints.of(it) },
+            // FORK(gjianbo/liseur): a catalog refresh fetches the Markdown
+            // bundles the server lists and this device does not hold; see
+            // docs/UPSTREAM_EDITS.md.
+            bundleAutoFetch = BundleAutoFetch(
+                enabled = { appSettings.current().bundleAutoFetch },
+                enqueue = { bookId, accountKey, sha256 ->
+                    com.chmouel.liseur.data.liseursync.MdBundleDownloadWorker
+                        .enqueue(context, bookId, accountKey, sha256)
+                },
+                record = { accountKey, queued -> appSettings.setLastBundleAutoFetchCount(accountKey, queued) },
+            ),
         )
 
     private val browseOrbitSessions = mutableMapOf<Long, com.chmouel.liseur.data.bookorbit.BookOrbitSession>()

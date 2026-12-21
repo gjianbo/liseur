@@ -742,6 +742,9 @@
     <string name="upload_policy_never">Оставлять здесь</string>
     <string name="upload_policy_never_detail">Ничего не отправляется. Книги остаются на этом устройстве.</string>
     <string name="upload_policy_summary">Книгу, которую вы открыли или положили в отслеживаемую папку, можно отправить на сервер, чтобы её видели и другие устройства.</string>
+    <string name="settings_bundle_auto_fetch">Автоматически загружать книги Markdown</string>
+    <string name="settings_bundle_auto_fetch_detail">Обновление каталога загружает книги Markdown, которые есть на сервере и отсутствуют на этом устройстве. До 3 книг или 200 МБ за обновление.</string>
+    <string name="settings_bundle_auto_fetch_last">Последняя автоматическая загрузка: %1$d</string>
     <string name="settings">Настройки</string>
     <string name="settings_appearance">Внешний вид</string>
     <string name="settings_theme">Тема</string>

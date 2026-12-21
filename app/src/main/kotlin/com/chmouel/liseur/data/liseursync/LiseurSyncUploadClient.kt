@@ -38,6 +38,9 @@ class LiseurSyncUploadClient(
     private val json: LiseurSyncHttp = LiseurSyncHttp(http),
 ) : BookUploader {
 
+    /** liseur-sync validates a gitbook bundle; no other kind here does. */
+    override val acceptsBundles: Boolean = true
+
     /**
      * The folders that said they would take a book.
      *

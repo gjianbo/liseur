@@ -690,6 +690,9 @@
     <string name="upload_policy_never">Dejarlos aquí</string>
     <string name="upload_policy_never_detail">No se envía nada. Los libros se quedan en este dispositivo.</string>
     <string name="upload_policy_summary">Un libro que abres o dejas en una carpeta vigilada puede subirse al servidor, para que tus otros dispositivos también lo vean.</string>
+    <string name="settings_bundle_auto_fetch">Obtener libros Markdown automáticamente</string>
+    <string name="settings_bundle_auto_fetch_detail">Una actualización del catálogo obtiene los libros Markdown que el servidor tiene y este dispositivo no. Hasta 3 libros o 200 MB por actualización.</string>
+    <string name="settings_bundle_auto_fetch_last">Última obtención automática: %1$d</string>
     <string name="settings">Ajustes</string>
     <string name="settings_appearance">Apariencia</string>
     <string name="settings_theme">Tema</string>

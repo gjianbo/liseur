@@ -650,6 +650,7 @@ private fun LiseurApp(
             dynamicColorAvailable = dynamicColorAvailable,
             onThemeMode = { scope.launch { repository.setThemeMode(it) } },
             onDynamicColor = { scope.launch { repository.setDynamicColor(it) } },
+            onSetBundleAutoFetch = { enabled -> scope.launch { repository.setBundleAutoFetch(enabled) } },
             onLibraryLayout = library::setLayout,
             books = libraryState.books,
             onLibraryScope = { chosen ->
@@ -1831,6 +1832,7 @@ private fun LibraryRoute(
                 canDeleteFromServer = state.canDeleteFromServer,
                 serverDeleteNeedsReconnect = state.serverDeleteNeedsReconnect,
                 canUploadToServer = state.canUploadToServer,
+                canUploadBundleToServer = state.canUploadBundlesToServer,
                 uploading = book.url in state.uploading,
                 uploadHeld = book.url in state.uploadHeld,
                 refusal = state.refusedUploads[book.url],

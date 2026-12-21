@@ -104,6 +104,7 @@ fun SettingsScreen(
     dynamicColorAvailable: Boolean,
     onThemeMode: (ThemeMode) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
+    onSetBundleAutoFetch: (Boolean) -> Unit = {},
     onLibraryScope: (LibraryScope) -> Unit = {},
     onLibraryLayout: (LibraryLayout) -> Unit = {},
     /** A few of the reader's books, whose covers fill the style previews. */
@@ -390,6 +391,24 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.settingsAnchor(SettingsEntries.ServerAccount),
                     )
+                    RowDivider()
+                    SwitchRow(
+                        title = stringResource(R.string.settings_bundle_auto_fetch),
+                        subtitle = stringResource(R.string.settings_bundle_auto_fetch_detail),
+                        checked = settings.bundleAutoFetch,
+                        onCheckedChange = onSetBundleAutoFetch,
+                        modifier = Modifier.settingsAnchor(SettingsEntries.BundleAutoFetch),
+                    )
+                    settings.lastBundleAutoFetchCount
+                        ?.takeIf { settings.lastBundleAutoFetchAccount == catalog?.accountKey }
+                        ?.let { count ->
+                        Text(
+                            text = stringResource(R.string.settings_bundle_auto_fetch_last, count),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
                 }
 
                 SettingsGroup(stringResource(R.string.settings_intelligence)) {

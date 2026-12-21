@@ -33,6 +33,7 @@ import com.chmouel.liseur.data.library.LocalLibraryRepository
 import com.chmouel.liseur.data.library.shareLatest
 import com.chmouel.liseur.data.library.fileBookInSeries
 import com.chmouel.liseur.data.library.openableUri
+import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.data.remote.BookUploadRepository
 import com.chmouel.liseur.data.remote.CatalogStatus
 import com.chmouel.liseur.data.remote.RemoteAccountRepository
@@ -296,6 +297,17 @@ data class LibraryUiState(
      * backend when it takes EPUB uploads (ADR-0078).
      */
     val canUploadToServer: Boolean = false,
+    /**
+     * Whether the active upload destination reads a Markdown book.
+     *
+     * A Markdown shelf record goes up as a gitbook bundle, and only
+     * liseur-sync has a validator for one; every other destination here
+     * takes an EPUB file and nothing else. Offering the action anyway
+     * would send bytes that are refused and leave the refusal recorded
+     * against the book, so the per-book action asks this first and the
+     * open-on-add offer uses it too.
+     */
+    val canUploadBundlesToServer: Boolean = false,
     /** Books on their way up right now, by URL. */
     val uploading: Set<String> = emptySet(),
     /** Books the active library-sync backend already has or is getting, by URL. */
@@ -1201,6 +1213,7 @@ class LibraryViewModel(
                         server?.kind == ServerKind.LISEUR_SYNC,
                 serverDeletesWholeBook = server?.kind == ServerKind.BOOKORBIT,
                 canUploadToServer = destination != null,
+                canUploadBundlesToServer = canUploadBundlesTo(server, router),
                 uploading = uploadingUrls,
                 uploadHeld = uploadHeld,
                 // Kept whether or not it still suppresses the offer: the
@@ -1220,7 +1233,11 @@ class LibraryViewModel(
                         emptyList()
                     } else {
                         books
-                            .awaitingUpload(destination != null, refusedForUpload)
+                            .awaitingUpload(
+                                canUpload = destination != null,
+                                refused = refusedForUpload,
+                                bundlesAccepted = canUploadBundlesTo(server, router),
+                            )
                             .filterNot { it.url in uploadingUrls || it.url in answered }
                     },
                 canResetSharedSeries = server?.kind == ServerKind.LISEUR_SYNC && server.canAdmin,
@@ -1511,6 +1528,7 @@ class LibraryViewModel(
                         settings.uploadPolicy,
                         destination != null,
                         refusedForUpload,
+                        bundlesAccepted = canUploadBundlesTo(server, router),
                     )
             }.collect { (destination, pending) ->
                 when (destination) {
@@ -2333,6 +2351,23 @@ internal fun canUploadTo(
 ): Boolean = server != null && server.canUpload && router.uploaderFor(server.kind) != null
 
 /**
+ * Whether the connected server would read a Markdown book at all.
+ *
+ * The kind that takes uploads is not necessarily the kind that reads a
+ * bundle: calibre-web and Komga are sent an EPUB file and validate it as
+ * one, so a bundle of Markdown would be refused and the refusal written
+ * down against the book. Asking the uploader rather than the kind keeps
+ * that knowledge in the provider, where the rest of its behaviour lives.
+ */
+internal fun canUploadBundlesTo(
+    server: RemoteServer?,
+    router: RemoteRouter,
+): Boolean =
+    server != null &&
+        canUploadTo(server, router) &&
+        router.uploaderFor(server.kind)?.acceptsBundles == true
+
+/**
  * Whether a book on the server could be deleted from it.
  *
  * The kind must have a deleter, and — for liseur-sync and BookOrbit —
@@ -2415,11 +2450,12 @@ internal fun uploadOnOpen(
     canUpload: Boolean,
     alreadyAnswered: Boolean,
     refused: Set<String> = emptySet(),
+    bundlesAccepted: Boolean = true,
 ): UploadDecision =
     when {
         // Offering what the server will refuse is worse than offering
         // nothing, and a book it already has is not a question.
-        !canUpload || !book.mayGoUp() -> UploadDecision.NOTHING
+        !canUpload || !book.uploadableHere(bundlesAccepted) -> UploadDecision.NOTHING
 
         // Already offered to this account, already refused. Asking again
         // every launch, forever, with nothing said about why, is the bug
@@ -2450,10 +2486,17 @@ internal fun booksToSendUp(
     policy: UploadPolicy,
     canUpload: Boolean,
     refused: Set<String> = emptySet(),
+    bundlesAccepted: Boolean = true,
 ): List<Book> =
     books.filter {
-        uploadOnOpen(it, policy, canUpload, alreadyAnswered = false, refused = refused) ==
-            UploadDecision.SEND
+        uploadOnOpen(
+            it,
+            policy,
+            canUpload,
+            alreadyAnswered = false,
+            refused = refused,
+            bundlesAccepted = bundlesAccepted,
+        ) == UploadDecision.SEND
     }
 
 /**
@@ -2466,9 +2509,10 @@ internal fun booksToSendUp(
 internal fun List<Book>.awaitingUpload(
     canUpload: Boolean,
     refused: Set<String> = emptySet(),
+    bundlesAccepted: Boolean = true,
 ): List<Book> {
     if (!canUpload) return emptyList()
-    return filter { it.mayGoUp() && it.url !in refused }
+    return filter { it.uploadableHere(bundlesAccepted) && it.url !in refused }
 }
 
 /**
@@ -2479,6 +2523,17 @@ internal fun List<Book>.awaitingUpload(
  * opposite of what they asked for.
  */
 internal fun Book.mayGoUp(): Boolean = livesOnlyOnThisDevice() && archivedAt == null && hiddenAt == null
+
+/**
+ * [mayGoUp] narrowed to what the active destination would actually read.
+ *
+ * A Markdown book leaves here as a bundle, and only some kinds validate
+ * one. A destination that would refuse those bytes must not be offered
+ * the book, in the sheet or on the way in: the refusal is recorded, and
+ * a book refused once is not volunteered again.
+ */
+internal fun Book.uploadableHere(bundlesAccepted: Boolean): Boolean =
+    mayGoUp() && (!isMarkdownBook() || bundlesAccepted)
 
 /** The grouping the shelves are drawn with: series on the Series tab, the saved one otherwise. */
 val LibraryUiState.shownShelfGrouping: ShelfGrouping

@@ -168,7 +168,6 @@ import com.chmouel.liseur.ui.browseCover
 import com.chmouel.liseur.R
 import com.chmouel.liseur.LiseurApplication
 import com.chmouel.liseur.translate.WholeBookTranslationScreen
-import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.translate.wholeBookStateLabel
 import com.chmouel.liseur.data.remote.CatalogStatus
 import com.chmouel.liseur.data.remote.SyncFailure
@@ -1413,6 +1412,7 @@ fun LibraryScreen(
             canDeleteFromServer = state.canDeleteFromServer,
             serverDeleteNeedsReconnect = state.serverDeleteNeedsReconnect,
             canUploadToServer = state.canUploadToServer,
+            canUploadBundleToServer = state.canUploadBundlesToServer,
             uploading = book.url in state.uploading,
             uploadHeld = book.url in state.uploadHeld,
             refusal = state.refusedUploads[book.url],
@@ -1702,6 +1702,7 @@ internal fun BookActionsSheet(
     canDeleteFromServer: Boolean,
     serverDeleteNeedsReconnect: Boolean,
     canUploadToServer: Boolean,
+    canUploadBundleToServer: Boolean = false,
     uploading: Boolean,
     uploadHeld: Boolean = false,
     refusal: RefusedBytes?,
@@ -1731,6 +1732,16 @@ internal fun BookActionsSheet(
     val externalRedownloadable by produceState(false, book) {
         value = externalOwned && container.librarySync.canDownloadAgain(book)
     }
+    // Fork: a Markdown shelf record cannot be served as an EPUB file, and
+    // goes up as a gitbook bundle, which is a different question from
+    // "this destination takes uploads at all".
+    val uploadState = bookActionUploadState(
+        book = book,
+        canUploadEpub = canUploadToServer,
+        canUploadBundle = canUploadBundleToServer,
+        uploading = uploading,
+        uploadHeld = uploadHeld,
+    )
     val actionState = BookActionState(
         downloading = downloading,
         downloadedCopy = book.downloadState == DownloadState.DOWNLOADED && (book.remoteUuid != null || externalOwned),
@@ -1740,10 +1751,8 @@ internal fun BookActionsSheet(
         finished = book.finished,
         canMarkUnread = canMarkUnread,
         hasTranslation = translation != null,
-        // Uploading a local book keeps its local URL and file, so it remains a local shelf entry (#147)
-        // Fork: a Markdown shelf record cannot be served as an EPUB file.
-        hasShareableFile = !book.isMarkdownBook(),
-        canUpload = !book.isMarkdownBook() && book.livesOnlyOnThisDevice() && canUploadToServer && !uploading && !uploadHeld,
+        hasShareableFile = uploadState.hasShareableFile,
+        canUpload = uploadState.canUpload,
         canDeleteFromServer = canDeleteFromServer,
         serverDeleteNeedsReconnect = serverDeleteNeedsReconnect,
         browsingServer = book.browseServerId != null,

@@ -690,6 +690,9 @@
     <string name="upload_policy_never">Tienili qui</string>
     <string name="upload_policy_never_detail">Non si invia nulla. I libri restano su questo dispositivo.</string>
     <string name="upload_policy_summary">Un libro che apri o metti in una cartella osservata può essere inviato al server, così anche gli altri dispositivi lo vedono.</string>
+    <string name="settings_bundle_auto_fetch">Scarica automaticamente i libri Markdown</string>
+    <string name="settings_bundle_auto_fetch_detail">Un aggiornamento del catalogo scarica i libri Markdown che il server ha e questo dispositivo non ha. Fino a 3 libri o 200 MB per aggiornamento.</string>
+    <string name="settings_bundle_auto_fetch_last">Ultimo scaricamento automatico: %1$d</string>
     <string name="settings">Impostazioni</string>
     <string name="settings_appearance">Aspetto</string>
     <string name="settings_theme">Tema</string>

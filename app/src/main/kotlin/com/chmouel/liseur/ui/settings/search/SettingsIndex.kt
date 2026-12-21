@@ -91,6 +91,10 @@ object SettingsEntries {
         "server_account", Route.Settings, R.string.server_account, R.string.settings_account_search_summary,
         R.string.settings_library,
     )
+    val BundleAutoFetch = entry(
+        "bundle_auto_fetch", Route.Settings, R.string.settings_bundle_auto_fetch,
+        R.string.settings_bundle_auto_fetch_detail, section = R.string.settings_library,
+    )
     val Translation = entry(
         "translation", Route.Settings, R.string.translation_settings_title, section = R.string.settings_intelligence,
     )

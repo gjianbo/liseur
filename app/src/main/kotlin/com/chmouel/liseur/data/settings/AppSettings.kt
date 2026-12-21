@@ -435,6 +435,12 @@ data class AppSettings(
     val dictionaryBaseUrl: String = DictionaryUrl.DEFAULT_BASE_URL,
     val dictionaryAltLanguage: String? = null,
     val uploadPolicy: UploadPolicy = UploadPolicy.Default,
+    /** Whether a catalog refresh fetches the Markdown bundles this device does not hold. */
+    val bundleAutoFetch: Boolean = true,
+    /** How many bundles the last automatic fetch took; null before the first. */
+    val lastBundleAutoFetchCount: Int? = null,
+    /** Whose account the last automatic fetch count belongs to; null before the first. */
+    val lastBundleAutoFetchAccount: String? = null,
     /** Whether finishing a book clears its saved translations, here and on the liseur-sync account (ADR-0050). */
     val clearTranslationsOnFinish: Boolean = true,
     val statsRange: StatsRange = StatsRange.Default,
@@ -654,6 +660,9 @@ class AppSettingsRepository(
         val ACCOUNT_LOST = booleanPreferencesKey("calibre_account_lost_to_restore")
         val RESTORED_MAIN_LIBRARY = stringPreferencesKey("restored_main_library")
         val UPLOAD_POLICY = stringPreferencesKey("upload_policy")
+        val BUNDLE_AUTO_FETCH = booleanPreferencesKey("bundle_auto_fetch")
+        val BUNDLE_AUTO_FETCH_LAST = intPreferencesKey("bundle_auto_fetch_last")
+        val BUNDLE_AUTO_FETCH_ACCOUNT = stringPreferencesKey("bundle_auto_fetch_account")
         val CLEAR_TRANSLATIONS_ON_FINISH = booleanPreferencesKey("clear_translations_on_finish")
         val STATS_RANGE = stringPreferencesKey("stats_range")
         val WEEKLY_GOAL_MINUTES = intPreferencesKey("weekly_goal_minutes")
@@ -805,6 +814,9 @@ class AppSettingsRepository(
             dictionaryAltLanguage = p[Keys.DICTIONARY_ALT_LANGUAGE]
                 ?.takeIf { it == ALT_LANGUAGE_OFF || TranslationLanguages.of(it) == it },
             uploadPolicy = UploadPolicy.fromId(p[Keys.UPLOAD_POLICY]),
+            bundleAutoFetch = p[Keys.BUNDLE_AUTO_FETCH] ?: true,
+            lastBundleAutoFetchCount = p[Keys.BUNDLE_AUTO_FETCH_LAST],
+            lastBundleAutoFetchAccount = p[Keys.BUNDLE_AUTO_FETCH_ACCOUNT],
             clearTranslationsOnFinish = p[Keys.CLEAR_TRANSLATIONS_ON_FINISH] ?: true,
             statsRange = StatsRange.fromId(p[Keys.STATS_RANGE]),
             weeklyGoalMinutes = AppSettings.weeklyGoalMinutes(
@@ -939,6 +951,19 @@ class AppSettingsRepository(
 
     suspend fun setUploadPolicy(policy: UploadPolicy) {
         store.edit { it[Keys.UPLOAD_POLICY] = policy.id }
+    }
+
+    /** Whether a catalog refresh fetches the Markdown bundles this device does not hold. */
+    suspend fun setBundleAutoFetch(enabled: Boolean) {
+        store.edit { it[Keys.BUNDLE_AUTO_FETCH] = enabled }
+    }
+
+    /** Records how many bundles the last automatic fetch took, and for whose account. */
+    suspend fun setLastBundleAutoFetchCount(accountKey: String, count: Int) {
+        store.edit {
+            it[Keys.BUNDLE_AUTO_FETCH_LAST] = count
+            it[Keys.BUNDLE_AUTO_FETCH_ACCOUNT] = accountKey
+        }
     }
 
     suspend fun setClearTranslationsOnFinish(enabled: Boolean) {
@@ -1626,7 +1651,8 @@ internal val APP_BACKUP_TYPES = mapOf(
     DICTIONARY_ALT_LANGUAGE_NAME to BackupValueType.STRING,
     "vocabulary_auto_save" to BackupValueType.BOOLEAN, "vocabulary_save_context" to BackupValueType.BOOLEAN,
     "vocabulary_new_limit" to BackupValueType.INT, "vocabulary_review_limit" to BackupValueType.INT,
-    "upload_policy" to BackupValueType.STRING, "stats_range" to BackupValueType.STRING,
+    "upload_policy" to BackupValueType.STRING, "bundle_auto_fetch" to BackupValueType.BOOLEAN,
+    "stats_range" to BackupValueType.STRING,
     "weekly_goal_minutes" to BackupValueType.INT,
     "clear_translations_on_finish" to BackupValueType.BOOLEAN,
     "highlight_tints_offered" to BackupValueType.STRING_SET,"lock_footer_on" to BackupValueType.BOOLEAN,

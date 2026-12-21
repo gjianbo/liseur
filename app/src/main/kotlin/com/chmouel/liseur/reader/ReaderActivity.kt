@@ -68,6 +68,7 @@ import com.chmouel.liseur.ui.library.UploadDecision
 import com.chmouel.liseur.ui.library.UploadDestination
 import com.chmouel.liseur.ui.library.notOffered
 import com.chmouel.liseur.ui.library.uploadDestination
+import com.chmouel.liseur.ui.library.canUploadBundlesTo
 import com.chmouel.liseur.ui.library.uploadOnOpen
 import com.chmouel.liseur.ui.theme.LiseurTheme
 import com.chmouel.liseur.ui.theme.SystemBarIcons
@@ -900,6 +901,9 @@ class ReaderActivity : FragmentActivity() {
                 book = book,
                 policy = policy,
                 canUpload = destination != null,
+                // A server without a bundle validator would refuse a
+                // Markdown book, so it is not offered this one.
+                bundlesAccepted = canUploadBundlesTo(server, container.remoteRouter),
                 alreadyAnswered = container.uploadPrompts.wasAnswered(book.url),
                 refused = refused,
             )

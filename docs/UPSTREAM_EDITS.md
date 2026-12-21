@@ -603,7 +603,63 @@ is written: this is an answer about a connection, not a change to it.
 pull the list down: a spinner, then the dead card says *not answering* and the
 snackbar counts both.
 
-### Additional registrations
+### 26. Sending a Markdown book up is asked as its own question
+
+A Markdown shelf record leaves the device as a gitbook bundle. Only
+liseur-sync validates one; calibre-web, Komga and the library-sync backends
+are sent an EPUB file and validate it as one. So "this destination takes
+uploads" is two answers, and the sheet, the offer on the way in and the ALWAYS
+policy all read the second one.
+
+| File | Where | Change |
+|---|---|---|
+| `data/remote/RemoteSources.kt` | `BookUploader` | `acceptsBundles`, false by default |
+| `data/liseursync/LiseurSyncUploadClient.kt` | the class body | `override val acceptsBundles = true` |
+| `ui/library/LibraryViewModel.kt` | beside `canUploadTo`; `LibraryUiState`; the pending-offer and ALWAYS blocks | `canUploadBundlesTo(server, router)`; `canUploadBundlesToServer`; `bundlesAccepted` passed to `awaitingUpload` / `booksToSendUp` |
+| | `uploadOnOpen` / `booksToSendUp` / `awaitingUpload` / `mayGoUp` | the `bundlesAccepted` parameter and `uploadableHere`, which narrows `mayGoUp` to what the destination would read |
+| `ui/library/UploadDestination.kt` | after `uploadDestination` | `canUploadBook(book, canUploadEpub, canUploadBundle, uploading, uploadHeld)` |
+| `ui/library/LibraryScreen.kt` | `BookActionsSheet` | `canUploadBundleToServer` parameter, and `canUpload` through `canUploadBook` |
+| `MainActivity.kt`, `ui/library/LibraryScreen.kt` | the two `BookActionsSheet` call sites | the new argument |
+| `reader/ReaderActivity.kt` | the open-on-add decision | `bundlesAccepted = canUploadBundlesTo(server, container.remoteRouter)` |
+
+**Why it cannot be undone piecewise.** The capability and the three callers
+are one change: the sheet alone offers an upload the server refuses, which
+writes a refusal against the book, and a refused book stops being volunteered
+anywhere — the reader loses the feature by accepting it once. `NotAllowed` is
+worse still: it is not a per-book refusal but the connection's `canUpload`
+turned off.
+
+**Check.** With a Markdown book on the shelf and calibre-web connected, the
+sheet offers no *Send to server*; connect liseur-sync instead and the same book
+offers it, sending one `.zip`.
+
+### 27. A catalog refresh fetches the Markdown bundles this device does not hold
+
+A bundle has no shelf row until it is downloaded — `store()` skips it — so the
+ordinary walk never asks for one. A successful refresh now collects the bundle
+entries it has already read (the short-circuit's `changes.books`, the walk's
+page callback — no second traversal), filters them through the same two-part
+criterion `unownedBundles()` uses, and queues at most 3 books / 200 MB a round
+through `MdBundleDownloadWorker` with no batch.
+
+| File | Where | Change |
+|---|---|---|
+| `data/remote/RemoteCatalogRepository.kt` | constructor | `bundleAutoFetch: BundleAutoFetch? = null` |
+| | `refreshLocked()` short-circuit + walk page callback | collects `isMarkdownBundle` candidates; queues only after a completed, account-guarded success |
+| | beside `unownedBundles()` | `unheldBundles()` (the one criterion), `autoFetchBundles()`, `bundleAutoFetchSelection()`, `BUNDLE_AUTO_FETCH_MAX_BOOKS` / `BUNDLE_AUTO_FETCH_MAX_BYTES`, `carriedBundleCandidates` (switch-off / cap overflow) |
+| `data/settings/AppSettings.kt` | `AppSettings`, `Keys`, `settings`, setters, `APP_BACKUP_TYPES` | `bundle_auto_fetch` (default true), `bundle_auto_fetch_last`, `bundle_auto_fetch_account` |
+| `ui/settings/SettingsScreen.kt` | Library group after the server row | the switch and the "last automatic fetch" line |
+| `ui/settings/search/SettingsIndex.kt` | `SettingsEntries` | the `bundle_auto_fetch` entry |
+| `MainActivity.kt` | `SettingsScreen(...)` | `onSetBundleAutoFetch` |
+| `AppContainer.kt` | `remoteCatalog` construction | the `BundleAutoFetch` wiring |
+| `res/values*/strings.xml` | nine locales | `settings_bundle_auto_fetch`, `_detail`, `_last` |
+| `ui/library/UploadDestination.kt`, `ui/library/LibraryScreen.kt` | `bookActionUploadState` / `BookActionsSheet` | B's upload fields split out so B-2 is testable without Compose |
+
+**Check.** With a liseur-sync account and a Markdown bundle in the catalog but
+not on this device, pull to refresh: it queues, and no second catalog walk
+happens. With the setting off nothing is queued; a `walk.complete=false` walk
+queues nothing; `unownedBundles()` and the refresh's collection name the same
+ids.
 
 | Upstream file | Registration | Check after a merge |
 | --- | --- | --- |

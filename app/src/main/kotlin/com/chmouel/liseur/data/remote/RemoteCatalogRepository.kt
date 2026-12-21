@@ -76,6 +76,23 @@ sealed interface CatalogStatus {
 }
 
 /**
+ * FORK(gjianbo/liseur): how a catalog refresh fetches the Markdown
+ * bundles the server lists and this device does not hold.
+ *
+ * Injected rather than reached for: the repository is JVM-tested and
+ * knows nothing about Android. AppContainer wires the setting, the
+ * downloader and the settings page count.
+ */
+class BundleAutoFetch(
+    /** Whether the reader has left automatic fetching on. */
+    val enabled: suspend () -> Boolean,
+    /** Hands one bundle to the downloader. No batch: this is not a bulk run. */
+    val enqueue: suspend (bookId: String, accountKey: String, sha256: String?) -> Unit,
+    /** Records how many one refresh took, for the settings page line. */
+    val record: suspend (accountKey: String, queued: Int) -> Unit = { _, _ -> },
+)
+
+/**
  * Keeps a copy of the connected server's catalog in the library.
  *
  * Mirroring the catalog into the database rather than paging it live
@@ -105,10 +122,18 @@ class RemoteCatalogRepository(
     private val metadataDao: BookMetadataDao? = null,
     private val identityDao: WorkIdentityDao? = null,
     private val fingerprintOf: (suspend (Book) -> BookFingerprint?)? = null,
+    private val bundleAutoFetch: BundleAutoFetch? = null,
 ) {
     private val _status = MutableStateFlow<CatalogStatus>(CatalogStatus.Idle)
     val status: StateFlow<CatalogStatus> = _status.asStateFlow()
     private val refreshing = Mutex()
+    /**
+     * FORK(gjianbo/liseur): bundle candidates a refresh saw but did not
+     * queue — the switch was off, or the round's cap was full. Kept per
+     * account for the next refresh: a short-circuit page has moved the
+     * changes cursor, so its `changes.books` will not name them again.
+     */
+    private val carriedBundleCandidates = mutableMapOf<String, LinkedHashMap<String, RemoteBook>>()
 
     /**
      * Starts a refresh that outlives the screen that asked for it.
@@ -241,6 +266,9 @@ class RemoteCatalogRepository(
                         removeConfirmed(removed, server.accountKey)
                         serverDao.finishCatalog(System.currentTimeMillis(), changes.cursor, server.catalogLocalDigest)
                     }
+                    // FORK(gjianbo/liseur): the entries this short-circuit already
+                    // read are where the Markdown bundle candidates come from.
+                    autoFetchBundles(changes.books, server)
                     _status.value = CatalogStatus.Idle
                     return CatalogRefresh(completed = true, accountKey = server.accountKey, snapshot = null)
                 }
@@ -287,6 +315,10 @@ class RemoteCatalogRepository(
                 val remoteIdsBySha256 = mutableMapOf<String, MutableSet<String>>()
                 val shasByRemoteId = mutableMapOf<String, MutableSet<String>>()
                 val latestRemoteById = mutableMapOf<String, RemoteBook>()
+                // FORK(gjianbo/liseur): collected in the page callback the walk
+                // already runs — a bundle never gets a shelf row for the
+                // ordinary walk to find later.
+                val bundleCandidates = mutableListOf<RemoteBook>()
                 val walk = client.allBooks(catalogUrl, credentials) { page ->
                     page.forEach { remote ->
                         seen += remote.remoteId
@@ -296,6 +328,7 @@ class RemoteCatalogRepository(
                             shasByRemoteId.getOrPut(remote.remoteId) { mutableSetOf() }.add(sha)
                         }
                     }
+                    bundleCandidates += page.filter { it.isMarkdownBundle }
                     forAccount(server) {
                         store(
                             known = known,
@@ -390,6 +423,10 @@ class RemoteCatalogRepository(
                     val savedDigest = if (overlap && localDigest != null) "overlap:$localDigest" else localDigest
                     serverDao.finishCatalog(System.currentTimeMillis(), changes?.cursor, savedDigest)
                 }
+                // FORK(gjianbo/liseur): the walk finished, so the bundles its
+                // pages named are the whole candidate set. The early return
+                // above (walk.complete = false) never reaches this line.
+                autoFetchBundles(bundleCandidates, server)
                 _status.value = CatalogStatus.Idle
                 CatalogRefresh(
                     completed = true,
@@ -490,9 +527,27 @@ class RemoteCatalogRepository(
             Log.i(TAG, "Could not list the catalog's Markdown bundles", e)
             return emptyList()
         }
-        if (listed.isEmpty()) return emptyList()
-        val heldIds = bookDao.byRemoteUuids(listed.map { it.remoteId })
-            .mapNotNullTo(mutableSetOf()) { it.remoteUuid }
+        return unheldBundles(listed)
+            .map { BulkBundle(remoteId = it.remoteId, sha256 = it.sha256, bytes = it.sizeBytes) }
+    }
+
+    /**
+     * FORK(gjianbo/liseur): the Markdown bundles in [books] this device does
+     * not hold.
+     *
+     * The one criterion, shared by [unownedBundles] and the refresh's own
+     * collection so the two can never disagree about what "here already"
+     * means. A bundle is held when a shelf row is linked to its catalog id
+     * (an upload from this device, or a download that adopted it), or when
+     * the digest the catalog published was recorded against its `md:` row.
+     */
+    private suspend fun unheldBundles(books: List<RemoteBook>): List<RemoteBook> {
+        val bundles = books.filter { it.isMarkdownBundle }.distinctBy { it.remoteId }
+        if (bundles.isEmpty()) return emptyList()
+        val heldIds = mutableSetOf<String>()
+        bundles.map { it.remoteId }.chunkedForSql { ids ->
+            bookDao.byRemoteUuids(ids).mapNotNullTo(heldIds) { it.remoteUuid }
+        }
         // Read off the Markdown rows directly rather than through the
         // "fresh" join: a bundle's digest is the one it was downloaded with and
         // never goes stale, and the join compares file stamps a Markdown row
@@ -501,13 +556,63 @@ class RemoteCatalogRepository(
         for (md in bookDao.booksForSource(com.chmouel.liseur.data.markdown.MdShelfBridge.SOURCE)) {
             identityDao?.fingerprint(md.url)?.sha256?.lowercase()?.let(heldDigests::add)
         }
-        return listed
-            .distinctBy { it.remoteId }
+        return bundles
             .filter { remote ->
                 remote.remoteId !in heldIds &&
                     remote.sha256?.lowercase()?.takeIf { it.isNotEmpty() } !in heldDigests
             }
-            .map { BulkBundle(remoteId = it.remoteId, sha256 = it.sha256, bytes = it.sizeBytes) }
+    }
+
+    /**
+     * FORK(gjianbo/liseur): queues the Markdown bundles a successful refresh
+     * has already read and this device does not hold.
+     *
+     * Called from both success paths of [refreshLocked] with what that path
+     * has in hand (the short-circuit's `changes.books`, the walk's pages):
+     * no second catalog traversal. A candidate the switch held back, or one
+     * the round's cap could not take, is carried to the next refresh in
+     * [carriedBundleCandidates] — after a short-circuit page the changes
+     * cursor has moved and `changes.books` will not name it again.
+     * [bundleAutoFetchSelection] caps one round at 3 books / 200 MB, smallest
+     * first; what does not fit is left for the next refresh.
+     */
+    private suspend fun autoFetchBundles(candidates: List<RemoteBook>, server: RemoteServer) {
+        val autoFetch = bundleAutoFetch ?: return
+        val accountKey = server.accountKey
+        val carried = carriedBundleCandidates[accountKey].orEmpty()
+        val unheld = unheldBundles(candidates + carried.values)
+        if (!autoFetch.enabled()) {
+            // The switch is off: nothing is queued, but what this round saw is
+            // kept so the next refresh after it is turned on still fetches it.
+            if (unheld.isEmpty()) {
+                carriedBundleCandidates.remove(accountKey)
+            } else {
+                carriedBundleCandidates[accountKey] =
+                    unheld.associateByTo(LinkedHashMap()) { it.remoteId }
+            }
+            return
+        }
+        val chosen = bundleAutoFetchSelection(unheld)
+        // forAccount has returned; the account may have changed in the
+        // meantime. Check again before the side effect.
+        val current = serverDao.get()
+        if (current?.accountKey != server.accountKey || current.addedAt != server.addedAt) {
+            carriedBundleCandidates[accountKey] =
+                unheld.associateByTo(LinkedHashMap()) { it.remoteId }
+            return
+        }
+        if (chosen.isNotEmpty()) {
+            chosen.forEach { remote -> autoFetch.enqueue(remote.remoteId, accountKey, remote.sha256) }
+        }
+        autoFetch.record(accountKey, chosen.size)
+        val chosenIds = chosen.mapTo(mutableSetOf()) { it.remoteId }
+        val remaining = unheld.filter { it.remoteId !in chosenIds }
+        if (remaining.isEmpty()) {
+            carriedBundleCandidates.remove(accountKey)
+        } else {
+            carriedBundleCandidates[accountKey] =
+                remaining.associateByTo(LinkedHashMap()) { it.remoteId }
+        }
     }
 
     /** Tries each durable local claim once; failures stay on the row for the next refresh. */
@@ -1031,6 +1136,33 @@ class RemoteCatalogRepository(
         const val TAG = "RemoteCatalog"
     }
 }
+
+/**
+ * FORK(gjianbo/liseur): what one refresh may queue of the Markdown bundles
+ * it found.
+ *
+ * At most [BUNDLE_AUTO_FETCH_MAX_BOOKS] books and [BUNDLE_AUTO_FETCH_MAX_BYTES]
+ * bytes a round, by `sizeBytes` ascending; a bundle with no size goes last
+ * and is charged nothing. What does not fit waits for the next refresh.
+ */
+internal fun bundleAutoFetchSelection(candidates: List<RemoteBook>): List<RemoteBook> {
+    val ordered = candidates.sortedWith(
+        compareBy<RemoteBook> { it.sizeBytes ?: Long.MAX_VALUE }.thenBy { it.remoteId },
+    )
+    val chosen = mutableListOf<RemoteBook>()
+    var bytes = 0L
+    for (remote in ordered) {
+        if (chosen.size >= BUNDLE_AUTO_FETCH_MAX_BOOKS) break
+        val size = remote.sizeBytes ?: 0L
+        if (bytes + size > BUNDLE_AUTO_FETCH_MAX_BYTES) continue
+        chosen += remote
+        bytes += size
+    }
+    return chosen
+}
+
+internal const val BUNDLE_AUTO_FETCH_MAX_BOOKS = 3
+internal const val BUNDLE_AUTO_FETCH_MAX_BYTES = 200L * 1024 * 1024
 
 /**
  * How many URLs to name in one statement.

@@ -489,6 +489,19 @@ sealed interface ServerUploadResult {
  */
 interface BookUploader {
     /**
+     * Whether this server reads a Markdown book, which goes up as a
+     * gitbook bundle rather than an EPUB.
+     *
+     * [upload] never has to know: a bundle is a file like any other and
+     * the filename carries `.zip` so the server asks its bundle
+     * validator instead of the EPUB one. The shelf needs the answer
+     * before offering the action, though, because a server without a
+     * validator refuses those bytes and the refusal is recorded against
+     * the book for good.
+     */
+    val acceptsBundles: Boolean get() = false
+
+    /**
      * The folders this server will accept a book into, which may be
      * none even for an account that holds the permission.
      *

@@ -757,6 +757,9 @@
     <string name="upload_policy_never">Ponechat v zařízení</string>
     <string name="upload_policy_never_detail">Nic se neodesílá. Knihy zůstanou v tomto zařízení.</string>
     <string name="upload_policy_summary">Knihu otevřenou v tomto zařízení nebo přidanou do sledované složky lze nahrát na server, aby byla dostupná i na dalších zařízeních.</string>
+    <string name="settings_bundle_auto_fetch">Automaticky načítat knihy Markdown</string>
+    <string name="settings_bundle_auto_fetch_detail">Obnovení katalogu načte knihy Markdown, které server má a toto zařízení ne. Až 3 knihy nebo 200 MB za obnovení.</string>
+    <string name="settings_bundle_auto_fetch_last">Poslední automatické načtení: %1$d</string>
 
     <string name="settings">Nastavení</string>
     <string name="settings_appearance">Vzhled</string>

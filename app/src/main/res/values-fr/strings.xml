@@ -690,6 +690,9 @@
     <string name="upload_policy_never">Les garder ici</string>
     <string name="upload_policy_never_detail">Rien n\'est envoyé. Les livres restent sur cet appareil.</string>
     <string name="upload_policy_summary">Un livre que vous ouvrez ou déposez dans un dossier surveillé peut être envoyé sur le serveur, pour que vos autres appareils le voient aussi.</string>
+    <string name="settings_bundle_auto_fetch">Récupérer les livres Markdown automatiquement</string>
+    <string name="settings_bundle_auto_fetch_detail">Un rafraîchissement du catalogue récupère les livres Markdown présents sur le serveur et absents de cet appareil. Jusqu’à 3 livres ou 200 Mo par rafraîchissement.</string>
+    <string name="settings_bundle_auto_fetch_last">Dernière récupération automatique : %1$d</string>
     <string name="settings">Paramètres</string>
     <string name="settings_appearance">Apparence</string>
     <string name="settings_theme">Thème</string>

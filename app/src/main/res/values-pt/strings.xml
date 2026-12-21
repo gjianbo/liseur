@@ -716,6 +716,9 @@
     <string name="upload_policy_never">Manter aqui</string>
     <string name="upload_policy_never_detail">Nada é enviado. Os livros permanecem neste dispositivo.</string>
     <string name="upload_policy_summary">Um livro aberto ou adicionado a uma pasta monitorada pode ser enviado ao servidor para aparecer também nos outros dispositivos.</string>
+    <string name="settings_bundle_auto_fetch">Obter livros Markdown automaticamente</string>
+    <string name="settings_bundle_auto_fetch_detail">Atualizar o catálogo obtém os livros Markdown que o servidor tem e este dispositivo não. Até 3 livros ou 200 MB por atualização.</string>
+    <string name="settings_bundle_auto_fetch_last">Última obtenção automática: %1$d</string>
     <string name="settings">Configurações</string>
     <string name="settings_appearance">Aparência</string>
     <string name="settings_theme">Tema</string>
