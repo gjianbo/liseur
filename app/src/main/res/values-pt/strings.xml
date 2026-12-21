@@ -1457,6 +1457,9 @@
     <string name="browse_add_failed">Não foi possível adicionar estes livros. Tente novamente.</string>
     <string name="browse_remove_failed">Não foi possível remover este catálogo.</string>
     <string name="browse_load_failed">Não foi possível carregar este catálogo. Confira sua conexão e tente novamente.</string>
+    <string name="browse_health_sign_in">Precisa entrar de novo</string>
+    <string name="browse_health_unreachable">Sem resposta</string>
+    <string name="browse_saved_checked" formatted="true">%1$d bibliotecas verificadas: %2$d responderam, %3$d precisam de login, %4$d não responderam.</string>
     <plurals name="browse_download_count">
         <item quantity="one">Baixar %1$d livro?</item>
         <item quantity="other">Baixar %1$d livros?</item>
@@ -1484,6 +1487,8 @@
     <string name="browse_free_catalog_connecting">Conectando…</string>
     <string name="browse_free_catalog_failed">Não foi possível acessar %1$s. Confira sua conexão e tente novamente.</string>
     <string name="browse_form_intro">Os livros adicionados são baixados neste dispositivo. As posições de leitura não são sincronizadas com este catálogo.</string>
+    <string name="browse_reconnect_intro">Reconecte-se ao mesmo servidor e à mesma conta. Sua biblioteca salva e seus livros serão mantidos.</string>
+    <string name="browse_reconnect_identity_mismatch">Não foi possível confirmar o acesso ao servidor e à conta salvos. Nada foi alterado.</string>
     <string name="browse_catalog_options">Opções de %1$s</string>
     <string name="browse_refresh">Atualizar</string>
     <string name="browse_section_collections">Coleções</string>
@@ -2655,4 +2660,7 @@
     <string name="browse_name_help">Aparece na lista de bibliotecas. Duas partilhas no mesmo servidor precisam de dois nomes.</string>
     <string name="browse_signed_in_as">Sessão iniciada como %1$s</string>
     <string name="browse_signed_in_anonymous">Sessão iniciada como convidado</string>
+    <string name="settings_backup_main_library_profile">O backup contém as configurações da biblioteca principal, mas não faz login. Entre pelas configurações de conexão da biblioteca.</string>
+    <string name="settings_backup_catalogs_restore_skipped">Catálogos ignorados por conflitos ou configurações inválidas: %1$d.</string>
+    <string name="settings_backup_annotations_skipped">Anotações que não puderam ser vinculadas: %1$d.</string>
 </resources>

@@ -3,6 +3,9 @@ package com.chmouel.liseur.data.library
 import android.content.Context
 import android.net.Uri
 import android.util.JsonWriter
+import androidx.room.withTransaction
+import com.chmouel.liseur.data.db.AnnotationKind
+import com.chmouel.liseur.data.db.BookAnnotation
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
@@ -10,6 +13,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import com.chmouel.liseur.data.db.BookAnnotationDao
 import com.chmouel.liseur.data.markdown.MdDatabase
+import com.chmouel.liseur.data.markdown.MdImporter
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.domain.toBackupAnnotation
 import com.chmouel.liseur.domain.toMdBookmark
@@ -21,6 +25,7 @@ import com.chmouel.liseur.domain.KnownBook
 import com.chmouel.liseur.domain.decodeAnnotationBackup
 import com.chmouel.liseur.domain.encodeAnnotationBackup
 import com.chmouel.liseur.domain.matchBackedUpBook
+import com.chmouel.liseur.domain.mdBackupChapterId
 import com.chmouel.liseur.domain.previewBackupMatch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,7 +73,7 @@ sealed interface Inspection {
 sealed interface BackupResult {
     data class Exported(val books: Int, val annotations: Int) : BackupResult
 
-    data class Imported(val added: Int, val alreadyHere: Int) : BackupResult
+    data class Imported(val added: Int, val alreadyHere: Int, val skipped: Int = 0) : BackupResult
 
     data object NothingToExport : BackupResult
 
@@ -209,12 +214,7 @@ class AnnotationBackupRepository(
 
         when (val contents = decodeAnnotationBackup(text)) {
             is BackupContents.Unreadable -> Inspection.Unreadable(contents.reason)
-            is BackupContents.Readable -> {
-                val known = bookDao.allOnce().map { KnownBook(it.url, it.title, it.author) }
-                Inspection.Ready(
-                    BackupPreview.of(previewBackupMatch(contents, known)),
-                )
-            }
+            is BackupContents.Readable -> Inspection.Ready(previewContents(contents))
         }
     }
 
@@ -277,23 +277,57 @@ class AnnotationBackupRepository(
         aliases: Map<String, String> = emptyMap(),
     ): BackupPreview =
         withContext(Dispatchers.IO) {
-            val known = bookDao.allOnce().map { KnownBook(it.url, it.title, it.author) }
-            BackupPreview.of(previewBackupMatch(contents, known, aliases))
+            val (mdBooks, epubBooks) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
+            val epub = previewBackupMatch(
+                BackupContents.Readable(epubBooks),
+                knownEpubBooks(),
+                aliases.filterValues { !MdShelfBridge.isMarkdownUrl(it) },
+            )
+            var matchedMdBooks = 0
+            var matchedMdMarks = 0
+            val md = markdown
+            if (md != null) for (book in mdBooks) {
+                val url = aliases[book.bookId] ?: book.bookId
+                if (!MdShelfBridge.isMarkdownUrl(url)) continue
+                val bookId = url.removePrefix(MdShelfBridge.URL_PREFIX)
+                val isPlanned = md.books().get(bookId) == null && book.bookId in aliases
+                val chapters = md.chapters().ids(bookId).toHashSet()
+                val derivedChapters: Set<String> = if (isPlanned) {
+                    emptySet()
+                } else {
+                    md.chapters().list(bookId).mapTo(mutableSetOf()) { MdImporter.chapterId(bookId, it.ident) }
+                }
+                val placeable = book.annotations.count { mark ->
+                    val chapterId = mark.mdBackupChapterId()
+                    chapterId != null && mark.kind != AnnotationKind.BOOK_NOTE.name &&
+                        (isPlanned || chapterId in chapters || chapterId in derivedChapters)
+                }
+                if (placeable > 0) matchedMdBooks++
+                matchedMdMarks += placeable
+            }
+            BackupPreview(
+                books = contents.books.size,
+                marks = epub.marks + mdBooks.sumOf { it.annotations.size },
+                matchedBooks = epub.matchedBooks + matchedMdBooks,
+                matchedMarks = epub.matchedMarks + matchedMdMarks,
+            )
         }
 
     internal suspend fun importContents(
         contents: BackupContents.Readable,
         aliases: Map<String, String> = emptyMap(),
+        chapterAliases: Map<String, Map<String, String>> = emptyMap(),
     ): BackupResult.Imported =
         withContext(Dispatchers.IO) {
-            val known = bookDao.allOnce().map { KnownBook(it.url, it.title, it.author) }
+            val known = knownEpubBooks()
             // A Markdown mark goes back to md_note, never to `annotations`:
             // restoring it there would file it where the Markdown reader cannot
             // see it and where an EPUB of the same name might claim it.
-            val (markdown, epub) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
-            val restored = importMarkdown(markdown, aliases)
+            val (mdBooks, epub) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
+            val restored = importMarkdown(mdBooks, aliases, chapterAliases)
             val incoming = epub.flatMap { book ->
-                val bookId = aliases[book.bookId] ?: matchBackedUpBook(book, known)
+                val bookId = aliases[book.bookId]?.takeUnless { MdShelfBridge.isMarkdownUrl(it) }
+                    ?: matchBackedUpBook(book, known)
                 book.annotations.map { mark ->
                     // Older backups omit the edit timestamp. Use the creation
                     // time in microseconds rather than sending a zero client_ts.
@@ -303,12 +337,7 @@ class AnnotationBackupRepository(
                     )
                 }
             }
-            if (incoming.isEmpty()) {
-                return@withContext BackupResult.Imported(
-                    added = restored.added,
-                    alreadyHere = restored.alreadyHere,
-                )
-            }
+            if (incoming.isEmpty()) return@withContext restored
 
             val inserted = annotationDao.insertMissing(incoming)
             val added = inserted.count { it != -1L }
@@ -317,71 +346,75 @@ class AnnotationBackupRepository(
                 .map { (mark, _) -> mark.bookId }
                 .distinct()
                 .forEach(requestBookSync)
-            BackupResult.Imported(
+            restored.copy(
                 added = added + restored.added,
                 alreadyHere = incoming.size - added + restored.alreadyHere,
             )
         }
 
-    private data class Restored(val added: Int, val alreadyHere: Int)
+    private suspend fun knownEpubBooks(): List<KnownBook> = bookDao.allOnce()
+        .filterNot { MdShelfBridge.isMarkdownUrl(it.url) }
+        .map { KnownBook(it.url, it.title, it.author) }
 
-    /**
-     * Puts a backup's Markdown marks back into `md_note` and `md_bookmark`.
-     *
-     * Only for books that are here: those tables have a foreign key to
-     * `md_book`, so a mark for a book nobody imported has nowhere to live and is
-     * counted as already here rather than inserted and lost to a constraint.
-     * Importing the book afterwards and restoring again is the way to bring
-     * those back, and a second restore is harmless because every mark is
-     * skipped when it is already present.
-     *
-     * [aliases] is the restore's map from the id a book was exported under to
-     * the id it got on this device; a mark follows its book through it.
-     */
+    /** Restores marks into resolved Markdown chapters and counts unplaceable entries separately. */
     private suspend fun importMarkdown(
         books: List<BackedUpBook>,
-        aliases: Map<String, String> = emptyMap(),
-    ): Restored {
-        val md = markdown ?: return Restored(0, books.sumOf { it.annotations.size })
+        aliases: Map<String, String>,
+        chapterAliases: Map<String, Map<String, String>>,
+    ): BackupResult.Imported {
+        val md = markdown ?: return BackupResult.Imported(0, 0, skipped = books.sumOf { it.annotations.size })
         var added = 0
         var alreadyHere = 0
+        var skipped = 0
         for (book in books) {
             val url = aliases[book.bookId] ?: book.bookId
             if (!MdShelfBridge.isMarkdownUrl(url)) {
-                alreadyHere += book.annotations.size
+                skipped += book.annotations.size
                 continue
             }
             val bookId = url.removePrefix(MdShelfBridge.URL_PREFIX)
-            if (md.books().get(bookId) == null) {
-                alreadyHere += book.annotations.size
-                continue
-            }
-            for (mark in book.annotations) {
-                if (mark.kind == MARKDOWN_BOOKMARK) {
-                    val ribbon = mark.toMdBookmark()?.copy(bookId = bookId)
-                    if (ribbon == null ||
-                        md.bookmarks().exists(bookId, ribbon.chapterId, ribbon.anchor) > 0
-                    ) {
-                        alreadyHere++
-                    } else {
-                        md.bookmarks().upsert(ribbon)
-                        added++
-                    }
-                } else {
-                    val note = mark.toMdNote()?.copy(bookId = bookId)
-                    if (note == null || md.notes().forChapter(bookId, note.chapterId).any { it.noteId == note.noteId }) {
-                        alreadyHere++
-                    } else {
-                        md.notes().upsert(note)
-                        added++
+            val chapterMap = chapterAliases[book.bookId].orEmpty()
+            md.withTransaction {
+                val chapters = md.chapters().ids(bookId).toHashSet()
+                for (mark in book.annotations) {
+                    currentCoroutineContext().ensureActive()
+                    when (restoreMarkdownMark(md, mark, bookId, chapters, chapterMap)) {
+                        MarkRestore.ADDED -> added++
+                        MarkRestore.ALREADY_HERE -> alreadyHere++
+                        MarkRestore.SKIPPED -> skipped++
                     }
                 }
             }
         }
-        return Restored(added, alreadyHere)
+        return BackupResult.Imported(added, alreadyHere, skipped)
     }
 
-    private companion object {
-        const val MARKDOWN_BOOKMARK = "BOOKMARK"
+    private enum class MarkRestore { ADDED, ALREADY_HERE, SKIPPED }
+
+    private suspend fun restoreMarkdownMark(
+        md: MdDatabase,
+        mark: BookAnnotation,
+        bookId: String,
+        chapters: Set<String>,
+        chapterAliases: Map<String, String>,
+    ): MarkRestore {
+        if (mark.kind == AnnotationKind.BOOKMARK.name) {
+            val bookmark = mark.toMdBookmark() ?: return MarkRestore.SKIPPED
+            val chapterId = chapterAliases[bookmark.chapterId] ?: bookmark.chapterId
+            if (chapterId !in chapters) return MarkRestore.SKIPPED
+            val inserted = md.bookmarks().insertMissing(bookmark.copy(bookId = bookId, chapterId = chapterId))
+            return if (inserted != -1L) MarkRestore.ADDED else MarkRestore.ALREADY_HERE
+        }
+        val note = mark.toMdNote() ?: return MarkRestore.SKIPPED
+        val chapterId = chapterAliases[note.chapterId] ?: note.chapterId
+        if (chapterId !in chapters) return MarkRestore.SKIPPED
+        val inserted = md.notes().insertMissing(note.copy(bookId = bookId, chapterId = chapterId))
+        if (inserted != -1L) return MarkRestore.ADDED
+        val existing = md.notes().get(note.noteId)
+        return if (existing?.bookId == bookId && existing.chapterId == chapterId) {
+            MarkRestore.ALREADY_HERE
+        } else {
+            MarkRestore.SKIPPED
+        }
     }
 }

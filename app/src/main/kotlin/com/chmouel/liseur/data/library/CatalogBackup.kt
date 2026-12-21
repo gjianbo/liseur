@@ -3,8 +3,12 @@ package com.chmouel.liseur.data.library
 import com.chmouel.liseur.data.db.RemoteServer
 import com.chmouel.liseur.data.db.RemoteServerDao
 import com.chmouel.liseur.data.remote.AccountBackup
+import com.chmouel.liseur.data.remote.ServerKind
 import com.chmouel.liseur.data.remote.UnreadableCredentialException
 import org.json.JSONArray
+import org.json.JSONException
+
+data class CatalogRestoreResult(val restored: Int = 0, val skipped: Int = 0)
 
 /**
  * The browse-only catalogs in a settings backup.
@@ -34,11 +38,17 @@ internal object CatalogBackup {
         var skipped = 0
         for (server in dao.browseServers()) {
             val encoded = try {
-                AccountBackup.encodeCatalog(server)
+                AccountBackup.encodeCatalog(server).also { AccountBackup.decodeCatalog(it) }
             } catch (e: UnreadableCredentialException) {
                 // A credential this Keystore cannot open is counted and left
                 // out: failing the whole export over one share would cost the
                 // reader every other setting too.
+                skipped++
+                continue
+            } catch (e: IllegalStateException) {
+                skipped++
+                continue
+            } catch (e: JSONException) {
                 skipped++
                 continue
             } catch (e: IllegalArgumentException) {
@@ -52,7 +62,7 @@ internal object CatalogBackup {
 
     /** The catalogs as listable rows: no password, no key, no token. */
     suspend fun listed(dao: RemoteServerDao): JSONArray? {
-        val rows = dao.browseServers()
+        val rows = dao.browseServers().filter { AccountBackup.listedUrl(it.baseUrl) != null }
         if (rows.isEmpty()) return null
         return JSONArray().apply { rows.forEach { put(AccountBackup.encodeListedCatalog(it)) } }
     }
@@ -75,19 +85,58 @@ internal object CatalogBackup {
         var restored = 0
         for (catalog in catalogs) {
             val existing = dao.get(catalog.id)
-            if (existing != null && !isAnonymousRowOf(existing, catalog)) continue
-            dao.upsert(catalog)
+            if (existing != null && !isUnsignedRowOf(existing, catalog) &&
+                !isPasswordlessShapeOf(catalog, existing)
+            ) continue
+            dao.upsert(keepingSecret(existing, catalog))
             restored++
         }
         return restored
     }
 
+    /**
+     * Whether [catalog] is the same connection as [existing] but without the
+     * secret that reaches it.
+     *
+     * An archive exported without a password, restored onto a device whose copy
+     * of that catalog still signs in, must not take the working credential
+     * away: the archive is silent about the password, not saying there is none.
+     * This is the mirror of [isUnsignedRowOf], which upgrades the device's
+     * passwordless row when the archive has the secret.
+     */
+    private fun isPasswordlessShapeOf(catalog: RemoteServer, existing: RemoteServer): Boolean =
+        !holdsSecret(catalog) && holdsSecret(existing) && sameListedCatalog(existing, catalog)
+
+    /** [catalog], wearing whatever [existing] had to sign in with where it has nothing itself. */
+    private fun keepingSecret(existing: RemoteServer?, catalog: RemoteServer): RemoteServer {
+        if (existing == null || holdsSecret(catalog)) return catalog
+        return catalog.copy(
+            passwordCipher = existing.passwordCipher,
+            apiKeyCipher = existing.apiKeyCipher,
+            koboTokenCipher = existing.koboTokenCipher,
+            liseurTokenCipher = existing.liseurTokenCipher,
+            orbitAccessCipher = existing.orbitAccessCipher,
+            orbitRefreshCipher = existing.orbitRefreshCipher,
+            orbitSessionId = existing.orbitSessionId,
+            orbitAccessExpires = existing.orbitAccessExpires,
+            accountId = catalog.accountId ?: existing.accountId,
+            liseurAccountId = catalog.liseurAccountId ?: existing.liseurAccountId,
+        )
+    }
+
     /** Whether [existing] is the passwordless shape of [catalog], waiting to be signed into. */
-    private fun isAnonymousRowOf(existing: RemoteServer, catalog: RemoteServer): Boolean =
-        existing.kind == catalog.kind &&
-            existing.baseUrl == catalog.baseUrl &&
-            !holdsSecret(existing) &&
-            holdsSecret(catalog)
+    private fun isUnsignedRowOf(existing: RemoteServer, catalog: RemoteServer): Boolean =
+        !holdsSecret(existing) && holdsSecret(catalog) && sameListedCatalog(existing, catalog)
+
+    private fun sameListedCatalog(left: RemoteServer, right: RemoteServer): Boolean =
+        left.kind == right.kind && left.username.orEmpty() == right.username.orEmpty() &&
+            AccountBackup.listedUrl(left.baseUrl) == AccountBackup.listedUrl(right.baseUrl) &&
+            left.catalogUrl?.let(AccountBackup::listedUrl) == right.catalogUrl?.let(AccountBackup::listedUrl) &&
+            (left.userId == null || right.userId == null || left.userId == right.userId) &&
+            (left.kind == ServerKind.LISEUR_SYNC || left.accountId == null || right.accountId == null ||
+                left.accountId == right.accountId) &&
+            (left.liseurAccountId == null || right.liseurAccountId == null ||
+                left.liseurAccountId == right.liseurAccountId)
 
     /**
      * Whether the row has a secret of its own to sign in with.
@@ -97,7 +146,8 @@ internal object CatalogBackup {
      * columns rather than off `credentials`.
      */
     private fun holdsSecret(server: RemoteServer): Boolean =
-        listOf(
+        AccountBackup.hasUrlCredential(server.baseUrl) ||
+            server.catalogUrl?.let(AccountBackup::hasUrlCredential) == true || listOf(
             server.passwordCipher,
             server.apiKeyCipher,
             server.koboTokenCipher,
@@ -113,15 +163,26 @@ internal object CatalogBackup {
      * what they restore is the shelf's shape, so the addresses are there to
      * sign into rather than remembered.
      */
-    suspend fun restoreListed(dao: RemoteServerDao, listed: JSONArray): Int {
+    suspend fun restoreListed(dao: RemoteServerDao, listed: JSONArray): Int = restoreListedWithReport(dao, listed).restored
+
+    suspend fun restoreListedWithReport(dao: RemoteServerDao, listed: JSONArray): CatalogRestoreResult {
         var restored = 0
+        var skipped = 0
+        val seen = hashSetOf<Long>()
         for (index in 0 until listed.length()) {
-            val entry = runCatching { listed.getJSONObject(index) }.getOrNull() ?: continue
-            val catalog = runCatching { AccountBackup.decodeListedCatalog(entry) }.getOrNull() ?: continue
-            if (dao.get(catalog.id) != null) continue
+            val catalog = listed.optJSONObject(index)?.let(AccountBackup::decodeListedCatalog)
+            if (catalog == null || !seen.add(catalog.id)) {
+                skipped++
+                continue
+            }
+            val existing = dao.get(catalog.id)
+            if (existing != null) {
+                if (!sameListedCatalog(existing, catalog)) skipped++
+                continue
+            }
             dao.upsert(catalog)
             restored++
         }
-        return restored
+        return CatalogRestoreResult(restored, skipped)
     }
 }

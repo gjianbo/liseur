@@ -1,6 +1,7 @@
 package com.chmouel.liseur
 
 import android.content.Context
+import com.chmouel.liseur.data.markdown.MdShelfProjection
 import android.util.Log
 import androidx.room.Room
 import androidx.room.withTransaction
@@ -631,6 +632,7 @@ class AppContainer(
                     mdDatabase,
                     mdBundleExporter,
                     mdImporter,
+                    projectPosition = { id -> MdShelfProjection.fromStored(mdDatabase, database, id) },
                 ),
             metadataOverrides =
                 com.chmouel.liseur.data.library.BookMetadataOverrideBackupRepository(
@@ -642,6 +644,9 @@ class AppContainer(
             prepareConnectionRestore = { payload, values -> connectionBackup.prepareRestore(payload, values) },
             exportListedCatalogs = { connectionBackup.listedCatalogs() },
             restoreListedCatalogs = { listed -> connectionBackup.restoreListedCatalogs(listed) },
+            exportListedMainLibrary = { connectionBackup.listedMainLibrary() },
+            restoreListedMainLibrary = { profile -> connectionBackup.restoreListedMainLibrary(profile) },
+            accountNeedsPairing = { remoteAccount.current()?.needsLiseurSyncPairing },
         )
 
     private val connectionBackup by lazy {
@@ -655,6 +660,7 @@ class AppContainer(
             exportTrackers = { readingTracker.backup(it) },
             prepareTrackers = { readingTracker.prepareRestore(it) },
             serverDao = database.remoteServerDao(),
+            mInTransaction = { work -> database.withTransaction { work() } },
         )
     }
 

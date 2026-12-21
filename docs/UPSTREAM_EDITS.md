@@ -474,18 +474,20 @@ reasoning; this row is what a merge has to keep.
 
 | File | Where | Change |
 |---|---|---|
-| `AccountBackup.kt` | `encode()` / `decode()` | `displayName` and `preferredFormat` travel; `liseurToken` is always written as null, so a device token minted for one phone never moves to another |
+| `AccountBackup.kt` | `encode()` / `decode()` | `displayName` and `preferredFormat` travel; a liseur-sync device token travels in the encrypted payload **with its `accountId`**, and `keepingPairing()` refuses to replace a pairing this device already holds with an archive that carries none (ADR-0095) |
 | | `decode()`, every field but `kind` and `baseUrl` | **a key that is not there reads as null** — false, or zero, for a capability flag. The payload's keys grew over time, so a strict read turns every archive an earlier version wrote into `INVALID_ARCHIVE`. Keep this and keep the two cases in `CatalogBackupTest` that hand-write the old shape; drop it and old backups stop opening |
 | | `encodeCatalog()` / `decodeCatalog()` / `encodeListedCatalog()` / `decodeListedCatalog()` | the catalog shapes: one with the row id and credentials, one with the row id and nothing that signs in |
 | `ConnectionBackupRepository.kt` | `export()` | `catalogs` and `catalogsSkipped` ride in the payload, read through `serverDao` |
 | | `listedCatalogs()` / `restoreListedCatalogs()` | the secret-free list, and putting it back |
 | | `prepareRestore()` / `validate()` | the catalogs are decoded before anything is written, and restored after the account |
 | `CatalogBackup.kt` (new) | whole file | export, the plain list, and both restores, over `RemoteServerDao` only, so a test needs no network |
-| `CatalogBackup.kt` | `restore()` / `isAnonymousRowOf()` | an id already taken is skipped, **except** a row with no secret at the same kind and address, which the archived copy with credentials replaces — otherwise a plain restore followed by a protected one drops the password for good. "No secret" is read off the credential columns, not `credentials`, which answers `Anonymous` for a passwordless WebDAV row |
+| `CatalogBackup.kt` | `restore()` / `isUnsignedRowOf()` / `isPasswordlessShapeOf()` | an occupied id is kept unless the same catalog scope and login can be upgraded from a secret-free row, or would be *downgraded* by an archive that carries no secret; malformed or credential-less protected entries fall back to the plain list |
+| | `keepingSecret()` | a restored catalog wears the credential this device already holds when the archive's copy has none |
 | `SettingsBackupRepository.kt` | `prepareExportLocked()`, after `canonicalizeBackupSettings` | `settings.json` gains a top-level `catalogs` key |
 | | `restore()`, right after the settings block | the list is applied after the payload, so it fills in what the payload could not carry and never replaces a catalog that came back with its password; `catalogsRestored` reports it |
-| | both constructors | `exportListedCatalogs` / `restoreListedCatalogs` hooks |
-| `AppContainer.kt` | the settings backup, and `connectionBackup` | the hooks and `serverDao` |
+| | both constructors | `exportListedCatalogs` / `restoreListedCatalogs` hooks; `accountNeedsPairing` lets the restore summary report the pairing the device is actually left holding |
+| | `liseurSyncNeedsPairing` (export and restore) | an account only needs a new pairing when its payload carries no `liseurToken`; a token-carrying archive restores working, and a tokenless one restored over this device's live pairing keeps it |
+| `AppContainer.kt` | the settings backup, and `connectionBackup` | the hooks, `serverDao`, and `accountNeedsPairing = { remoteAccount.current()?.needsLiseurSyncPairing }` |
 
 **Why it cannot be undone piecewise.** The catalog array and the restore that
 reads it are one change; the plain list is one change with the ordering that
@@ -498,6 +500,108 @@ archive's `connections.enc.json` holds it, and a restore on a wiped install
 brings it back under the same id with its password. Export again without a
 password: `settings.json` holds its address and no password, and the restore
 brings the catalog back as a share that asks for a sign-in.
+
+### 21. Backup restore preserves book identities and reconnectable libraries
+
+| Upstream file | Registration or behavior | Check after a merge |
+| --- | --- | --- |
+| `SettingsBackupRepository.kt`, `AppContainer.kt` | Forward Markdown chapter aliases to marks and place restores; project the final exact Markdown position onto the shelf after restoring status. | Restore a GitHub book on a clean device and again over a newer local position. |
+| `BookBackupRepository.kt`, `LocalLibraryRepository.kt`, `domain/BookBackup.kt`, `domain/ReadingPositionBackup.kt`, `domain/AnnotationBackup.kt` | An EPUB counts as present only with a readable copy. Non-exact matching requires both title and author and never crosses reader formats. | Restore a fileless EPUB row and try a same-title book by a different author. |
+| `SettingsBackupRepository.kt`, `ConnectionBackupRepository.kt`, `AccountBackup.kt`, `AppSettings.kt`, `ServerAccountViewModel.kt`, `ServerAccountScreen.kt`, `RemoteAccountRepository.kt` | Write a secret-free `mainLibrary` profile as an optional key and prefill the connection form without creating an active account. | Restore a plain backup with and without a live destination connection. |
+| `BrowseCatalogRepository.kt`, `BrowseLibrariesViewModel.kt`, `BrowseLibrariesScreen.kt` | Reconnect a catalog by validating its original shelf and account, then update the existing id. | Restore a plain WebDAV profile and reconnect; its books must keep their catalog id. |
+| `SettingsBackupRepository.kt`, `SettingsZipBackupUi.kt`, `SettingsBackupScreen.kt`, `res/values*/strings.xml` | Enforce the same entry budget on read and write, including metadata covers; report skipped marks and catalogs. | A large set of custom covers round trips; a conflict is reported without replacing an existing catalog. |
+
+### 22. Statistics says why, and can fall back on request
+
+| | |
+|---|---|
+| Files | `data/liseursync/LiseurSyncSnapshots.kt`, `ui/stats/ReadingStatsViewModel.kt`, `ui/stats/ReadingStatsScreen.kt` |
+| Where | `refusal` flow, `Unavailable.reason`, `showOwnFigures()`, `StatsUnavailable(...)` |
+| Marker | `FORK(gjianbo/liseur)` above `_refusal` and `_ownFigures` |
+
+`LiseurSyncSnapshots` publishes the reason it refused with; `Unavailable` carries
+it and `StatsUnavailable` prints it under the one sentence it used to show. The
+same screen gains a second action, `reading_stats_scope_this_device`, which sets
+`_ownFigures` and lets the existing local pipeline draw this device's figures
+under its own label. A `candidate_payload_mismatch` refusal is answered by
+asking again with `withEvidence = false`: no candidates, no active days, and the
+server's own figures are shown.
+
+**Why.** ADR-0060 keeps a server account's screen from showing this device's
+smaller numbers in place of an answer it could not get. It did not cover a
+refusal the reader can neither read nor act on, and the screen was a dead end:
+one sentence for a network failure, a refused token and an unplaceable reply
+alike. The fallback is offered, never taken on its own.
+
+**After an upstream merge.** Unset the statistics capability on a test server, or
+point it at a wrong port, and open Stats: the reason must show and "this device
+only" must draw local figures labelled as such.
+
+### 23. One transition for every screen
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/MainActivity.kt` |
+| Where | the `NavDisplay` call, `transitionSpec` / `popTransitionSpec` / `predictivePopTransitionSpec` |
+| Marker | `FORK(gjianbo/liseur)` above `transitionSpec` |
+
+The three `default*TransitionSpec()` calls become `screenEnter()` / `screenLeave()`,
+defined above `LiseurApp()`: a 220ms fade with a slight shrink (`SCREEN_LEAVE_SCALE`)
+that the entering, the pop and the predictive pop all share.
+
+**Why.** navigation3 ships two answers. A plain pop fades for 700ms with no
+movement, while its predictive pop scales the page away to 0.7, so the same
+screen left differently depending on whether the reader tapped the arrow or
+swiped, and the plain fade read as the page vanishing in one step. Nothing
+outside `MainActivity` depends on the values.
+
+**After an upstream merge.** Open Settings, then a page in it: Back by the arrow
+and Back by the gesture must look the same. E-paper still changes in one step.
+
+### 24. A folder cannot be entered from inside itself
+
+| | |
+|---|---|
+| File | `app/src/main/kotlin/com/chmouel/liseur/ui/library/BrowseLibrariesViewModel.kt` |
+| Where | `openCategory()` |
+| Marker | `FORK(gjianbo/liseur)` is not needed: the whole WebDAV branch is ours (ADR-0092) |
+
+`openCategory()` returns early when the category's id is already in `path`.
+
+**Why.** A share that answers a PROPFIND with the collection it was asked
+about — spelled decoded, or without the trailing slash — used to come back as
+a folder inside itself. Entering it reopened the same folder, one level at a
+time, and a folder holding no EPUBs had nothing else to show. The client now
+compares decoded paths (`WebdavCatalogClient.folderKey`) and no longer produces
+the entry; this is the second lock, for any other source that gets the shape
+wrong.
+
+**After an upstream merge.** Browse a WebDAV share into a folder that holds only
+subfolders and open the deepest one: it must say the folder is empty.
+
+### 25. A pull on the saved libraries checks them
+
+| | |
+|---|---|
+| Files | `ui/library/BrowseLibrariesScreen.kt`, `ui/library/BrowseLibrariesViewModel.kt`, `data/remote/BrowseCatalogRepository.kt` |
+| Where | `SavedCatalogsScreen` (the list wrapped in `PullToRefreshBox`), `SavedCatalogCard` (one extra supporting line), `refreshSaved()`, `health()` |
+| Marker | none needed: the WebDAV browser is already ours (ADR-0092), and `BrowseHealth` sits beside `BrowseProbeResult` |
+
+The saved-catalog list is a live query, so it cannot go stale, and a pull that
+only re-read it did visibly nothing — which is exactly how it was reported. The
+gesture now asks each saved library one question through the setup client the
+add form already uses (`PROPFIND` at depth 0, a token introspection, an account
+read), and the cards say what came back: *needs a sign-in* or *not answering*,
+nothing when they are fine. Pulling also drops that catalog's cached walk, so
+opening it afterwards reads the server rather than a listing from before.
+
+**Why one request apiece, in sequence.** Ten libraries is ten requests, and a
+NAS that is asleep should be one slow answer rather than ten at once. Nothing
+is written: this is an answer about a connection, not a change to it.
+
+**After an upstream merge.** With one reachable and one dead catalog saved,
+pull the list down: a spinner, then the dead card says *not answering* and the
+snackbar counts both.
 
 ### Additional registrations
 

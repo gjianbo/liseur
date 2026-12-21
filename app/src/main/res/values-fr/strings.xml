@@ -1410,6 +1410,9 @@
     <string name="browse_add_failed">Impossible d’ajouter ces livres. Réessayez.</string>
     <string name="browse_remove_failed">Impossible de supprimer ce catalogue.</string>
     <string name="browse_load_failed">Impossible de charger ce catalogue. Vérifiez votre connexion et réessayez.</string>
+    <string name="browse_health_sign_in">Nécessite une reconnexion</string>
+    <string name="browse_health_unreachable">Sans réponse</string>
+    <string name="browse_saved_checked" formatted="true">%1$d catalogues vérifiés : %2$d répondent, %3$d demandent une reconnexion, %4$d sans réponse.</string>
     <plurals name="browse_download_count">
         <item quantity="one">Télécharger %1$d livre ?</item>
         <item quantity="other">Télécharger %1$d livres ?</item>
@@ -1435,6 +1438,8 @@
     <string name="browse_free_catalog_connecting">Connexion…</string>
     <string name="browse_free_catalog_failed">Impossible de joindre %1$s. Vérifiez votre connexion et réessayez.</string>
     <string name="browse_form_intro">Les livres ajoutés sont téléchargés sur cet appareil. Les positions de lecture ne sont pas synchronisées avec ce catalogue.</string>
+    <string name="browse_reconnect_intro">Reconnectez-vous au même serveur et au même compte. Votre bibliothèque enregistrée et vos livres sont conservés.</string>
+    <string name="browse_reconnect_identity_mismatch">Impossible de vérifier la connexion au serveur et au compte enregistrés. Rien n’a été modifié.</string>
     <string name="browse_catalog_options">Options pour %1$s</string>
     <string name="browse_refresh">Actualiser</string>
     <string name="browse_section_collections">Collections</string>
@@ -2586,4 +2591,7 @@
     <string name="browse_name_help">Affiché dans la liste des bibliothèques. Deux partages sur un même serveur ont besoin de deux noms.</string>
     <string name="browse_signed_in_as">Connecté en tant que %1$s</string>
     <string name="browse_signed_in_anonymous">Connecté en tant qu’invité</string>
+    <string name="settings_backup_main_library_profile">La sauvegarde contient les paramètres de la bibliothèque principale, mais ne vous connecte pas. Connectez-vous depuis les paramètres de connexion.</string>
+    <string name="settings_backup_catalogs_restore_skipped">Catalogues ignorés en raison de conflits ou de paramètres non valides : %1$d.</string>
+    <string name="settings_backup_annotations_skipped">Annotations qui n’ont pas pu être rattachées : %1$d.</string>
 </resources>

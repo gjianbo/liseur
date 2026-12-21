@@ -20,6 +20,7 @@ import com.chmouel.liseur.data.db.BookMetadata
 import com.chmouel.liseur.data.db.DownloadState
 import com.chmouel.liseur.data.db.LibraryFolder
 import com.chmouel.liseur.data.db.LibraryFolderDao
+import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.data.remote.ServerKind
 import com.chmouel.liseur.domain.MetadataSource
 import com.chmouel.liseur.domain.SeriesMetadata
@@ -353,60 +354,81 @@ class LocalLibraryRepository(
         }
     }
 
-    /**
-     * Imports a staged EPUB from a backup archive into `filesDir/books/<sha256>.epub`.
-     *
-     * Existing rows (including hidden ones) are reported as [ImportResult.AlreadyShelved]
-     * without unhiding them, and unreadable files are removed unless they already existed.
-     */
+    /** Imports a staged EPUB under its digest without unhiding existing shelf rows. */
     suspend fun importBackupBook(staged: File, sha256: String): ImportResult = importLock.withLock {
-        val dir = File(context.filesDir, "books").apply { mkdirs() }
-        val target = File(dir, "$sha256.epub")
-        val existedBefore = target.exists()
-        var url: AbsoluteUrl? = null
+        require(BACKUP_SHA256_PATTERN.matches(sha256))
+        val target = File(File(context.filesDir, "books"), "$sha256.epub")
+        val url = Uri.fromFile(target).toAbsoluteUrl() ?: return@withLock ImportResult.Failed
+        val uri = url.toString()
+        var installed = false
         var kept = false
         try {
-            // The move and the URL it owns are recorded inside the non-cancellable block: a caller
-            // cancelled while the block returns discards the result, and only this assignment keeps
-            // the new file traceable for the cleanup below.
-            withContext(NonCancellable + Dispatchers.IO) {
-                url = if (existedBefore) {
-                    staged.delete()
-                    Uri.fromFile(target).toAbsoluteUrl()
-                } else if (staged.renameTo(target)) {
-                    Uri.fromFile(target).toAbsoluteUrl()
-                } else {
-                    try {
-                        copyIntoLibrary(Uri.fromFile(staged))
-                    } finally {
-                        staged.delete()
-                    }
-                }
+            val hasCanonicalBytes = withContext(Dispatchers.IO) {
+                target.isFile && target.length() == staged.length() && fingerprints.compute(uri)?.sha256 == sha256
             }
-            val moved = url ?: return@withLock ImportResult.Failed
+            if (hasCanonicalBytes) {
+                withContext(Dispatchers.IO) { staged.delete() }
+            } else {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    installed = installBackupCopy(staged, target)
+                }
+                if (!installed) return@withLock ImportResult.Failed
+            }
 
-            alreadyShelved(moved)?.let { shelved ->
-                // A same-content book under another URL leaves this copy referenced by nothing.
-                if (!existedBefore && shelved.url != moved.toString()) dropCopiedFile(moved)
+            bookDao.getByUrl(uri)?.let { book ->
+                if (!canOpenBackupEpub(url)) return@withLock ImportResult.Failed
+                if (hasCanonicalBytes && book.openableUri() == uri) {
+                    return@withLock ImportResult.AlreadyShelved(book)
+                }
+                bookDao.markDownloaded(uri, uri, System.currentTimeMillis(), target.lastModified())
                 kept = true
+                return@withLock ImportResult.Added(bookDao.getByUrl(uri) ?: book)
+            }
+
+            sameContentOnShelf(url, bookDao.allOnce(), verifiedSha256 = sha256)?.let { shelved ->
                 return@withLock ImportResult.AlreadyShelved(shelved)
             }
-            val added = indexBook(moved, source = null)
-            if (added == null) {
-                ImportResult.Failed
-            } else {
-                kept = true
-                ImportResult.Added(added)
-            }
+            val added = indexBook(url, source = null) ?: return@withLock ImportResult.Failed
+            kept = true
+            ImportResult.Added(added)
         } finally {
-            // A failure or cancellation after the move must not leave an EPUB nothing points at.
-            if (!kept && !existedBefore) {
-                url?.let { moved ->
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        if (bookDao.getByUrl(moved.toString()) == null) dropCopiedFile(moved)
-                    }
+            if (installed && !kept) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    if (bookDao.allOnce().none { it.openableUri() == uri }) dropCopiedFile(url)
                 }
             }
+        }
+    }
+
+    private fun installBackupCopy(staged: File, target: File): Boolean {
+        var spool: File? = null
+        return try {
+            target.parentFile?.mkdirs()
+            if (staged.renameTo(target)) return true
+            val copy = File.createTempFile("backup", ".part", target.parentFile)
+            spool = copy
+            staged.inputStream().use { input -> copy.outputStream().use { input.copyTo(it) } }
+            if (!copy.renameTo(target)) return false
+            staged.delete()
+            true
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not install the backed-up EPUB at $target", e)
+            false
+        } finally {
+            spool?.delete()
+        }
+    }
+
+    private suspend fun canOpenBackupEpub(url: AbsoluteUrl): Boolean {
+        val asset = assetRetriever.retrieve(url).getOrElse { return false }
+        val publication = publicationOpener.open(asset, allowUserInteraction = false).getOrElse {
+            asset.close()
+            return false
+        }
+        return try {
+            publication.conformsTo(Publication.Profile.EPUB)
+        } finally {
+            publication.close()
         }
     }
 
@@ -455,15 +477,28 @@ class LocalLibraryRepository(
         return sameContentOnShelf(url, shelf)
     }
 
-    private suspend fun sameContentOnShelf(url: AbsoluteUrl, shelf: List<Book>): Book? {
+    private suspend fun sameContentOnShelf(
+        url: AbsoluteUrl,
+        shelf: List<Book>,
+        verifiedSha256: String? = null,
+    ): Book? {
         val workId = workIdOfFile(url) ?: return null
+        val urlText = url.toString()
         val candidates = shelf.filter {
-            it.workId == workId && it.url != url.toString() && it.openableUrl != null
+            it.workId == workId && it.url != urlText && it.openableUrl != null &&
+                (verifiedSha256 == null || !it.isMarkdownBook())
         }
         if (candidates.isEmpty()) return null
 
-        val sha256 = fingerprints.compute(url.toString())?.sha256 ?: return null
-        return candidates.firstOrNull { fingerprints.of(it)?.sha256 == sha256 }
+        val sha256 = verifiedSha256 ?: fingerprints.compute(urlText)?.sha256 ?: return null
+        return candidates.firstOrNull { book ->
+            val actual = if (verifiedSha256 == null) {
+                fingerprints.of(book)
+            } else {
+                book.openableUri()?.let { fingerprints.compute(it) }
+            }
+            actual?.sha256 == sha256
+        }
     }
 
     /** What work a file holds, without shelving it. */
@@ -1682,6 +1717,7 @@ class LocalLibraryRepository(
 
     private companion object {
         const val TAG = "local-library"
+        val BACKUP_SHA256_PATTERN = Regex("[0-9a-f]{64}")
 
         /** How many books to claim from the database at a time. */
         const val BACKFILL_BATCH = 32

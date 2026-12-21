@@ -1,5 +1,6 @@
 package com.chmouel.liseur.domain
 
+import com.chmouel.liseur.data.markdown.MdShelfBridge
 import java.util.Locale
 import org.json.JSONObject
 import org.readium.r2.shared.publication.Locator
@@ -66,15 +67,18 @@ fun matchBackedUpReadingPosition(position: BackedUpReadingPosition, known: List<
     matchBackedUpBookUrl(position.bookId, position.title, position.author, known) ?: position.bookId
 
 /**
- * The library book a backed-up [bookId] belongs to: the same URL, or else the
- * one book whose title and author match. Null when none or several match.
+ * Matches an exact URL or a unique non-Markdown book with the same known title and author.
  */
 fun matchBackedUpBookUrl(bookId: String, title: String?, author: String?, known: List<KnownBook>): String? {
     if (known.any { it.bookId == bookId }) return bookId
-    val wantedTitle = title?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
-    val wantedAuthor = author?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+    if (MdShelfBridge.isMarkdownUrl(bookId)) return null
+    val wantedTitle = normalizedBookField(title) ?: return null
+    val wantedAuthor = normalizedBookField(author) ?: return null
     return known.singleOrNull {
-        it.title.trim().lowercase(Locale.ROOT) == wantedTitle &&
-            it.author?.trim()?.lowercase(Locale.ROOT)?.takeIf { value -> value.isNotEmpty() } == wantedAuthor
+        !MdShelfBridge.isMarkdownUrl(it.bookId) &&
+            normalizedBookField(it.title) == wantedTitle && normalizedBookField(it.author) == wantedAuthor
     }?.bookId
 }
+
+private fun normalizedBookField(value: String?): String? =
+    value?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }

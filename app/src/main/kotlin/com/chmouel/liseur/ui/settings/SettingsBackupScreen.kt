@@ -555,6 +555,13 @@ fun SettingsBackupScreen(
                                         status.catalogsRestored,
                                     )
                                 } else { null },
+                                if (status.catalogsRestoreSkipped > 0) {
+                                    stringResource(R.string.settings_backup_catalogs_restore_skipped,
+                                        status.catalogsRestoreSkipped)
+                                } else { null },
+                                if (status.mainLibraryNeedsSignIn) {
+                                    stringResource(R.string.settings_backup_main_library_profile)
+                                } else { null },
                                 if (status.mdBookFailures > 0) {
                                     pluralStringResource(R.plurals.settings_backup_book_failures, status.mdBookFailures, status.mdBookFailures)
                                 } else { null },
@@ -583,6 +590,9 @@ fun SettingsBackupScreen(
                                 } else {
                                     null
                                 },
+                                if (status.annotationsSkipped > 0) {
+                                    stringResource(R.string.settings_backup_annotations_skipped, status.annotationsSkipped)
+                                } else { null },
                                 if (status.liseurSyncNeedsPairing) {
                                     stringResource(
                                         R.string.settings_backup_liseur_sync_restored_notice,
@@ -821,7 +831,7 @@ private fun RestoreBackupDialog(
                 // A catalog list without passwords is still something the shelf
                 // gains, so the notice would be wrong: the reader would go
                 // looking for why their shares came back but nothing signs in.
-                if (!preview.includesConnections && preview.catalogCount == 0) {
+                if (!preview.includesConnections && (preview.catalogCount == 0 || preview.hasListedMainLibrary)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -841,7 +851,8 @@ private fun RestoreBackupDialog(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            stringResource(R.string.settings_backup_no_connections),
+                            stringResource(if (preview.hasListedMainLibrary) R.string.settings_backup_main_library_profile
+                                else R.string.settings_backup_no_connections),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

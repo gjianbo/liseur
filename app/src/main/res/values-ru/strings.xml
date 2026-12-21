@@ -1532,6 +1532,9 @@
     <string name="browse_add_failed">Не удалось добавить книги. Повторите попытку.</string>
     <string name="browse_remove_failed">Не удалось удалить каталог.</string>
     <string name="browse_load_failed">Не удалось загрузить каталог. Проверьте соединение и повторите попытку.</string>
+    <string name="browse_health_sign_in">Нужен повторный вход</string>
+    <string name="browse_health_unreachable">Не отвечает</string>
+    <string name="browse_saved_checked" formatted="true">Проверено библиотек: %1$d — ответили %2$d, нужен вход %3$d, не ответили %4$d.</string>
     <plurals name="browse_download_count">
         <item quantity="one">Скачать %1$d книгу?</item>
         <item quantity="few">Скачать %1$d книги?</item>
@@ -1561,6 +1564,8 @@
     <string name="browse_free_catalog_connecting">Подключение…</string>
     <string name="browse_free_catalog_failed">Не удалось связаться с %1$s. Проверьте соединение и повторите попытку.</string>
     <string name="browse_form_intro">Добавленные книги скачиваются на это устройство. Позиции чтения с этим каталогом не синхронизируются.</string>
+    <string name="browse_reconnect_intro">Подключитесь к тому же серверу с той же учётной записью. Сохранённая библиотека и книги останутся на месте.</string>
+    <string name="browse_reconnect_identity_mismatch">Не удалось подтвердить вход на сохранённый сервер с прежней учётной записью. Ничего не изменилось.</string>
     <string name="browse_catalog_options">Параметры: %1$s</string>
     <string name="browse_refresh">Обновить</string>
     <string name="browse_section_collections">Коллекции</string>
@@ -2764,4 +2769,7 @@
     <string name="browse_name_help">Показывается в списке библиотек. Двум папкам на одном сервере нужны два названия.</string>
     <string name="browse_signed_in_as">Вы вошли как %1$s</string>
     <string name="browse_signed_in_anonymous">Вы вошли как гость</string>
+    <string name="settings_backup_main_library_profile">В копии есть настройки основной библиотеки, но вход не выполняется. Войдите через настройки подключения к библиотеке.</string>
+    <string name="settings_backup_catalogs_restore_skipped">Пропущено каталогов из-за конфликта или неверных настроек: %1$d.</string>
+    <string name="settings_backup_annotations_skipped">Не удалось привязать аннотации: %1$d.</string>
 </resources>

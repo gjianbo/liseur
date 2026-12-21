@@ -155,6 +155,8 @@ fun ReadingStatsScreen(
     onBack: (() -> Unit)?,
     onSelectRange: (StatsRange) -> Unit = {},
     onRetry: () -> Unit = {},
+    /** The reader's escape from a server that will not answer: this device's own figures. */
+    onShowOwnFigures: () -> Unit = {},
     onSetWeeklyGoalMinutes: (Int) -> Unit = {},
     /** The room the bottom bar covers, navigation bar included. */
     bottomBarSpace: Dp = 0.dp,
@@ -211,6 +213,8 @@ fun ReadingStatsScreen(
                     RangeChips(state.range, onSelectRange)
                     StatsUnavailable(
                         onRetry = onRetry,
+                        reason = state.reason,
+                        onShowOwnFigures = onShowOwnFigures,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -2850,7 +2854,20 @@ private fun EmptyStats(modifier: Modifier = Modifier, narrowedByRange: Boolean =
  * would read as the whole story (ADR-0060).
  */
 @Composable
-internal fun StatsUnavailable(onRetry: () -> Unit, modifier: Modifier = Modifier) {
+internal fun StatsUnavailable(
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    /**
+     * The client's own word for why nothing came back, taken from the
+     * log line that would otherwise be the only record of it. Shown
+     * small under the sentence: a reader who runs the server themselves
+     * can act on "forbidden" or "no answer", and everyone else can
+     * ignore it.
+     */
+    reason: String? = null,
+    /** Shown as a second way out, for a refusal Retry cannot talk its way past. */
+    onShowOwnFigures: (() -> Unit)? = null,
+) {
     Box(modifier, contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier.padding(horizontal = 24.dp),
@@ -2869,9 +2886,23 @@ internal fun StatsUnavailable(onRetry: () -> Unit, modifier: Modifier = Modifier
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+            if (!reason.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    textAlign = TextAlign.Center,
+                )
+            }
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = onRetry) {
                 Text(stringResource(R.string.catalog_retry))
+            }
+            if (onShowOwnFigures != null) {
+                TextButton(onClick = onShowOwnFigures) {
+                    Text(stringResource(R.string.reading_stats_scope_this_device))
+                }
             }
         }
     }

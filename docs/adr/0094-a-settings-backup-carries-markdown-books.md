@@ -72,9 +72,16 @@ without the original zip.
 
 ## Consequences
 
-A Markdown book keeps its identity across a restore: its url is
-`md:<bookId>`, derived from the source tree's fingerprint, so its marks and
-place land on the same book with no alias at all. An EPUB does not — the
+A Markdown book may have a source-derived or legacy book id that is different
+from the bundle fingerprint. Restore preserves the id from `books.json` for a
+new copy. When retaining a unique local copy with a different id, restore maps
+both the book and its chapters by source path. The backup's optional chapter ids
+are not written into the ordinary sync bundle; older backups resolve the
+chapter ids from the archived book id and path. A missing chapter makes a mark
+unavailable rather than a duplicate. The shelf uses the final exact position
+even when it is newer than the one in the archive.
+
+An EPUB does not preserve its original local URL — the
 archive holds bytes, not a path, so the restore writes the file under
 `files/books/<sha256>.epub` and records the alias from the archived url to that
 one. That is not a defect in the restore: it is why anything comparing archived

@@ -270,6 +270,40 @@ class LiseurSyncSnapshotsTest {
     }
 
     @Test
+    fun `evidence the server cannot place is dropped and its own figures are asked for`() = runTest {
+        val id = sitting(unknown = true)
+        transmit(id)
+        // The server holds this sitting under a fingerprint this install
+        // no longer has, which no rebuild can match: anything offered is
+        // refused, and the plain question is answered.
+        var refusing = false
+        duringRequest = { body -> refusing = body.getJSONArray("candidates").length() > 0 }
+        changeResponse = { answer ->
+            if (refusing) {
+                answer.put("complete", false).put("incomplete_reason", "candidate_payload_mismatch")
+            }
+        }
+        val client = client()
+        val context = client.discover()!!
+        val sessions = db.readingSessionDao().allOnce()
+
+        assertNull(
+            client.read(context, sessions, StatsRange.THIS_MONTH, today, DayOfWeek.MONDAY),
+        )
+        assertEquals("the server could not place this device's evidence (candidate_payload_mismatch)", client.refusal.value)
+
+        // Asked plainly, it answers, and what it counted is the whole answer.
+        val plain = client.read(
+            context, sessions, StatsRange.THIS_MONTH, today, DayOfWeek.MONDAY,
+            compare = false, withEvidence = false,
+        )
+        assertNotNull(plain)
+        assertEquals(0, requests.last().getJSONArray("candidates").length())
+        assertEquals(0, requests.last().getJSONArray("local_active_days").length())
+        assertTrue(plain!!.captured.transmissions.isEmpty())
+    }
+
+    @Test
     fun `a sitting of unknown standing is not offered under a nameless device`() = runTest {
         sitting(unknown = true)
         db.remoteServerDao().upsert(account.copy(accountId = null))
@@ -963,10 +997,18 @@ class LiseurSyncSnapshotsTest {
                 while (server.requestCount == asked) delay(10)
                 delay(200)
             }
-            assertEquals(ready, model.state.value)
+            // The consistency answer lands beside it, so the whole state
+            // moves on again; what this is about is whose figures are
+            // shown, which is the server's either way.
+            assertEquals(
+                StatsProvenance.ALL_DEVICES,
+                (model.state.value as ReadingStatsUiState.Ready).provenance,
+            )
 
             model.selectRange(StatsRange.THIS_WEEK)
-            model.state.first { it == ReadingStatsUiState.Unavailable(StatsRange.THIS_WEEK) }
+            model.state.first {
+                it is ReadingStatsUiState.Unavailable && it.range == StatsRange.THIS_WEEK
+            }
 
             assertTrue(seen.none { it is ReadingStatsUiState.Ready && it.provenance == StatsProvenance.THIS_DEVICE })
 

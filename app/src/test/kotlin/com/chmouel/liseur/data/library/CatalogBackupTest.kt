@@ -155,7 +155,45 @@ class CatalogBackupTest {
     }
 
     @Test
-    fun `a liseur-sync catalog keeps its address and loses its device token`() = runTest {
+    fun `a plain Komga restore can be backed up again with a password`() = runTest {
+        dao.upsert(komga(2, "https://komga.local", "key-123"))
+        val listed = checkNotNull(CatalogBackup.listed(dao))
+        dao.delete(2)
+        assertEquals(1, CatalogBackup.restoreListed(dao, listed))
+
+        val (backedUp, skipped) = CatalogBackup.export(dao)
+
+        assertEquals(1, skipped)
+        assertEquals(0, backedUp.length())
+        assertEquals("https://komga.local/", CatalogBackup.listed(dao)?.getJSONObject(0)?.getString("baseUrl"))
+    }
+
+    @Test
+    fun `an encrypted catalog does not claim a different login at the same address`() = runTest {
+        val current = share(2, "https://nas.local/books", "ada", "pw").copy(passwordCipher = null)
+        val archived = share(2, "https://nas.local/books", "bob", "other-pw")
+        dao.upsert(current)
+
+        assertEquals(0, CatalogBackup.restore(dao, listOf(archived)))
+        assertEquals(current, dao.get(2))
+    }
+
+    @Test
+    fun `a protected backup upgrades a plain URL without losing its catalog id`() = runTest {
+        val root = "https://nas.local/books?shelf=technical&token=sample-secret"
+        val archived = share(2, root, "", "").copy(passwordCipher = null)
+        dao.upsert(archived)
+        val plain = checkNotNull(CatalogBackup.listed(dao))
+        dao.delete(2)
+
+        assertEquals(1, CatalogBackup.restoreListed(dao, plain))
+        assertEquals("https://nas.local/books?shelf=technical", dao.get(2)?.baseUrl)
+        assertEquals(1, CatalogBackup.restore(dao, listOf(archived)))
+        assertEquals(root, dao.get(2)?.catalogUrl)
+    }
+
+    @Test
+    fun `a liseur-sync catalog travels with its device token and device id`() = runTest {
         dao.upsert(syncShare(2, "https://sync.local", "secret-token"))
 
         val (exported, _) = CatalogBackup.export(dao)
@@ -163,14 +201,33 @@ class CatalogBackupTest {
 
         assertEquals("LISEUR_SYNC", account.getString("kind"))
         assertEquals("https://sync.local", account.getString("baseUrl"))
-        // A device token is minted for the phone that paired, never a password
-        // the reader typed: it stays behind and the restored catalog asks for a
-        // sign-in, the same way the automatic connection does.
-        assertTrue(account.isNull("liseurToken"))
+        // A device token is a secret like a password: it signs in, it is never
+        // shown again, and leaving it behind is what made a restored catalog
+        // ask for a password the reader may no longer have.
+        assertEquals("secret-token", account.getString("liseurToken"))
+        // The id it was minted for goes with it, because the server files this
+        // phone's ops under that id.
+        assertEquals("device-1", account.getString("accountId"))
 
         val restored = AccountBackup.decodeCatalog(exported.getJSONObject(0), CredentialCipher::encrypt)
-        assertNull(restored.liseurTokenCipher)
+        assertEquals("secret-token", CredentialCipher.decrypt(restored.liseurTokenCipher!!))
+        assertEquals("device-1", restored.accountId)
         assertEquals("https://sync.local", restored.baseUrl)
+    }
+
+    @Test
+    fun `a tokenless archive leaves this device's liseur-sync pairing alone`() = runTest {
+        val paired = syncShare(2, "https://sync.local", "live-token").copy(liseurAccountId = "user-1")
+        dao.upsert(paired)
+        // What an archive written before the token travelled looks like.
+        val archived = paired.copy(liseurTokenCipher = null, accountId = null, liseurAccountId = null)
+
+        assertEquals(1, CatalogBackup.restore(dao, listOf(archived)))
+
+        val restored = checkNotNull(dao.get(2))
+        assertEquals("live-token", CredentialCipher.decrypt(restored.liseurTokenCipher!!))
+        assertEquals("device-1", restored.accountId)
+        assertEquals("user-1", restored.liseurAccountId)
     }
 
     @Test
@@ -361,5 +418,20 @@ class CatalogBackupTest {
         assertEquals(0, CatalogBackup.restore(dao, catalogs))
         assertEquals("https://elsewhere.local/books", dao.get(2)!!.baseUrl)
         assertEquals("bob-pw", (dao.get(2)!!.credentials as RemoteCredentials.Basic).password)
+    }
+
+    @Test
+    fun `the plain list counts invalid duplicate and conflicting entries as skipped`() = runTest {
+        dao.upsert(share(2, "https://nas.local/books", "ada", "share-pw"))
+        val listed = checkNotNull(CatalogBackup.listed(dao))
+        dao.delete(2)
+        dao.upsert(share(2, "https://other.local/books", "bob", "bob-pw"))
+        listed.put(listed.getJSONObject(0))
+        listed.put(JSONObject().put("id", 5).put("kind", "NOT_A_KIND").put("baseUrl", "https://x.local/"))
+
+        val result = CatalogBackup.restoreListedWithReport(dao, listed)
+
+        assertEquals(0, result.restored)
+        assertEquals(3, result.skipped)
     }
 }

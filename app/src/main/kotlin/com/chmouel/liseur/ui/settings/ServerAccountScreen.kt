@@ -368,6 +368,12 @@ fun ServerAccountScreen(
                                     tone = NoticeTone.PROBLEM,
                                 )
                             }
+                            if (server == null && state.hasRestoredMainLibrary) {
+                                Notice(
+                                    text = stringResource(R.string.settings_backup_main_library_profile),
+                                    tone = NoticeTone.NEUTRAL,
+                                )
+                            }
                             if (state.editingAddress) {
                                 Notice(
                                     text = stringResource(R.string.server_change_address_note),

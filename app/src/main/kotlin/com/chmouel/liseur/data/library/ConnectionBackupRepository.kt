@@ -35,6 +35,7 @@ internal class ConnectionBackupRepository(
      * is a library the reader has to add again by hand.
      */
     private val serverDao: RemoteServerDao? = null,
+    private val mInTransaction: suspend (suspend () -> Unit) -> Unit = { it() },
 ) {
     suspend fun export(): JSONObject {
         val keys = JSONObject()
@@ -70,6 +71,16 @@ internal class ConnectionBackupRepository(
      */
     suspend fun listedCatalogs(): JSONArray? = serverDao?.let { CatalogBackup.listed(it) }
 
+    suspend fun listedMainLibrary(): JSONObject? = (accounts.current() ?: settings.restoredMainLibrary.first())
+        ?.takeIf { AccountBackup.listedUrl(it.baseUrl) != null }
+        ?.let(AccountBackup::encodeListedCatalog)
+
+    suspend fun restoreListedMainLibrary(profile: RemoteServer): Boolean {
+        if (accounts.current() != null) return false
+        settings.setRestoredMainLibrary(profile)
+        return true
+    }
+
     fun prepareRestore(payload: JSONObject, app: JSONObject): suspend () -> Unit {
         // Seal account credentials before retiring any account, so Keystore failures cannot drop it.
         val account = payload.nullableObject("account")?.let { AccountBackup.decode(it, CredentialCipher::encrypt) }
@@ -81,11 +92,8 @@ internal class ConnectionBackupRepository(
             json.keys().asSequence().associateWith { json.getString(it) }
         }
         val catalogs = payload.nullableArray("catalogs")
-            ?.let { array -> (0 until array.length()).mapNotNull { runCatching { array.getJSONObject(it) }.getOrNull() } }
+            ?.let { array -> List(array.length()) { AccountBackup.decodeCatalog(array.getJSONObject(it), CredentialCipher::encrypt) } }
             .orEmpty()
-            .mapNotNull { entry ->
-                runCatching { AccountBackup.decodeCatalog(entry, CredentialCipher::encrypt) }.getOrNull()
-            }
         val trackers = prepareTrackers(payload)
         return {
             beforeReplace()
@@ -93,6 +101,7 @@ internal class ConnectionBackupRepository(
                 settings.restoreBackupValues(app, replaceServices = true)
                 serviceAccounts.restoreKey(payload.nullableText("gemini"))
                 accounts.restoreBackup(account)
+                settings.setRestoredMainLibrary(null)
                 kosync.restoreBackup(peer)
                 restoreCatalogs(catalogs)
                 trackers()
@@ -108,8 +117,10 @@ internal class ConnectionBackupRepository(
      * another connection is left alone: overwriting it would be worse than the
      * catalog not coming back, and the reader is told how many came back.
      */
-    private suspend fun restoreCatalogs(catalogs: List<RemoteServer>): Int =
-        serverDao?.let { CatalogBackup.restore(it, catalogs) } ?: 0
+    private suspend fun restoreCatalogs(catalogs: List<RemoteServer>) {
+        val dao = serverDao ?: return
+        mInTransaction { CatalogBackup.restore(dao, catalogs) }
+    }
 
     /**
      * Adds the catalogs an archive listed without their passwords.
@@ -118,8 +129,12 @@ internal class ConnectionBackupRepository(
      * with its password from the encrypted payload must not be replaced by the
      * same catalog without one.
      */
-    suspend fun restoreListedCatalogs(listed: JSONArray): Int =
-        serverDao?.let { CatalogBackup.restoreListed(it, listed) } ?: 0
+    suspend fun restoreListedCatalogs(listed: JSONArray): CatalogRestoreResult {
+        val dao = serverDao ?: return CatalogRestoreResult(skipped = listed.length())
+        var result = CatalogRestoreResult()
+        mInTransaction { result = CatalogBackup.restoreListedWithReport(dao, listed) }
+        return result
+    }
 
     companion object {
         fun validate(payload: JSONObject, app: JSONObject) {
@@ -141,8 +156,9 @@ internal class ConnectionBackupRepository(
             // archive with one bad entry is refused whole rather than leaving
             // half the libraries on a device and half of them missing.
             payload.nullableArray("catalogs")?.let { array ->
+                val seen = hashSetOf<Long>()
                 for (index in 0 until array.length()) {
-                    AccountBackup.decodeCatalog(array.getJSONObject(index))
+                    require(seen.add(AccountBackup.decodeCatalog(array.getJSONObject(index)).id))
                 }
             }
         }
@@ -156,4 +172,4 @@ private fun JSONObject.nullableText(key: String): String? =
     if (get(key) == JSONObject.NULL) null else get(key) as? String ?: error("Invalid credential")
 
 private fun JSONObject.nullableArray(key: String): JSONArray? =
-    if (!has(key) || get(key) == JSONObject.NULL) null else get(key) as? JSONArray
+    if (!has(key) || get(key) == JSONObject.NULL) null else getJSONArray(key)

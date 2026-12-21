@@ -5,8 +5,10 @@ import android.net.Uri
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
+import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.DownloadState
 import com.chmouel.liseur.data.db.LiseurDatabase
+import com.chmouel.liseur.domain.BackedUpBookFile
 import java.io.File
 import java.security.MessageDigest
 import java.util.zip.CRC32
@@ -125,6 +127,69 @@ class BackupBookImportTest {
     }
 
     @Test
+    fun `catalog stub without a local copy stages an EPUB and aliases it to the restored file`() = runTest {
+        val archived = "calibre:offline-copy"
+        val staged = folder.newFile("staged-catalog.epub").also(::writeEpub)
+        val record = BackedUpBookFile(archived, "A Test Book", "An Author", sha256(staged), staged.length())
+        val shelf = db.bookDao()
+        shelf.upsert(book(archived).copy(downloadState = DownloadState.REMOTE))
+        val repository = BookBackupRepository(context, shelf, library::importBackupBook)
+
+        assertEquals(listOf(record), repository.planRestore(listOf(record)).missing)
+
+        val outcome = repository.restore(listOf(record), mapOf(record.entryPath to staged))
+        val target = File(context.filesDir, record.entryPath)
+        val restoredUrl = Uri.fromFile(target).toString()
+        assertEquals(BookRestoreOutcome(aliases = mapOf(archived to restoredUrl), imported = 1), outcome)
+        assertTrue(target.isFile)
+        assertEquals(DownloadState.REMOTE, shelf.getByUrl(archived)?.downloadState)
+        assertEquals(DownloadState.DOWNLOADED, shelf.getByUrl(restoredUrl)?.downloadState)
+        assertEquals(
+            BookRestoreOutcome(aliases = mapOf(archived to restoredUrl), alreadyPresent = 1),
+            repository.restore(listOf(record), emptyMap()),
+        )
+    }
+
+    @Test
+    fun `canonical EPUB with a stale shelf row and invalid file is restored in place`() = runTest {
+        val staged = folder.newFile("staged-repair.epub").also(::writeEpub)
+        val sha = sha256(staged)
+        val target = File(context.filesDir, "books/$sha.epub").also {
+            it.parentFile?.mkdirs()
+            it.writeText("not an epub")
+        }
+        val url = Uri.fromFile(target).toString()
+        val shelf = db.bookDao()
+        val id = shelf.upsert(book(url).copy(hiddenAt = 12L))
+        val record = BackedUpBookFile(url, "A Test Book", "An Author", sha, staged.length())
+        val repository = BookBackupRepository(context, shelf, library::importBackupBook)
+
+        assertEquals(listOf(record), repository.planRestore(listOf(record)).missing)
+        val outcome = repository.restore(listOf(record), mapOf(record.entryPath to staged))
+
+        assertEquals(BookRestoreOutcome(aliases = mapOf(url to url), imported = 1), outcome)
+        assertEquals(sha, sha256(target))
+        assertEquals(id, shelf.getByUrl(url)?.id)
+        assertEquals(12L, shelf.getByUrl(url)?.hiddenAt)
+    }
+
+    @Test
+    fun `cached fingerprint of an absent local EPUB does not claim backup bytes`() = runTest {
+        val source = folder.newFile("removed.epub").also(::writeEpub)
+        val stale = (library.importBook(Uri.fromFile(source)) as ImportResult.Added).book
+        val fingerprints = BookFingerprintStore(context, db.workIdentityDao())
+        val sha = sha256(source)
+        assertEquals(sha, fingerprints.of(stale)?.sha256)
+        assertTrue(source.delete())
+        val staged = folder.newFile("staged-replacement.epub").also(::writeEpub)
+
+        val result = library.importBackupBook(staged, sha) as ImportResult.Added
+
+        assertEquals(Uri.fromFile(File(context.filesDir, "books/$sha.epub")).toString(), result.book.url)
+        assertTrue(db.bookDao().getByUrl(stale.url) != null)
+    }
+
+    @Test
     fun `a book that will not open is dropped from app storage`() = runTest {
         val broken = folder.newFile("broken.epub").also { it.writeText("not an epub") }
         val sha = sha256(broken)
@@ -140,6 +205,16 @@ class BackupBookImportTest {
     private companion object {
         const val FIXED_ZIP_TIME = 1_577_836_800_000L
     }
+
+    private fun book(url: String): Book = Book(
+        url = url,
+        title = "A Test Book",
+        author = "An Author",
+        coverPath = null,
+        source = null,
+        addedAt = 1,
+        lastOpenedAt = null,
+    )
 
     private fun sha256(file: File): String =
         MessageDigest.getInstance("SHA-256")

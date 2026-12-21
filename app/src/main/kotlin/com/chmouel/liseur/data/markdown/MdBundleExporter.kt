@@ -39,7 +39,11 @@ class MdBundleExporter(
      * same bytes or the server mints a second catalog record for the same
      * book.
      */
-    suspend fun export(bookId: String): Result = withContext(Dispatchers.IO) {
+    suspend fun export(bookId: String): Result = export(bookId, isSettingsBackup = false)
+
+    internal suspend fun exportForBackup(bookId: String): Result = export(bookId, isSettingsBackup = true)
+
+    private suspend fun export(bookId: String, isSettingsBackup: Boolean): Result = withContext(Dispatchers.IO) {
         val stored = bookDao.get(bookId) ?: return@withContext Result.Fail("not imported")
         val chapters = chapterDao.list(bookId)
         if (chapters.isEmpty()) return@withContext Result.Fail("the book has no chapters")
@@ -61,8 +65,9 @@ class MdBundleExporter(
         }
 
         val cover = book.coverPath?.let(::File)?.takeIf { it.isFile }
-        val target = File(storage.apply { mkdirs() }, "$bookId.zip")
-        val temporary = File(storage, "$bookId.export")
+        val name = if (isSettingsBackup) "$bookId.backup" else bookId
+        val target = File(storage.apply { mkdirs() }, "$name.zip")
+        val temporary = File(storage, "$name.export")
         try {
             MdBundleWriter.write(
                 MdBundleWriter.Input(
@@ -71,6 +76,7 @@ class MdBundleExporter(
                     assets = assetDao.list(bookId),
                     sourceRoot = sourceRoot,
                     cover = cover,
+                    isSettingsBackup = isSettingsBackup,
                 ),
                 temporary,
             )
@@ -135,6 +141,7 @@ internal object MdBundleWriter {
         /** The book root: where its chapters and SUMMARY.md (if any) start. */
         val sourceRoot: File,
         val cover: File?,
+        val isSettingsBackup: Boolean = false,
     )
 
     /**
@@ -174,7 +181,7 @@ internal object MdBundleWriter {
             BundleAsset(path = name, type = mediaTypeOf(file))
         }
 
-        val manifest = MdBundle.manifestJson(input.book, input.chapters, assets, coverName)
+        val manifest = MdBundle.manifestJson(input.book, input.chapters, assets, coverName, input.isSettingsBackup)
 
         ZipOutputStream(BufferedOutputStream(FileOutputStream(target))).use { zip ->
             zip.setLevel(Deflater.DEFAULT_COMPRESSION)

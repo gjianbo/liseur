@@ -1410,6 +1410,9 @@
     <string name="browse_add_failed">Impossibile aggiungere questi libri. Riprova.</string>
     <string name="browse_remove_failed">Impossibile rimuovere questo catalogo.</string>
     <string name="browse_load_failed">Impossibile caricare il catalogo. Controlla la connessione e riprova.</string>
+    <string name="browse_health_sign_in">Serve un nuovo accesso</string>
+    <string name="browse_health_unreachable">Non risponde</string>
+    <string name="browse_saved_checked" formatted="true">Controllati %1$d cataloghi: %2$d rispondono, %3$d richiedono un accesso, %4$d non rispondono.</string>
     <plurals name="browse_download_count">
         <item quantity="one">Scaricare %1$d libro?</item>
         <item quantity="other">Scaricare %1$d libri?</item>
@@ -1435,6 +1438,8 @@
     <string name="browse_free_catalog_connecting">Connessione…</string>
     <string name="browse_free_catalog_failed">Impossibile raggiungere %1$s. Controlla la connessione e riprova.</string>
     <string name="browse_form_intro">I libri aggiunti vengono scaricati su questo dispositivo. Le posizioni di lettura non vengono sincronizzate con questo catalogo.</string>
+    <string name="browse_reconnect_intro">Riconnettiti allo stesso server e allo stesso account. La biblioteca salvata e i libri resteranno al loro posto.</string>
+    <string name="browse_reconnect_identity_mismatch">Non è stato possibile verificare l’accesso per il server e l’account salvati. Non è stata apportata alcuna modifica.</string>
     <string name="browse_catalog_options">Opzioni per %1$s</string>
     <string name="browse_refresh">Aggiorna</string>
     <string name="browse_section_collections">Raccolte</string>
@@ -2586,4 +2591,7 @@
     <string name="browse_name_help">Compare nell’elenco delle librerie. Due condivisioni sullo stesso server richiedono due nomi.</string>
     <string name="browse_signed_in_as">Accesso come %1$s</string>
     <string name="browse_signed_in_anonymous">Accesso come ospite</string>
+    <string name="settings_backup_main_library_profile">Il backup contiene le impostazioni della biblioteca principale, ma non effettua l’accesso. Accedi dalle impostazioni di connessione.</string>
+    <string name="settings_backup_catalogs_restore_skipped">Cataloghi ignorati per conflitti o impostazioni non valide: %1$d.</string>
+    <string name="settings_backup_annotations_skipped">Annotazioni che non è stato possibile associare: %1$d.</string>
 </resources>

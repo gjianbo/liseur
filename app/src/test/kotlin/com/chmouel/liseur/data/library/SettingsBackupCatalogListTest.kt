@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.chmouel.liseur.data.calibre.CredentialCipher
 import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.db.RemoteServer
+import com.chmouel.liseur.data.remote.AccountBackup
 import com.chmouel.liseur.data.remote.RemoteCredentials
 import com.chmouel.liseur.data.remote.ServerKind
 import com.chmouel.liseur.data.settings.AppSettingsRepository
@@ -18,6 +19,7 @@ import java.io.File
 import java.util.zip.ZipFile
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.After
@@ -71,11 +73,14 @@ class SettingsBackupCatalogListTest {
         CredentialCipher.keyForTesting = null
     }
 
-    private fun repository(scope: CoroutineScope): SettingsBackupRepository {
+    private fun repository(
+        scope: CoroutineScope,
+        app: AppSettingsRepository = AppSettingsRepository(store("app.preferences_pb")),
+    ): SettingsBackupRepository {
         val dao = library.remoteServerDao()
         return SettingsBackupRepository(
             context,
-            AppSettingsRepository(store("app.preferences_pb")),
+            app,
             ReaderPreferencesRepository(store("reader.preferences_pb")),
             UserFontRepository(context, scope, loadCheck = { true }),
             AnnotationBackupRepository(context, library.annotationDao(), library.bookDao()),
@@ -87,7 +92,14 @@ class SettingsBackupCatalogListTest {
             ),
             CompanionBackupRepository({ error("no companion here") }, library.bookDao(), storeExists = { false }),
             exportListedCatalogs = { CatalogBackup.listed(dao) },
-            restoreListedCatalogs = { listed -> CatalogBackup.restoreListed(dao, listed) },
+            restoreListedCatalogs = { listed -> CatalogBackup.restoreListedWithReport(dao, listed) },
+            exportListedMainLibrary = { dao.get()?.let(AccountBackup::encodeListedCatalog) },
+            restoreListedMainLibrary = { profile ->
+                if (dao.get() != null) false else {
+                    app.setRestoredMainLibrary(profile)
+                    true
+                }
+            },
         )
     }
 
@@ -175,6 +187,67 @@ class SettingsBackupCatalogListTest {
         )
     }
 
+    @Test
+    fun `a conflicting catalog on the shelf is reported as skipped`() = runTest {
+        seedShare()
+        val zip = Uri.fromFile(File(folder.root, "conflict.zip"))
+        val backup = repository(this)
+        assertTrue(backup.exportTo(zip) is SettingsBackupExportResult.Exported)
+        val dao = library.remoteServerDao()
+        dao.upsert(
+            checkNotNull(dao.get(2)).copy(
+                baseUrl = "https://other.local/books",
+                catalogUrl = "https://other.local/books",
+                username = "bob",
+                passwordCipher = RemoteServer.seal("bob-pw"),
+            ),
+        )
+
+        val inspection = backup.inspect(zip) as SettingsBackupInspection.Ready
+        val restored = backup.restore(inspection.archiveId) as SettingsBackupRestoreResult.Restored
+
+        assertEquals(0, restored.catalogsRestored)
+        assertEquals(1, restored.catalogsRestoreSkipped)
+        assertEquals("https://other.local/books", dao.get(2)!!.baseUrl)
+    }
+
+    @Test
+    fun `a plain backup keeps main settings as an inactive sign in profile`() = runTest {
+        seedShare()
+        val dao = library.remoteServerDao()
+        val source = checkNotNull(dao.get(2)).copy(
+            id = RemoteServer.SINGLE_ID,
+            baseUrl = "https://nas.local/books?token=sample-secret&section=library",
+            preferredFormat = "EPUB",
+        )
+        dao.upsert(source)
+        val app = AppSettingsRepository(store("plain-main-profile.preferences_pb"))
+        val backup = repository(this, app)
+        val uri = Uri.fromFile(File(folder.root, "plain-main.zip"))
+
+        assertTrue(backup.exportTo(uri) is SettingsBackupExportResult.Exported)
+        ZipFile(uri.path).use { archive ->
+            val profile = JSONObject(archive.getInputStream(archive.getEntry("settings.json")).reader().readText())
+                .getJSONObject("mainLibrary")
+            assertFalse(profile.toString().contains("sample-secret"))
+            assertFalse(profile.toString().contains("share-pw"))
+            assertEquals("https://nas.local/books?section=library", profile.getString("baseUrl"))
+        }
+        val existingInspection = backup.inspect(uri) as SettingsBackupInspection.Ready
+        assertTrue(existingInspection.preview.hasListedMainLibrary)
+        assertFalse((backup.restore(existingInspection.archiveId) as SettingsBackupRestoreResult.Restored)
+            .mainLibraryNeedsSignIn)
+        assertEquals(source, dao.get())
+
+        dao.delete()
+        val cleanInspection = backup.inspect(uri) as SettingsBackupInspection.Ready
+        assertTrue((backup.restore(cleanInspection.archiveId) as SettingsBackupRestoreResult.Restored)
+            .mainLibraryNeedsSignIn)
+        assertNull(dao.get())
+        assertEquals("EPUB", app.restoredMainLibrary.first()?.preferredFormat)
+        assertEquals("ada", app.restoredMainLibrary.first()?.username)
+    }
+
     /**
      * An export cannot silently drop a catalog's password.
      *
@@ -211,7 +284,7 @@ class SettingsBackupCatalogListTest {
             },
             prepareConnectionRestore = { _, _ -> suspend { } },
             exportListedCatalogs = { CatalogBackup.listed(library.remoteServerDao()) },
-            restoreListedCatalogs = { listed -> CatalogBackup.restoreListed(library.remoteServerDao(), listed) },
+            restoreListedCatalogs = { listed -> CatalogBackup.restoreListedWithReport(library.remoteServerDao(), listed) },
         )
         seedShare()
 

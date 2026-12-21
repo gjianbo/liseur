@@ -176,6 +176,43 @@ class MdBundleRoundTripTest {
     }
 
     @Test
+    fun `a settings bundle retains archived chapter identities`() = runBlocking {
+        val original = seeds()
+        val archive = File(context.cacheDir, "settings-bundle.zip")
+        MdBundleWriter.write(original.copy(isSettingsBackup = true), archive)
+
+        val restored = importer(md, library).restoreBundle(archive, original.book.bookId, setOf(original.book.bookId))
+            as MdImporter.Result.Ok
+
+        assertEquals(original.book.bookId, restored.bookId)
+        val chapters = md.chapters().list(restored.bookId)
+        assertEquals(original.chapters.map { it.chapterId }, chapters.map { it.chapterId })
+        assertTrue(chapters.first().html.contains("md://${chapters.last().chapterId}#deep"))
+        assertEquals(chapters.first().chapterId, chapters.last().parentId)
+    }
+
+    @Test
+    fun `an old settings bundle derives archived chapter ids when reusing a local book`() = runBlocking {
+        val original = seeds()
+        val archive = File(context.cacheDir, "old-settings-bundle.zip")
+        MdBundleWriter.write(original, archive)
+        val localBook = original.book.copy(bookId = "local-book", title = "Local edition")
+        val localChapter = original.chapters.first().copy(bookId = localBook.bookId, chapterId = "c_local")
+        md.books().insert(localBook)
+        md.chapters().insertAll(listOf(localChapter))
+
+        val restored = importer(md, library).restoreBundle(archive, original.book.bookId, setOf(original.book.bookId))
+            as MdImporter.Result.Ok
+
+        assertTrue(restored.alreadyPresent)
+        assertEquals(localBook.bookId, restored.bookId)
+        val oldId = MdImporter.chapterId(original.book.bookId, localChapter.ident)
+        assertEquals(mapOf(oldId to localChapter.chapterId), restored.chapterAliases)
+        assertEquals(localBook, md.books().get(localBook.bookId))
+        assertEquals(listOf(localChapter), md.chapters().list(localBook.bookId))
+    }
+
+    @Test
     fun `an archive that is not a bundle is refused and leaves nothing behind`() = runBlocking {
         val root = File(context.filesDir, "bundle-${System.nanoTime()}").apply { mkdirs() }
         val archive = File(root, "notes.zip")

@@ -23,8 +23,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * alternative is considered — inventing authors and covers for a NAS
  * share would mean guessing from filenames, and a guessed author is
  * worse than a blank one because it is indistinguishable from a real
- * one. Where a reader has folder-per-series, the folder name becomes the
- * series, which is the one piece of structure the tree honestly carries.
+ * one. A share has no series either: a folder is where a file was put,
+ * not a claim about what the book belongs to, so every EPUB here is a
+ * single book of its own and folders only order the browsing.
  *
  * The walk is breadth-first and depth-limited. WebDAV has no paging, so
  * a share holding twenty thousand files would otherwise be one endless
@@ -41,7 +42,7 @@ class WebdavCatalogClient(private val webdav: WebdavClient = WebdavClient.shared
         val root = baseUrl.toHttpUrlOrNull() ?: throw RemoteHttpFailure(SyncFailure.Malformed)
         val folders = ArrayDeque<Pair<HttpUrl, Int>>()
         folders += root to 0
-        val seen = mutableSetOf(root.encodedPath)
+        val seen = mutableSetOf(folderKey(root))
         val found = mutableListOf<RemoteBook>()
         var walked = 0
 
@@ -52,12 +53,15 @@ class WebdavCatalogClient(private val webdav: WebdavClient = WebdavClient.shared
             val page = mutableListOf<RemoteBook>()
             for (listed in listFolder(folder, credentials)) {
                 val url = listed.url
-                if (url.encodedPath == folder.encodedPath) continue
+                // The folder itself, however the server spells it: see
+                // [browse]. A self-reference here walks the one folder
+                // until the depth guard stops it.
+                if (folderKey(url) == folderKey(folder)) continue
                 if (listed.entry.isCollection) {
                     // Only the depth guard and the folder budget keep a
                     // shared drive that is really a whole backup server
                     // from becoming the catalog.
-                    if (depth + 1 <= MAX_DEPTH && seen.add(url.encodedPath)) folders += url to (depth + 1)
+                    if (depth + 1 <= MAX_DEPTH && seen.add(folderKey(url))) folders += url to (depth + 1)
                     continue
                 }
                 val relative = relativePath(root, url) ?: continue
@@ -91,10 +95,21 @@ class WebdavCatalogClient(private val webdav: WebdavClient = WebdavClient.shared
         withContext(Dispatchers.IO) {
             val categories = mutableListOf<BrowseCategory>()
             val books = mutableListOf<RemoteBook>()
+            // The folder itself, spelled the way the server spells rather
+            // than the way the address was built: a share lists the
+            // collection it was asked about, and a server that
+            // percent-encodes differently, or answers with the folder's
+            // name unencoded, would otherwise hand it back as a folder
+            // inside itself. Entering that folder opens the folder again,
+            // for ever, and a folder holding no EPUBs has nothing else to
+            // show, so it is the one place the loop is visible at once.
+            val here = folderKey(folder)
+            val hereRelative = relativePath(root, folder)
             for (listed in listFolder(folder, credentials)) {
                 val url = listed.url
-                if (url.encodedPath == folder.encodedPath) continue
+                if (folderKey(url) == here) continue
                 val relative = relativePath(root, url) ?: continue
+                if (relative == hereRelative) continue
                 // A dot-entry is a file manager's way of saying "not
                 // yours": OpenList keeps its own copies in
                 // `.openlist-copy-…` and its backups beside the books.
@@ -139,10 +154,12 @@ class WebdavCatalogClient(private val webdav: WebdavClient = WebdavClient.shared
     /**
      * A file as a book.
      *
-     * The title is the filename without its extension, the series is the
-     * folder it sits in, and there is no author or cover: a file system
-     * states none of those, and guessing one from a filename produces
-     * something indistinguishable from a fact.
+     * The title is the filename without its extension, and there is no
+     * author, series or cover: a file system states none of those, and
+     * guessing one from a filename or from the folder a file was filed
+     * in produces something indistinguishable from a fact. A share that
+     * numbers its folders (`10李自成…/李自成.epub`) would otherwise turn
+     * every book into a series of one.
      */
     private fun book(relative: String, url: HttpUrl, entry: WebdavEntry): RemoteBook {
         val name = relative.substringAfterLast('/')
@@ -154,7 +171,8 @@ class WebdavCatalogClient(private val webdav: WebdavClient = WebdavClient.shared
             downloadHref = url.toString(),
             sizeBytes = entry.length,
             updatedAt = entry.lastModified,
-            seriesName = relative.substringBeforeLast('/', "").substringAfterLast('/').ifBlank { null },
+            seriesName = null,
+            seriesIndex = null,
         )
     }
 
@@ -199,5 +217,21 @@ class WebdavCatalogClient(private val webdav: WebdavClient = WebdavClient.shared
             if (fileSegments.take(rootSegments.size) != rootSegments) return null
             return fileSegments.drop(rootSegments.size).joinToString("/")
         }
+
+        /**
+         * A folder's identity as decoded segments, for telling a folder
+         * from a listing of itself.
+         *
+         * [HttpUrl.pathSegments] is already decoded, so two spellings of
+         * one folder — the address this app builds with every character
+         * percent-encoded, and the `href` a server answers with, which
+         * may carry the same name unencoded, in a different case of
+         * hex, or with a trailing slash on one side only — compare
+         * equal. Comparing `encodedPath` strings does not, and a folder
+         * that is not recognised as itself comes back as a folder
+         * inside itself.
+         */
+        internal fun folderKey(url: HttpUrl): String =
+            url.pathSegments.filter { it.isNotEmpty() }.joinToString("/")
     }
 }

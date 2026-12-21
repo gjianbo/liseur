@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.markdown.MdBook
 import com.chmouel.liseur.data.markdown.MdBookmark
+import com.chmouel.liseur.data.markdown.MdChapter
 import com.chmouel.liseur.data.markdown.MdDatabase
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.domain.BackupContents
@@ -77,6 +78,19 @@ class SettingsBackupMarkdownBookmarkTest {
                 rootPath = File(context.filesDir, "md/books/$bookId").apply { mkdirs() }.absolutePath,
                 chapterCount = 1,
                 sourceFingerprint = "0011223344556677",
+            ),
+        )
+        md.chapters().insertAll(
+            listOf(
+                MdChapter(
+                    chapterId = chapterId,
+                    bookId = bookId,
+                    ident = "intro.md",
+                    title = "第一章",
+                    markdown = "# 第一章",
+                    html = "<h1>第一章</h1>",
+                    anchor = chapterId,
+                ),
             ),
         )
         md.bookmarks().upsert(

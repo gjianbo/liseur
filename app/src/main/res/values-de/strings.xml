@@ -1422,6 +1422,9 @@
     <string name="browse_add_failed">Diese Bücher konnten nicht hinzugefügt werden. Versuche es erneut.</string>
     <string name="browse_remove_failed">Dieser Katalog konnte nicht entfernt werden.</string>
     <string name="browse_load_failed">Dieser Katalog konnte nicht geladen werden. Prüfe die Verbindung und versuche es erneut.</string>
+    <string name="browse_health_sign_in">Erneute Anmeldung nötig</string>
+    <string name="browse_health_unreachable">Antwortet nicht</string>
+    <string name="browse_saved_checked" formatted="true">%1$d Bibliotheken geprüft: %2$d antworten, %3$d brauchen eine Anmeldung, %4$d antworten nicht.</string>
     <plurals name="browse_download_count">
         <item quantity="one">%1$d Buch herunterladen?</item>
         <item quantity="other">%1$d Bücher herunterladen?</item>
@@ -1447,6 +1450,8 @@
     <string name="browse_free_catalog_connecting">Verbindung wird hergestellt…</string>
     <string name="browse_free_catalog_failed">%1$s ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut.</string>
     <string name="browse_form_intro">Hinzugefügte Bücher werden auf dieses Gerät heruntergeladen. Lesepositionen werden mit diesem Katalog nicht synchronisiert.</string>
+    <string name="browse_reconnect_intro">Verbinde dich erneut mit demselben Server und Konto. Deine gespeicherte Bibliothek und deine Bücher bleiben erhalten.</string>
+    <string name="browse_reconnect_identity_mismatch">Die Anmeldung am gespeicherten Server und Konto konnte nicht bestätigt werden. Es wurde nichts geändert.</string>
     <string name="browse_catalog_options">Optionen für %1$s</string>
     <string name="browse_refresh">Aktualisieren</string>
     <string name="browse_section_collections">Sammlungen</string>
@@ -2598,4 +2603,7 @@
     <string name="browse_name_help">Erscheint in der Liste der Bibliotheken. Zwei Ordner auf einem Server brauchen zwei Namen.</string>
     <string name="browse_signed_in_as">Angemeldet als %1$s</string>
     <string name="browse_signed_in_anonymous">Als Gast angemeldet</string>
+    <string name="settings_backup_main_library_profile">Die Sicherung enthält die Einstellungen der Hauptbibliothek, meldet dich aber nicht an. Melde dich in den Verbindungseinstellungen an.</string>
+    <string name="settings_backup_catalogs_restore_skipped">Wegen Konflikten oder ungültiger Einstellungen übersprungene Kataloge: %1$d.</string>
+    <string name="settings_backup_annotations_skipped">Nicht zugeordnete Anmerkungen: %1$d.</string>
 </resources>

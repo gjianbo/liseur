@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
+import com.chmouel.liseur.data.db.RemoteServer
+import com.chmouel.liseur.data.remote.AccountBackup
 import com.chmouel.liseur.data.remote.UnreadableCredentialException
 import com.chmouel.liseur.data.settings.AppSettingsRepository
 import com.chmouel.liseur.data.settings.APP_BACKUP_TYPES
@@ -133,6 +135,7 @@ data class SettingsBackupPreview(
     val mdBooksToImport: Int = 0,
     /** Library catalogs the archive lists, with or without their passwords. */
     val catalogCount: Int = 0,
+    val hasListedMainLibrary: Boolean = false,
 )
 
 sealed interface SettingsBackupInspection {
@@ -201,6 +204,9 @@ sealed interface SettingsBackupRestoreResult {
         val mdBookFailures: Int = 0,
         /** Catalogs from the archive's plain list that this device did not hold. */
         val catalogsRestored: Int = 0,
+        val catalogsRestoreSkipped: Int = 0,
+        val annotationsSkipped: Int = 0,
+        val mainLibraryNeedsSignIn: Boolean = false,
     ) : SettingsBackupRestoreResult
 
     data class Failed(val failure: SettingsBackupFailure) : SettingsBackupRestoreResult
@@ -238,7 +244,18 @@ class SettingsBackupRepository internal constructor(
      */
     private val exportListedCatalogs: suspend () -> JSONArray? = { null },
     /** Puts those catalogs back, when the archive carried no passwords. */
-    private val restoreListedCatalogs: suspend (JSONArray) -> Int = { 0 },
+    private val restoreListedCatalogs: suspend (JSONArray) -> CatalogRestoreResult = { CatalogRestoreResult() },
+    private val mExportListedMainLibrary: suspend () -> JSONObject? = { null },
+    private val mRestoreListedMainLibrary: suspend (RemoteServer) -> Boolean = { false },
+    /**
+     * Whether the account this device now holds still needs a liseur-sync
+     * pairing, or null when that cannot be answered (no database wired in).
+     *
+     * The archive is not the last word on it: a restore that brings no device
+     * token keeps the pairing this phone already has, so the summary has to
+     * report what the device is left holding rather than what the file said.
+     */
+    private val mAccountNeedsPairing: (suspend () -> Boolean?)? = null,
     internal val bookLimits: BookArchiveLimits = BookArchiveLimits(),
 ) {
     constructor(
@@ -258,7 +275,10 @@ class SettingsBackupRepository internal constructor(
         metadataOverrides: BookMetadataOverrideBackupRepository? = null,
         markdown: MdBackupRepository? = null,
         exportListedCatalogs: suspend () -> JSONArray? = { null },
-        restoreListedCatalogs: suspend (JSONArray) -> Int = { 0 },
+        restoreListedCatalogs: suspend (JSONArray) -> CatalogRestoreResult = { CatalogRestoreResult() },
+        exportListedMainLibrary: suspend () -> JSONObject? = { null },
+        restoreListedMainLibrary: suspend (RemoteServer) -> Boolean = { false },
+        accountNeedsPairing: (suspend () -> Boolean?)? = null,
     ) : this(
         context = context,
         appSettings = appSettings,
@@ -277,6 +297,9 @@ class SettingsBackupRepository internal constructor(
         markdown = markdown,
         exportListedCatalogs = exportListedCatalogs,
         restoreListedCatalogs = restoreListedCatalogs,
+        mExportListedMainLibrary = exportListedMainLibrary,
+        mRestoreListedMainLibrary = restoreListedMainLibrary,
+        mAccountNeedsPairing = accountNeedsPairing,
         bookLimits = BookArchiveLimits(),
     )
     private val operationMutex = Mutex()
@@ -392,6 +415,7 @@ class SettingsBackupRepository internal constructor(
             // setting the app reads back: this is the shelf's own list.
             val listedCatalogs = exportListedCatalogs()
             listedCatalogs?.let { settings.put(CATALOGS_KEY, it) }
+            mExportListedMainLibrary()?.let { settings.put(MAIN_LIBRARY_KEY, it) }
             var catalogsSkipped = 0
             var liseurSyncNeedsPairing = false
             val connectionBytes = password?.let {
@@ -401,8 +425,9 @@ class SettingsBackupRepository internal constructor(
                     throw BackupFailureException(SettingsBackupFailure.UNREADABLE_CREDENTIAL)
                 }
                 ConnectionBackupRepository.validate(payload, settings.getJSONObject("app"))
-                liseurSyncNeedsPairing =
-                    payload.optJSONObject("account")?.optString("kind") == ServerKind.LISEUR_SYNC.name
+                // A device token travels with the archive now, so only an
+                // account that leaves without one still needs pairing.
+                liseurSyncNeedsPairing = needsLiseurSyncPairing(payload.optJSONObject("account"))
                 // Counted here because the number only exists inside the
                 // encrypted payload, and the reader is told about it in the
                 // export result rather than having to open the archive.
@@ -571,7 +596,7 @@ class SettingsBackupRepository internal constructor(
                 currentCoroutineContext().ensureActive()
                 val meta = hashFile(cover.path, cover.file)
                 totalBytes += meta.size
-                if (totalBytes > MAX_TOTAL_BYTES) {
+                if (meta.size > BookMetadataOverrideBackupRepository.MAX_COVER_BYTES || totalBytes > MAX_TOTAL_BYTES) {
                     return SettingsBackupPreparation.Failed(SettingsBackupFailure.TOO_LARGE)
                 }
                 metadataCoverMetadata += meta
@@ -602,6 +627,9 @@ class SettingsBackupRepository internal constructor(
             }
             for (bookEntry in preparedMdBooks.entries) {
                 listed += EntryMetadata(bookEntry.path, bookEntry.size, bookEntry.sha256)
+            }
+            if (listed.size + 1 > MAX_ARCHIVE_ENTRIES || metadataCoverMetadata.size > MAX_METADATA_COVER_FILES) {
+                return SettingsBackupPreparation.Failed(SettingsBackupFailure.TOO_LARGE)
             }
 
             val manifest = JSONObject()
@@ -920,6 +948,7 @@ class SettingsBackupRepository internal constructor(
                                 // encrypted copy needs the password, and a preview
                                 // is read before anyone types one.
                                 catalogCount = settings.optJSONArray(CATALOGS_KEY)?.length() ?: 0,
+                                hasListedMainLibrary = settings.has(MAIN_LIBRARY_KEY),
                                 metadataBookCount = result.entries[METADATA_OVERRIDES_PATH]?.let { entry ->
                                     runCatching {
                                         val bytes = readStagedBytes(
@@ -1034,8 +1063,7 @@ class SettingsBackupRepository internal constructor(
                         return@withContext SettingsBackupRestoreResult.Failed(SettingsBackupFailure.INVALID_ARCHIVE)
                     } finally { plaintext.fill(0) }
                 }
-                val liseurSyncNeedsPairing =
-                    connections?.optJSONObject("account")?.optString("kind") == ServerKind.LISEUR_SYNC.name
+                var liseurSyncNeedsPairing = needsLiseurSyncPairing(connections?.optJSONObject("account"))
 
                 val applyConnections = try {
                     connections?.let { prepareConnectionRestore(it, settings.getJSONObject("app")) }
@@ -1058,6 +1086,17 @@ class SettingsBackupRepository internal constructor(
                     }
                     appSettingsRestored = true
                     readerPreferences.restoreBackupValues(settings.getJSONObject("reader"))
+                    if (connections != null) {
+                        val actual = try {
+                            mAccountNeedsPairing?.invoke()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Could not read the restored pairing state", e)
+                            null
+                        }
+                        if (actual != null) liseurSyncNeedsPairing = actual
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1074,16 +1113,23 @@ class SettingsBackupRepository internal constructor(
                 // with its password is already on the shelf under its id and is
                 // left as it is, while one whose credential this archive could
                 // not read still comes back as a share to sign into.
-                val catalogsRestored = if (listedCatalogs != null) {
-                    try {
-                        restoreListedCatalogs(listedCatalogs)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Could not restore the listed catalogs", e)
-                        0
-                    }
-                } else 0
+                var catalogs = CatalogRestoreResult()
+                try {
+                    catalogs = listedCatalogs?.let { restoreListedCatalogs(it) } ?: CatalogRestoreResult()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not restore the listed catalogs", e)
+                }
+                var mainLibraryNeedsSignIn = false
+                try {
+                    val profile = settings.optJSONObject(MAIN_LIBRARY_KEY)?.let(AccountBackup::decodeListedMain)
+                    mainLibraryNeedsSignIn = profile != null && mRestoreListedMainLibrary(profile)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not restore the library profile", e)
+                }
 
                 var imported = 0
                 var present = 0
@@ -1152,24 +1198,6 @@ class SettingsBackupRepository internal constructor(
                     return@withContext SettingsBackupRestoreResult.PartiallyRestored(liseurSyncNeedsPairing)
                 }
 
-                val mdPositionsRestored = try {
-                    if (mdPositionContents.isEmpty()) {
-                        0
-                    } else {
-                        markdown?.restorePositions(
-                            mdPositionContents,
-                            bookOutcome.aliases + markdownOutcome.aliases,
-                        ) ?: 0
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "Markdown place restore stopped after settings were restored", e)
-                    return@withContext SettingsBackupRestoreResult.PartiallyRestored(liseurSyncNeedsPairing)
-                }
-
-                // A restored Markdown book keeps the id its marks were exported
-                // under, so the marks and the places find it as they are.
                 val aliases = bookOutcome.aliases + markdownOutcome.aliases
 
                 try {
@@ -1192,7 +1220,7 @@ class SettingsBackupRepository internal constructor(
                 }
 
                 val annotationResult = try {
-                    annotations.importContents(annotationContents, aliases)
+                    annotations.importContents(annotationContents, aliases, chapterAliases = markdownOutcome.chapterAliases)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1206,6 +1234,20 @@ class SettingsBackupRepository internal constructor(
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "Reading position restore stopped after settings were restored", e)
+                    return@withContext SettingsBackupRestoreResult.PartiallyRestored(liseurSyncNeedsPairing)
+                }
+
+                // Apply the Markdown shelf projection from the exact position after restoring shelf status.
+                val mdPositionsRestored = try {
+                    markdown?.restorePositions(mdPositionContents, aliases, chapterAliases = markdownOutcome.chapterAliases)
+                        ?: 0
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    Log.w(TAG, "Could not restore Markdown positions", e)
+                    return@withContext SettingsBackupRestoreResult.PartiallyRestored(liseurSyncNeedsPairing)
+                } catch (e: RuntimeException) {
+                    Log.w(TAG, "Could not restore Markdown positions", e)
                     return@withContext SettingsBackupRestoreResult.PartiallyRestored(liseurSyncNeedsPairing)
                 }
 
@@ -1260,7 +1302,10 @@ class SettingsBackupRepository internal constructor(
                     mdBooksImported = markdownOutcome.imported,
                     mdBooksAlreadyPresent = markdownOutcome.alreadyPresent,
                     mdBookFailures = markdownOutcome.failures,
-                    catalogsRestored = catalogsRestored,
+                    catalogsRestored = catalogs.restored,
+                    catalogsRestoreSkipped = catalogs.skipped,
+                    annotationsSkipped = annotationResult.skipped,
+                    mainLibraryNeedsSignIn = mainLibraryNeedsSignIn,
                 )
             } finally {
                 if (!retainForRetry) removeStaging(archive.stagingDirectory)
@@ -1405,6 +1450,9 @@ class SettingsBackupRepository internal constructor(
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val entry = zip.nextEntry ?: break
+                    if (entries.size + hashedOnlyEntries.size >= MAX_ARCHIVE_ENTRIES) {
+                        return ArchiveResult.Error(SettingsBackupFailure.TOO_LARGE)
+                    }
                     val path = entry.name
                     val isBookEntry = path.startsWith("books/")
                     val isKnownNonBook = path in setOf(
@@ -1425,8 +1473,7 @@ class SettingsBackupRepository internal constructor(
                         !safePath(path) ||
                         (!isKnownNonBook && !BOOK_ENTRY_PATH.matches(path) && !MD_BOOK_ENTRY_PATH.matches(path)) ||
                         path in entries ||
-                        path in hashedOnlyEntries ||
-                        (entries.size + hashedOnlyEntries.size) >= MAX_ARCHIVE_ENTRIES
+                        path in hashedOnlyEntries
                     ) {
                         return ArchiveResult.Error(SettingsBackupFailure.INVALID_ARCHIVE)
                     }
@@ -1538,6 +1585,9 @@ class SettingsBackupRepository internal constructor(
                 return ArchiveResult.Error(SettingsBackupFailure.TOO_LARGE)
             }
             if (entries.keys.count { it.startsWith("fonts/") } > MAX_FONT_FILES) {
+                return ArchiveResult.Error(SettingsBackupFailure.TOO_LARGE)
+            }
+            if (entries.keys.count { METADATA_COVER_ENTRY_PATH.matches(it) } > MAX_METADATA_COVER_FILES) {
                 return ArchiveResult.Error(SettingsBackupFailure.TOO_LARGE)
             }
             val bookEntryPaths = allSeenEntries.keys.filter { it.startsWith("books/") }
@@ -1866,6 +1916,10 @@ class SettingsBackupRepository internal constructor(
     }
 
     private fun validateSettings(settings: JSONObject) {
+        if (settings.has(MAIN_LIBRARY_KEY)) {
+            requireNotNull(settings.optJSONObject(MAIN_LIBRARY_KEY)?.let(AccountBackup::decodeListedMain))
+        }
+        if (settings.has(CATALOGS_KEY)) requireNotNull(settings.optJSONArray(CATALOGS_KEY))
         val app = settings.optJSONObject("app")
             ?: throw IllegalArgumentException("Missing app settings")
         val reader = settings.optJSONObject("reader")
@@ -2121,6 +2175,12 @@ class SettingsBackupRepository internal constructor(
     private fun entryLimit(path: String): Long = when {
         path.startsWith("books/") -> bookLimits.maxBookBytes
         path.startsWith("metadata_covers/") -> BookMetadataOverrideBackupRepository.MAX_COVER_BYTES
+        path == MANIFEST_PATH -> MAX_MANIFEST_BYTES
+        path == SETTINGS_PATH -> MAX_SETTINGS_BYTES
+        path == ANNOTATIONS_PATH -> MAX_ANNOTATIONS_BYTES
+        path == POSITIONS_PATH -> MAX_POSITIONS_BYTES
+        path == COMPANION_PATH -> MAX_COMPANION_BYTES
+        path == CONNECTIONS_PATH -> BackupEncryption.MAX_BYTES
         path == METADATA_OVERRIDES_PATH -> BookMetadataOverrideBackupRepository.MAX_JSON_BYTES
         path == SESSIONS_PATH -> MAX_SESSIONS_BYTES
         path == MD_POSITIONS_PATH -> MAX_MD_POSITIONS_BYTES
@@ -2183,6 +2243,7 @@ class SettingsBackupRepository internal constructor(
          * without it.
          */
         private const val CATALOGS_KEY = "catalogs"
+        private const val MAIN_LIBRARY_KEY = "mainLibrary"
         private const val MD_POSITIONS_PATH = "md_positions.json"
         private const val METADATA_OVERRIDES_PATH = "metadata_overrides.json"
         private val METADATA_COVER_ENTRY_PATH = Regex("metadata_covers/[0-9a-f]{64}\\.jpg")
@@ -2202,7 +2263,8 @@ class SettingsBackupRepository internal constructor(
         private const val MAX_MANIFEST_BYTES = 1024L * 1024
         private const val MAX_FONT_FILES = UserFontRepository.MAX_FONTS
         private const val MAX_ENTRY_BYTES = UserFontRepository.MAX_BYTES
-        internal const val MAX_ARCHIVE_ENTRIES = MAX_FONT_FILES + 10 + MAX_BOOK_FILES
+        private const val MAX_METADATA_COVER_FILES = 2_048
+        internal const val MAX_ARCHIVE_ENTRIES = MAX_FONT_FILES + MAX_METADATA_COVER_FILES + 11 + MAX_BOOK_FILES
         internal const val MAX_TOTAL_BYTES =
             MAX_FONT_FILES * MAX_ENTRY_BYTES +
                 MAX_SETTINGS_BYTES +
@@ -2232,3 +2294,9 @@ class SettingsBackupRepository internal constructor(
             '\\' !in path && path.split('/').none { it.isEmpty() || it == "." || it == ".." }
     }
 }
+
+
+/** Whether a backup account carries a liseur-sync account without a device token to sign in with. */
+private fun needsLiseurSyncPairing(account: JSONObject?): Boolean =
+    account?.optString("kind") == ServerKind.LISEUR_SYNC.name &&
+        (account.opt("liseurToken") as? String).isNullOrEmpty()

@@ -1,5 +1,6 @@
 package com.chmouel.liseur.domain
 
+import com.chmouel.liseur.data.markdown.MdShelfBridge
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -97,35 +98,27 @@ fun decodeBookBackup(text: String): List<BackedUpBookFile> {
             entry.opt("kind") as? String ?: error("Invalid book kind")
         }
         val kind = BookFileKind.ofLabel(kindLabel) ?: error("Unknown book kind")
+        require(MdShelfBridge.isMarkdownUrl(bookId) == (kind == BookFileKind.MARKDOWN))
         BackedUpBookFile(bookId, title, author, sha256, (rawSize as Number).toLong(), kind)
     }
 }
 
-/**
- * Which of a backup's books are already here, and which have to be imported.
- *
- * An EPUB can be recognised three ways, because the same file reaches a phone
- * under more than one URL: the URL itself, the bytes (another copy of a book
- * already shelved), or title and author when neither is conclusive.
- *
- * A Markdown book is recognised by its URL and nothing else. Its identity is
- * the book id every device derives from the same source tree, so the id either
- * matches or the book is new — a title match would fold two different books
- * with the same name together and silently adopt one book's marks for another.
- * It is also the id `md_note` and `md_progress` point at.
- */
+/** Matches readable EPUBs by URL, digest or metadata, and Markdown books by URL alone. */
 fun planBookRestore(
     files: List<BackedUpBookFile>,
     known: List<KnownBook>,
     copies: Map<String, String>,
+    isReadableEpub: (String) -> Boolean = { true },
 ): BookRestorePlan {
     val (markdown, epubs) = files.partition { it.kind == BookFileKind.MARKDOWN }
-    val knownUrls = known.mapTo(mutableSetOf()) { it.bookId }
+    val (knownMarkdown, knownEpubs) = known.partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
+    val markdownUrls = knownMarkdown.mapTo(mutableSetOf()) { it.bookId }
+    val epubUrls = knownEpubs.mapTo(mutableSetOf()) { it.bookId }
     val matched = LinkedHashMap<String, String>()
     val missing = mutableListOf<BackedUpBookFile>()
 
     for (file in markdown) {
-        if (file.bookId in knownUrls) matched[file.bookId] = file.bookId else missing += file
+        if (file.bookId in markdownUrls) matched[file.bookId] = file.bookId else missing += file
     }
     if (epubs.isEmpty()) return BookRestorePlan(matched, missing)
 
@@ -133,16 +126,17 @@ fun planBookRestore(
     val candidatesForTitle = mutableListOf<BackedUpBookFile>()
 
     for (file in epubs) {
+        val copy = copies[file.sha256]
         when {
-            file.bookId in knownUrls -> directMatches[file.bookId] = file.bookId
-            file.sha256 in copies -> directMatches[file.bookId] = copies.getValue(file.sha256)
+            file.bookId in epubUrls && isReadableEpub(file.bookId) -> directMatches[file.bookId] = file.bookId
+            copy != null && copy in epubUrls && isReadableEpub(copy) -> directMatches[file.bookId] = copy
             else -> candidatesForTitle += file
         }
     }
 
     val claimedLibraryUrls = directMatches.values.toSet()
     val titleMatchesByRecord = candidatesForTitle.associateWith { file ->
-        matchBackedUpBookUrl(file.bookId, file.title, file.author, known)
+        matchBackedUpBookUrl(file.bookId, file.title, file.author, knownEpubs)
     }
     val targetClaimCounts = titleMatchesByRecord.values
         .filterNotNull()
@@ -159,7 +153,8 @@ fun planBookRestore(
         if (
             titleTarget != null &&
             titleTarget !in claimedLibraryUrls &&
-            targetClaimCounts[titleTarget] == 1
+            targetClaimCounts[titleTarget] == 1 &&
+            isReadableEpub(titleTarget)
         ) {
             matched[file.bookId] = titleTarget
         } else {

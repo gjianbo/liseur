@@ -139,10 +139,14 @@ import com.chmouel.liseur.data.opds.FreeCatalog
 import com.chmouel.liseur.data.opds.GutenbergBrowse
 import com.chmouel.liseur.data.remote.BrowseCategory
 import java.util.Locale
+import com.chmouel.liseur.data.remote.BrowseHealth
 import com.chmouel.liseur.data.remote.BrowseOwned
 import com.chmouel.liseur.data.remote.BrowseOwnedState
 import com.chmouel.liseur.data.remote.browseCoverUrl
+import com.chmouel.liseur.data.remote.canEnterBrowseLogin
+import com.chmouel.liseur.data.remote.canEnterBrowseToken
 import com.chmouel.liseur.data.remote.DownloadFormats
+import com.chmouel.liseur.data.remote.isAnonymousBrowse
 import com.chmouel.liseur.data.remote.RemoteBook
 import com.chmouel.liseur.data.remote.RemoteUrl
 import com.chmouel.liseur.data.remote.ServerKind
@@ -216,6 +220,17 @@ fun BrowseLibrariesRoute(
                 BrowseEvent.RemoveFailed -> resources.getString(R.string.browse_remove_failed)
                 BrowseEvent.CategoryIncomplete -> resources.getString(R.string.browse_incomplete)
                 BrowseEvent.NothingToAdd -> resources.getString(R.string.browse_nothing_to_add)
+                // The pull has already said what it found on each card; this is
+                // only for the reader whose libraries all answered, where the
+                // cards look untouched and the gesture would otherwise seem to
+                // have done nothing at all.
+                is BrowseEvent.SavedChecked -> resources.getString(
+                    R.string.browse_saved_checked,
+                    event.connected + event.needsSignIn + event.unreachable,
+                    event.connected,
+                    event.needsSignIn,
+                    event.unreachable,
+                )
             }
             val action = if (event is BrowseEvent.Added) resources.getString(R.string.browse_open_library) else null
             val result = snackbar.showSnackbar(
@@ -352,39 +367,48 @@ private fun SavedCatalogsScreen(
     ) { padding ->
         when {
             !state.savedLoaded -> Unit
-            else -> LazyColumn(
+            else -> PullToRefreshBox(
+                isRefreshing = state.refreshingSaved,
+                onRefresh = model::refreshSaved,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding.withoutBottom())
                     .consumeWindowInsets(padding),
-                // The bottom inset is the list's, so cards scroll on under
-                // the navigation bar; 96dp keeps the last one clear of the FAB.
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 8.dp,
-                    bottom = 96.dp + padding.calculateBottomPadding(),
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item(key = "free-catalogs") { FreeCatalogsShortcut(onClick = model::openFreeCatalogs) }
-                // A free catalog is saved as an anonymous Custom row the
-                // first time it is opened, because its books need an
-                // owner and reopening must not probe again. That row is
-                // the shortcut above, not a second card: the shortcut
-                // already opens straight into it, and two entries for
-                // one catalog read as two catalogs.
-                val saved = state.saved.filterNot { FreeCatalog.of(it) != null }
-                if (saved.isEmpty()) {
-                    item(key = "empty") { SavedCatalogsEmpty() }
-                }
-                items(saved, key = { it.id }) { server ->
-                    SavedCatalogCard(
-                        server = server,
-                        onOpen = { model.openServer(server.id) },
-                        onRename = { renaming = server },
-                        onRemove = { removing = server },
-                    )
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    // The bottom inset is the list's, so cards scroll on under
+                    // the navigation bar; 96dp keeps the last one clear of the FAB.
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = 96.dp + padding.calculateBottomPadding(),
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item(key = "free-catalogs") { FreeCatalogsShortcut(onClick = model::openFreeCatalogs) }
+                    // A free catalog is saved as an anonymous Custom row the
+                    // first time it is opened, because its books need an
+                    // owner and reopening must not probe again. That row is
+                    // the shortcut above, not a second card: the shortcut
+                    // already opens straight into it, and two entries for
+                    // one catalog read as two catalogs.
+                    val saved = state.saved.filterNot { FreeCatalog.of(it) != null }
+                    if (saved.isEmpty()) {
+                        item(key = "empty") { SavedCatalogsEmpty() }
+                    }
+                    items(saved, key = { it.id }) { server ->
+                        SavedCatalogCard(
+                            server = server,
+                            health = state.health[server.id],
+                            onOpen = { model.openServer(server.id) },
+                            onRename = { renaming = server },
+                            onReconnect = { model.openReconnect(server.id) },
+                            onRemove = { removing = server },
+                            isWorking = state.working,
+                        )
+                    }
                 }
             }
         }
@@ -394,9 +418,12 @@ private fun SavedCatalogsScreen(
 @Composable
 private fun SavedCatalogCard(
     server: RemoteServer,
+    health: BrowseHealth?,
     onOpen: () -> Unit,
     onRename: () -> Unit,
+    onReconnect: () -> Unit,
     onRemove: () -> Unit,
+    isWorking: Boolean,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val name = browseConnectionName(server)
@@ -410,11 +437,27 @@ private fun SavedCatalogCard(
             supportingContent = {
                 val kind = stringResource(server.kind.labelRes())
                 val user = server.username?.takeIf { it.isNotBlank() }
-                Text(
-                    if (user == null) kind else "$kind · $user",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val line = if (user == null) kind else "$kind · $user"
+                Column {
+                    Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // Only after a pull, and only when it has something to
+                    // say: an untested library is not a broken one.
+                    if (health != null && health != BrowseHealth.CONNECTED) {
+                        Text(
+                            stringResource(
+                                if (health == BrowseHealth.SIGN_IN_REQUIRED) {
+                                    R.string.browse_health_sign_in
+                                } else {
+                                    R.string.browse_health_unreachable
+                                },
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             },
             trailingContent = {
                 Box {
@@ -425,6 +468,7 @@ private fun SavedCatalogCard(
                         )
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        BrowseReconnectMenuItem(enabled = !isWorking) { menuOpen = false; onReconnect() }
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.browse_rename)) },
                             leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
@@ -440,6 +484,16 @@ private fun SavedCatalogCard(
             },
         )
     }
+}
+
+@Composable
+private fun BrowseReconnectMenuItem(enabled: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(stringResource(R.string.catalog_reconnect)) },
+        leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
+        enabled = enabled,
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -515,9 +569,11 @@ private fun BrowseConnectionScreen(
     model: BrowseLibrariesViewModel,
     snackbar: SnackbarHostState,
 ) {
+    val reconnecting = state.reconnecting
+    val isAnonymous = reconnecting?.isAnonymousBrowse == true
     var kind by rememberSaveable { mutableStateOf(state.formKind ?: ServerKind.CALIBRE) }
     var address by rememberSaveable { mutableStateOf("") }
-    var username by rememberSaveable { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf(reconnecting?.username.orEmpty()) }
     var password by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
     var deviceToken by remember { mutableStateOf("") }
@@ -532,29 +588,33 @@ private fun BrowseConnectionScreen(
     var picking by rememberSaveable { mutableStateOf(false) }
     var secretShown by rememberSaveable { mutableStateOf(false) }
     var confirmingHttp by rememberSaveable { mutableStateOf(false) }
-    val uriHandler = LocalUriHandler.current
     val signedIn = state.signedIn
     val busy = state.connecting
-    val usesToken = kind == ServerKind.LISEUR_SYNC && signIn == LiseurSyncSignIn.TOKEN
+    val canUseToken = reconnecting == null || reconnecting.canEnterBrowseToken
+    val usesToken = kind == ServerKind.LISEUR_SYNC && signIn == LiseurSyncSignIn.TOKEN && canUseToken
     val asked: (Boolean) -> Unit = { allowHttp ->
-        model.signIn(
-            kind,
-            address,
-            if (usesToken) "" else username,
-            if (usesToken) "" else password,
-            apiKey,
-            if (usesToken) deviceToken else "",
-            allowHttp,
-        )
+        val login = if (usesToken) "" else username
+        val secret = if (usesToken) "" else password
+        val token = if (usesToken) deviceToken else ""
+        if (reconnecting == null) {
+            model.signIn(kind, address, login, secret, apiKey, token, allowHttp)
+        } else {
+            model.reconnect(login, secret, apiKey, token)
+        }
     }
-    val ready = !busy && address.isNotBlank() && when (kind) {
+    val ready = !busy && (reconnecting != null || address.isNotBlank()) && when (kind) {
         ServerKind.CALIBRE, ServerKind.BOOKORBIT -> username.isNotBlank() && password.isNotBlank()
         ServerKind.KOMGA -> apiKey.isNotBlank()
-        ServerKind.LISEUR_SYNC -> when (signIn) {
-            LiseurSyncSignIn.PASSWORD -> username.isNotBlank() && password.isNotBlank()
-            LiseurSyncSignIn.TOKEN -> deviceToken.isNotBlank()
+        ServerKind.LISEUR_SYNC -> if (usesToken) {
+            deviceToken.isNotBlank()
+        } else {
+            username.isNotBlank() && password.isNotBlank()
         }
-        ServerKind.CUSTOM, ServerKind.WEBDAV -> username.isBlank() == password.isBlank()
+        ServerKind.CUSTOM, ServerKind.WEBDAV -> if (reconnecting == null) {
+            username.isBlank() == password.isBlank()
+        } else {
+            isAnonymous || (username.isNotBlank() && password.isNotBlank())
+        }
     }
     // A row with no name cannot be told from the next one in a list, and
     // the address it would fall back to is already in the field above.
@@ -585,6 +645,20 @@ private fun BrowseConnectionScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    val userField: @Composable (Int) -> Unit = { label ->
+        if (reconnecting == null || reconnecting.canEnterBrowseLogin) {
+            textField(username, { username = it }, label, false, ImeAction.Next)
+        } else if (username.isNotBlank()) {
+            OutlinedTextField(
+                value = username,
+                onValueChange = {},
+                label = { Text(stringResource(label)) },
+                singleLine = true,
+                readOnly = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
     if (picking) {
         ServerKindSheet(
             selected = kind,
@@ -618,10 +692,13 @@ private fun BrowseConnectionScreen(
             onDismiss = { pickingFolder = false },
         )
     }
+    val title = if (reconnecting == null) R.string.browse_add_connection else R.string.catalog_reconnect
+    val intro = if (reconnecting == null) R.string.browse_form_intro else R.string.browse_reconnect_intro
+    val submit = if (reconnecting == null) R.string.browse_sign_in else R.string.catalog_reconnect
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.browse_add_connection)) },
+                title = { Text(stringResource(title)) },
                 navigationIcon = {
                     IconButton(onClick = model::closeForm, enabled = !busy) {
                         Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cancel))
@@ -641,118 +718,72 @@ private fun BrowseConnectionScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                stringResource(R.string.browse_form_intro),
+                stringResource(intro),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (signedIn == null) {
-                Column {
-                    ServerKindRow(kind = kind, enabled = !busy, onClick = { picking = true }, showSync = false)
-                    TextButton(
-                        onClick = { runCatching { uriHandler.openUri(kind.homeUrl()) } },
-                        contentPadding = PaddingValues(0.dp),
-                    ) {
-                        Text(stringResource(kind.linkRes()))
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            Icons.AutoMirrored.Outlined.OpenInNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+                if (reconnecting == null) {
+                    BrowseServerAddressFields(kind, address, { address = it }, { picking = true }, enabled = !busy)
+                } else {
+                    SavedBrowseSignInTarget(reconnecting)
                 }
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it },
-                    label = {
-                        Text(
-                            stringResource(
-                                if (kind == ServerKind.CUSTOM) R.string.server_url_opds else R.string.server_url,
-                            ),
-                        )
-                    },
-                    placeholder = {
-                        Text(
-                            when (kind) {
-                                ServerKind.CUSTOM -> "books.example.com/opds"
-                                ServerKind.WEBDAV -> "nas.local:5005/dav"
-                                else -> "books.example.com"
-                            },
-                        )
-                    },
-                    singleLine = true,
-                    enabled = !busy,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                    modifier = Modifier.fillMaxWidth(),
-                )
                 when (kind) {
                     ServerKind.CALIBRE, ServerKind.BOOKORBIT -> {
-                        textField(username, { username = it }, R.string.server_username, false, ImeAction.Next)
+                        userField(R.string.server_username)
                         textField(password, { password = it }, R.string.server_password, true, ImeAction.Done)
                         if (kind == ServerKind.BOOKORBIT) {
                             FieldHelp(stringResource(R.string.server_bookorbit_password_help))
                         }
                     }
                     ServerKind.CUSTOM, ServerKind.WEBDAV -> {
-                        textField(username, { username = it }, R.string.server_username_optional, false, ImeAction.Next)
-                        textField(password, { password = it }, R.string.server_password_optional, true, ImeAction.Done)
-                        FieldHelp(
-                            stringResource(
-                                if (kind == ServerKind.WEBDAV) {
-                                    R.string.server_webdav_credentials_help
-                                } else {
-                                    R.string.server_custom_credentials_help
-                                },
-                            ),
-                        )
+                        if (reconnecting == null) {
+                            userField(R.string.server_username_optional)
+                            textField(
+                                password, { password = it }, R.string.server_password_optional, true, ImeAction.Done,
+                            )
+                            FieldHelp(
+                                stringResource(
+                                    if (kind == ServerKind.WEBDAV) {
+                                        R.string.server_webdav_credentials_help
+                                    } else {
+                                        R.string.server_custom_credentials_help
+                                    },
+                                ),
+                            )
+                        } else if (!isAnonymous) {
+                            userField(R.string.server_username)
+                            textField(password, { password = it }, R.string.server_password, true, ImeAction.Done)
+                        }
                     }
                     ServerKind.KOMGA -> {
                         textField(apiKey, { apiKey = it }, R.string.server_api_key, true, ImeAction.Done)
                         FieldHelp(stringResource(R.string.server_api_key_help))
                     }
                     ServerKind.LISEUR_SYNC -> {
-                        SegmentedChoiceRow(Modifier.fillMaxWidth()) {
-                            LiseurSyncSignIn.entries.forEachIndexed { index, way ->
-                                Segment(
-                                    index,
-                                    LiseurSyncSignIn.entries.size,
-                                    selected = signIn == way,
-                                    enabled = !busy,
-                                    onClick = { signIn = way },
-                                ) {
-                                    Text(
-                                        stringResource(
-                                            when (way) {
-                                                LiseurSyncSignIn.PASSWORD -> R.string.liseur_sync_sign_in_password
-                                                LiseurSyncSignIn.TOKEN -> R.string.liseur_sync_sign_in_token
-                                            },
-                                        ),
-                                    )
-                                }
-                            }
-                        }
-                        when (signIn) {
-                            LiseurSyncSignIn.PASSWORD -> {
-                                textField(username, { username = it }, R.string.server_username, false, ImeAction.Next)
-                                textField(password, { password = it }, R.string.server_password, true, ImeAction.Done)
-                            }
-                            LiseurSyncSignIn.TOKEN -> {
-                                textField(
-                                    deviceToken,
-                                    { deviceToken = it },
-                                    R.string.liseur_sync_token,
-                                    true,
-                                    ImeAction.Done,
-                                )
-                                FieldHelp(stringResource(R.string.liseur_sync_token_help))
-                            }
+                        if (canUseToken) BrowseSyncWayPicker(signIn, { signIn = it }, enabled = !busy)
+                        if (usesToken) {
+                            textField(
+                                deviceToken,
+                                { deviceToken = it },
+                                R.string.liseur_sync_token,
+                                true,
+                                ImeAction.Done,
+                            )
+                            FieldHelp(stringResource(R.string.liseur_sync_token_help))
+                        } else {
+                            userField(R.string.server_username)
+                            textField(password, { password = it }, R.string.server_password, true, ImeAction.Done)
                         }
                     }
+                }
+                if (state.reconnectIdentityMismatch) {
+                    Notice(stringResource(R.string.browse_reconnect_identity_mismatch), NoticeTone.PROBLEM)
                 }
                 state.connectionFailure?.let { failure ->
                     val error = failure.toUiError()
                     Notice(stringResource(error.messageRes(kind)), NoticeTone.PROBLEM)
-                    if (error == AccountError.UNREACHABLE_TRY_HTTP) {
+                    if (reconnecting == null && error == AccountError.UNREACHABLE_TRY_HTTP) {
                         TextButton(onClick = { confirmingHttp = true }, enabled = !busy) {
                             Text(stringResource(R.string.server_try_http))
                         }
@@ -770,7 +801,7 @@ private fun BrowseConnectionScreen(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                     } else {
-                        Text(stringResource(R.string.browse_sign_in))
+                        Text(stringResource(submit))
                     }
                 }
             } else {
@@ -846,6 +877,87 @@ private fun BrowseConnectionScreen(
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+@Composable
+private fun BrowseServerAddressFields(
+    kind: ServerKind,
+    address: String,
+    onAddressChange: (String) -> Unit,
+    onPickKind: () -> Unit,
+    enabled: Boolean,
+) {
+    val uriHandler = LocalUriHandler.current
+    Column {
+        ServerKindRow(kind = kind, enabled = enabled, onClick = onPickKind, showSync = false)
+        TextButton(
+            onClick = { runCatching { uriHandler.openUri(kind.homeUrl()) } },
+            contentPadding = PaddingValues(0.dp),
+        ) {
+            Text(stringResource(kind.linkRes()))
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+        }
+    }
+    val label = if (kind == ServerKind.CUSTOM) R.string.server_url_opds else R.string.server_url
+    OutlinedTextField(
+        value = address,
+        onValueChange = onAddressChange,
+        label = { Text(stringResource(label)) },
+        placeholder = {
+            Text(
+                when (kind) {
+                    ServerKind.CUSTOM -> "books.example.com/opds"
+                    ServerKind.WEBDAV -> "nas.local:5005/dav"
+                    else -> "books.example.com"
+                },
+            )
+        },
+        singleLine = true,
+        enabled = enabled,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun BrowseSyncWayPicker(
+    selected: LiseurSyncSignIn,
+    onSelect: (LiseurSyncSignIn) -> Unit,
+    enabled: Boolean,
+) {
+    SegmentedChoiceRow(Modifier.fillMaxWidth()) {
+        LiseurSyncSignIn.entries.forEachIndexed { index, way ->
+            Segment(
+                index,
+                LiseurSyncSignIn.entries.size,
+                selected = selected == way,
+                enabled = enabled,
+                onClick = { onSelect(way) },
+            ) {
+                val label = when (way) {
+                    LiseurSyncSignIn.PASSWORD -> R.string.liseur_sync_sign_in_password
+                    LiseurSyncSignIn.TOKEN -> R.string.liseur_sync_sign_in_token
+                }
+                Text(stringResource(label))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedBrowseSignInTarget(server: RemoteServer) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            leadingContent = { ServerKindLogo(server.kind, Modifier.size(40.dp)) },
+            headlineContent = { Text(browseConnectionName(server), fontWeight = FontWeight.SemiBold) },
+            supportingContent = {
+                val address = server.catalogUrl ?: server.baseUrl
+                Text("${address.substringBefore("://")}://${browseCatalogName(address)}")
+            },
+        )
     }
 }
 
@@ -1147,6 +1259,12 @@ private fun CatalogTopBar(
                         leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
                         onClick = { menuOpen = false; model.reload() },
                     )
+                    state.server?.let { server ->
+                        BrowseReconnectMenuItem(enabled = !state.working) {
+                            menuOpen = false
+                            model.openReconnect(server.id)
+                        }
+                    }
                     if (state.addable.isNotEmpty()) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.browse_select_all)) },

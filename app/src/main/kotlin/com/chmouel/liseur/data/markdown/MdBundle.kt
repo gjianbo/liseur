@@ -96,6 +96,7 @@ internal object MdBundle {
         chapters: List<MdChapter>,
         assets: List<BundleAsset>,
         cover: String?,
+        isSettingsBackup: Boolean = false,
     ): ByteArray {
         val fields = mutableListOf<String>()
         fields += field("format", FORMAT)
@@ -114,13 +115,14 @@ internal object MdBundle {
         if (cover != null) fields += field("cover", cover)
 
         val chapterObjects = chapters.sortedBy { it.orderSort }.joinToString(",") { chapter ->
-            val parts = listOf(
+            val parts = mutableListOf(
                 field("path", chapter.ident),
                 field("html", htmlPathOf(chapter.ident)),
                 field("title", chapter.title),
                 number("level", chapter.level),
                 number("order", chapter.orderSort),
             )
+            if (isSettingsBackup) parts += field("chapter_id", chapter.chapterId)
             parts.joinToString(",", "{", "}")
         }
         fields += "\"chapters\":[$chapterObjects]"
@@ -273,6 +275,7 @@ internal object MdBundle {
         val chapters = mutableListOf<BundleChapter>()
         val array = json.optJSONArray("chapters") ?: error("The manifest has no chapters")
         val seen = mutableSetOf<String>()
+        val chapterIds = mutableSetOf<String>()
         for (index in 0 until array.length()) {
             val entry = array.getJSONObject(index)
             val path = entry.optString("path")
@@ -281,12 +284,19 @@ internal object MdBundle {
                 "Chapter $index has no path"
             }
             require(seen.add(path)) { "Chapter $index repeats $path" }
+            val id = if (entry.has("chapter_id")) {
+                (entry.opt("chapter_id") as? String)?.takeIf { BUNDLE_ID.matches(it) && chapterIds.add(it) }
+                    ?: error("Chapter $index has an invalid or duplicate id")
+            } else {
+                null
+            }
             chapters += BundleChapter(
                 path = path,
                 html = html,
                 title = entry.optString("title"),
                 level = entry.optInt("level", 0),
                 order = entry.optInt("order", index),
+                archivedId = id,
             )
         }
         require(chapters.isNotEmpty()) { "The manifest has no chapters" }
@@ -334,6 +344,7 @@ internal object MdBundle {
     }
 
     private val MD_LINK = Regex("""md://([^\s"'#)]+)""")
+    val BUNDLE_ID = Regex("[A-Za-z0-9_-]{1,128}")
 
     /** What this build's renderer guarantees; recorded, not interpreted. */
     private const val RENDERER = "flexmark"
@@ -357,6 +368,7 @@ internal data class BundleChapter(
     val title: String,
     val level: Int,
     val order: Int,
+    val archivedId: String? = null,
 )
 
 /**

@@ -33,6 +33,17 @@ class ReadingPositionBackupTest {
         assertNull(matchBackedUpBookUrl("old", "Poems", "Blake", listOf(
             KnownBook("one", "Poems", "Blake"), KnownBook("two", "Poems", "Blake"),
         )))
-        assertEquals("new", matchBackedUpBookUrl("old", "Poems", " ", listOf(KnownBook("new", "poems", null))))
+        assertNull(matchBackedUpBookUrl("old", "Poems", " ", listOf(KnownBook("new", "poems", null))))
+    }
+
+    @Test
+    fun `Markdown metadata does not identify another Markdown book or an EPUB`() {
+        val known = listOf(
+            KnownBook("md:known", "Poems", "Blake"),
+            KnownBook("file:///poems.epub", "Poems", "Blake"),
+        )
+        assertNull(matchBackedUpBookUrl("md:other", "Poems", "Blake", known))
+        assertNull(matchBackedUpBookUrl("file:///source.epub", "Poems", "Blake", known.take(1)))
+        assertEquals("md:known", matchBackedUpBookUrl("md:known", null, null, known))
     }
 }

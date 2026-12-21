@@ -232,6 +232,17 @@ class RemoteAccountRepository(
 
     suspend fun current(): RemoteServer? = dao.get()
 
+    internal suspend fun applyRestoredLibraryFormat(profile: RemoteServer) {
+        val preferred = profile.preferredFormat ?: return
+        inTransaction {
+            val server = dao.get() ?: return@inTransaction
+            if (server.kind == profile.kind && server.username == profile.username &&
+                AccountBackup.listedUrl(server.baseUrl) == profile.baseUrl &&
+                server.catalogUrl?.let(AccountBackup::listedUrl) == profile.catalogUrl
+            ) dao.setPreferredFormat(server.id, preferred)
+        }
+    }
+
     /** Replaces the saved account offline, retiring even the same account's old agreements. */
     internal suspend fun restoreBackup(server: RemoteServer?) {
         if (server != null) {
@@ -249,8 +260,13 @@ class RemoteAccountRepository(
         changingAccount {
             inTransaction {
                 val previous = dao.get()
+                // An archive that carries no liseur-sync token must not turn
+                // this phone's paired account into one asking for a password:
+                // the pairing is this device's, and the archive says nothing
+                // about it either way.
+                val restored = server?.let { AccountBackup.keepingPairing(it, previous) }
                 retireForAccountSwitch()
-                if (server == null) dao.delete() else dao.upsert(server.copy(
+                if (restored == null) dao.delete() else dao.upsert(restored.copy(
                     catalogCursor = null,
                     catalogLocalDigest = null,
                     addedAt = nextConnectionStamp(previous?.addedAt ?: 0),

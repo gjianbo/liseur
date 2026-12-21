@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
@@ -217,6 +218,7 @@ data class ServerAccountUiState(
      * that to change a line of text.
      */
     val editingAddress: Boolean = false,
+    val hasRestoredMainLibrary: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -243,18 +245,23 @@ class ServerAccountViewModel(
 
     init {
         viewModelScope.launch {
-            combine(repository.server, kosyncAccount.peer) { server, peer ->
-                server to peer
-            }.collect { (server, peer) ->
-                _state.update { state ->
-                    state.copy(
-                        server = server,
-                        serverLoaded = true,
-                        kosync = peer,
-                    )
+            var offered: RemoteServer? = null
+            combine(repository.server, kosyncAccount.peer, appSettings.restoredMainLibrary, ::Triple)
+                .collect { (server, peer, profile) ->
+                    _state.update { state ->
+                        val current = state.copy(
+                            server = server,
+                            serverLoaded = true,
+                            kosync = peer,
+                            hasRestoredMainLibrary = server == null && profile != null,
+                        )
+                        if (profile != null && profile != offered && server == null && !state.connecting &&
+                            state.url.isBlank() && state.kosyncUrl.isBlank()
+                        ) current.withRestoredSetup(profile) else current
+                    }
+                    offered = profile
+                    recheckLocalNetwork(server, peer)
                 }
-                recheckLocalNetwork(server, peer)
-            }
         }
         viewModelScope.launch {
             downloads.storage.collect { use ->
@@ -556,6 +563,7 @@ class ServerAccountViewModel(
         }
         if (result is SetupResult.Success) {
             runCatching { reportConnection() }
+            finishRestoredSetup()
             fetchCatalogAndPositions()
             appSettings.setAccountLostToRestore(false)
         }
@@ -913,6 +921,7 @@ class ServerAccountViewModel(
         )
         if (result.connected) {
             runCatching { reportConnection() }
+            finishRestoredSetup()
             _state.update {
                 it.copy(
                     connecting = false,
@@ -942,6 +951,31 @@ class ServerAccountViewModel(
                 error = result.catalog?.toUiError(),
                 kosyncError = result.kosync?.toUiError(),
             )
+        }
+    }
+
+    private fun ServerAccountUiState.withRestoredSetup(profile: RemoteServer): ServerAccountUiState {
+        if (profile.kind == ServerKind.CUSTOM && profile.catalogUrl == null) {
+            return copy(kind = profile.kind, kosyncUrl = profile.baseUrl, kosyncUsername = profile.username.orEmpty())
+        }
+        val address = editableAddress(profile)
+        return copy(
+            kind = profile.kind,
+            url = address,
+            username = profile.username.orEmpty(),
+            startPath = startPathOf(address, profile.catalogUrl),
+        )
+    }
+
+    private suspend fun finishRestoredSetup() {
+        try {
+            val profile = appSettings.restoredMainLibrary.first() ?: return
+            repository.applyRestoredLibraryFormat(profile)
+            appSettings.setRestoredMainLibrary(null)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not finish restoring the library profile", e)
         }
     }
 

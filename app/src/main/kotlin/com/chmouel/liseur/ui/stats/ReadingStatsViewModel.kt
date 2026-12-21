@@ -82,7 +82,14 @@ sealed interface ReadingStatsUiState {
      * one the server cannot answer, such as all time, would otherwise
      * leave Retry asking the same question forever.
      */
-    data class Unavailable(val range: StatsRange) : ReadingStatsUiState
+    /**
+     * Why liseur-sync did not answer, in the words the client refused
+     * with, or null when nothing said. The reader who hosts the server
+     * is the one this is for: the sentence above it is the same whether
+     * the network was down, the token was refused or the reply was not
+     * accepted, and none of those asks for the same thing next.
+     */
+    data class Unavailable(val range: StatsRange, val reason: String? = null) : ReadingStatsUiState
     data class Ready(
         val stats: ReadingStats,
         val headline: StatsHeadline,
@@ -325,6 +332,28 @@ class ReadingStatsViewModel(
     /** The question the latest refresh gave up on, as [StatsWindow.asked]. */
     private val _failed = MutableStateFlow<StatsWindow?>(null)
 
+    /** What the client said when it gave up, shown beside the range chips. */
+    private val _failedReason = MutableStateFlow<String?>(null)
+
+    /**
+     * The reader asked for this device's own figures after liseur-sync
+     * would not answer.
+     *
+     * ADR-0060 keeps a server account's screen from quietly showing this
+     * device's smaller numbers in place of the ones it could not get, and
+     * that still holds: nothing appears unless the reader asks for it
+     * under the sentence that says the server did not answer. What the
+     * ADR could not foresee is a refusal they can neither read nor act
+     * on, which used to leave the whole screen dead.
+     */
+    // FORK(gjianbo/liseur): the reader's escape from a server that will not
+    // answer; see docs/UPSTREAM_EDITS.md, "Statistics says why, and can fall
+    // back on request".
+    private val _ownFigures = MutableStateFlow(false)
+
+    /** The question the latest refresh gave up on, with the reader's answer to it. */
+    private val failure = combine(_failed, _ownFigures) { window, own -> window to own }
+
     init {
         settings?.let { store ->
             viewModelScope.launch {
@@ -397,6 +426,19 @@ class ReadingStatsViewModel(
     }
 
     /**
+     * Stops waiting for liseur-sync and shows what this device counted.
+     *
+     * The figures then wear the "this device only" label they already
+     * wear when the app has no server account at all, so nothing can be
+     * mistaken for the account's answer. ADR-0060 keeps them from
+     * appearing on their own; it says nothing about a reader who has
+     * read the sentence above them and asked anyway.
+     */
+    fun showOwnFigures() {
+        _ownFigures.value = true
+    }
+
+    /**
      * Refreshes the server decoration whenever a statistics screen opens.
      *
      * The window moves to the present first, and before the check for a
@@ -429,6 +471,7 @@ class ReadingStatsViewModel(
         val token = ++generation
         refresh?.cancel()
         _failed.value = null
+        _failedReason.value = null
         val window = _window.value
         val source = snapshotSource ?: return fail(token, window)
         refresh = viewModelScope.launch {
@@ -436,10 +479,24 @@ class ReadingStatsViewModel(
                 val context = source.discover() ?: return@launch fail(token, window)
                 val at = now(context.capabilities.timezone)
                 val sessions = sessionDao.allOnce()
-                val result = source.read(
+                val offered = source.read(
                     context, sessions, window.range, at.toLocalDate(), window.weekStart,
                     at.toLocalTime(), requireCurrent = false,
-                ) ?: return@launch fail(token, window)
+                )
+                // A server that holds sittings under a device fingerprint
+                // this install no longer has cannot match anything rebuilt
+                // here, and no retry changes that. Its own figures are
+                // still the truth about the reader's reading, so they are
+                // asked for without this device's evidence rather than
+                // leaving the screen empty.
+                val result = offered ?: if (source.refusal.value?.contains(DEVICE_MISMATCH) == true) {
+                    source.read(
+                        context, sessions, window.range, at.toLocalDate(), window.weekStart,
+                        at.toLocalTime(), compare = false, requireCurrent = false, withEvidence = false,
+                    )
+                } else {
+                    null
+                } ?: return@launch fail(token, window)
                 if (resampleClock()) {
                     refreshServerInsights()
                     return@launch
@@ -502,6 +559,7 @@ class ReadingStatsViewModel(
     /** Records that [window] went unanswered, unless a newer question has replaced it. */
     private fun fail(token: Long, window: StatsWindow) {
         if (token == generation && _window.value.asked() == window.asked()) {
+            _failedReason.value = snapshotSource?.refusal?.value
             _failed.value = window.asked()
         }
     }
@@ -666,10 +724,11 @@ class ReadingStatsViewModel(
     val state: StateFlow<ReadingStatsUiState> = combine(
         local,
         _snapshot,
-        _failed,
+        failure,
         accounts,
         _weeklyGoalMinutes,
-    ) { local, answer, failed, account, weeklyGoalMinutes ->
+    ) { local, answer, failure, account, weeklyGoalMinutes ->
+        val (failed, ownFigures) = failure
 
         val window = local.window
         val serverOnly = account.serverOnly
@@ -695,9 +754,9 @@ class ReadingStatsViewModel(
                 startsAtFirstReading = window.range == StatsRange.ALL_TIME,
             )
         }
-        if (serverOnly && united == null) {
+        if (serverOnly && united == null && !ownFigures) {
             return@combine if (snapshot != null || failed == window.asked()) {
-                ReadingStatsUiState.Unavailable(window.range)
+                ReadingStatsUiState.Unavailable(window.range, _failedReason.value)
             } else {
                 ReadingStatsUiState.Loading
             }
@@ -862,6 +921,13 @@ class ReadingStatsViewModel(
         private const val COMPARISON_REFRESH_MS = 5 * 60_000L
         private const val STALE_ATTEMPTS = 3
         private const val CONSISTENCY_WINDOW_DAYS = 28
+
+        /**
+         * The server's name for "the sittings you sent are filed under a
+         * device I no longer tally as yours", which a rebuilt payload
+         * cannot argue with.
+         */
+        private const val DEVICE_MISMATCH = "candidate_payload_mismatch"
 
         private fun padConsistencyWindow(days: List<ReadingDay>, today: LocalDate): List<ReadingDay> {
             val byDate = days.associateBy { it.date }

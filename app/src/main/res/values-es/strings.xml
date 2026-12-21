@@ -1410,6 +1410,9 @@
     <string name="browse_add_failed">No se pudieron añadir estos libros. Vuelve a intentarlo.</string>
     <string name="browse_remove_failed">No se pudo quitar este catálogo.</string>
     <string name="browse_load_failed">No se pudo cargar este catálogo. Comprueba la conexión y vuelve a intentarlo.</string>
+    <string name="browse_health_sign_in">Necesita iniciar sesión</string>
+    <string name="browse_health_unreachable">No responde</string>
+    <string name="browse_saved_checked" formatted="true">Revisadas %1$d bibliotecas: %2$d responden, %3$d necesitan iniciar sesión, %4$d no responden.</string>
     <plurals name="browse_download_count">
         <item quantity="one">¿Descargar %1$d libro?</item>
         <item quantity="other">¿Descargar %1$d libros?</item>
@@ -1435,6 +1438,8 @@
     <string name="browse_free_catalog_connecting">Conectando…</string>
     <string name="browse_free_catalog_failed">No se pudo conectar con %1$s. Comprueba tu conexión e inténtalo de nuevo.</string>
     <string name="browse_form_intro">Los libros que añadas se descargan en este dispositivo. Las posiciones de lectura no se sincronizan con este catálogo.</string>
+    <string name="browse_reconnect_intro">Vuelve a conectarte al mismo servidor y a la misma cuenta. Se conservarán tu biblioteca guardada y tus libros.</string>
+    <string name="browse_reconnect_identity_mismatch">No se pudo verificar el inicio de sesión para el servidor y la cuenta guardados. No se hizo ningún cambio.</string>
     <string name="browse_catalog_options">Opciones de %1$s</string>
     <string name="browse_refresh">Actualizar</string>
     <string name="browse_section_collections">Colecciones</string>
@@ -2586,4 +2591,7 @@
     <string name="browse_name_help">Se muestra en la lista de bibliotecas. Dos recursos en un mismo servidor necesitan dos nombres.</string>
     <string name="browse_signed_in_as">Sesión iniciada como %1$s</string>
     <string name="browse_signed_in_anonymous">Sesión iniciada como invitado</string>
+    <string name="settings_backup_main_library_profile">La copia contiene la configuración de la biblioteca principal, pero no inicia sesión. Inicia sesión desde la conexión de la biblioteca.</string>
+    <string name="settings_backup_catalogs_restore_skipped">Catálogos omitidos por conflictos o ajustes no válidos: %1$d.</string>
+    <string name="settings_backup_annotations_skipped">Anotaciones que no se pudieron vincular: %1$d.</string>
 </resources>

@@ -1461,6 +1461,9 @@
     <string name="browse_add_failed">Could not add these books. Try again.</string>
     <string name="browse_remove_failed">Could not remove this catalog.</string>
     <string name="browse_load_failed">Could not load this catalog. Check your connection and try again.</string>
+    <string name="browse_health_sign_in">Needs a sign-in</string>
+    <string name="browse_health_unreachable">Not answering</string>
+    <string name="browse_saved_checked" formatted="true">Checked %1$d libraries: %2$d answered, %3$d need a sign-in, %4$d did not answer.</string>
     <plurals name="browse_download_count">
         <item quantity="one">Download %1$d book?</item>
         <item quantity="other">Download %1$d books?</item>
@@ -1487,6 +1490,8 @@
     <string name="browse_free_catalog_connecting">Connecting…</string>
     <string name="browse_free_catalog_failed">Could not reach %1$s. Check your connection and try again.</string>
     <string name="browse_form_intro">Books you add are downloaded to this device. Reading places are not synced with this catalog.</string>
+    <string name="browse_reconnect_intro">Reconnect to the same server and account. Your saved library and books stay in place.</string>
+    <string name="browse_reconnect_identity_mismatch">This sign-in could not be verified for the saved server and account. No changes were made.</string>
     <string name="browse_catalog_options">Options for %1$s</string>
     <string name="browse_refresh">Refresh</string>
     <string name="browse_section_collections">Collections</string>
@@ -2666,4 +2671,7 @@
     <string name="browse_name_help">Shown in the list of libraries. Two shares on one server need two names.</string>
     <string name="browse_signed_in_as">Signed in as %1$s</string>
     <string name="browse_signed_in_anonymous">Signed in as a guest</string>
+    <string name="settings_backup_main_library_profile">The backup contains main library settings, but does not sign you in. Open Library connection to sign in.</string>
+    <string name="settings_backup_catalogs_restore_skipped">Catalogs skipped because of a conflict or invalid settings: %1$d.</string>
+    <string name="settings_backup_annotations_skipped">Annotations that could not be attached: %1$d.</string>
 </resources>

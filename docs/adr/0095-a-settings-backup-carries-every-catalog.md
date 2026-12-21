@@ -30,14 +30,32 @@ Credentials split along a line the reader can act on:
 |---|---|---|
 | calibre-web, WebDAV, Custom | username and password | password, encrypted payload only |
 | Komga | API key | key, encrypted payload only |
-| liseur-sync | a device token minted for this phone | never |
+| liseur-sync | a device token minted for this phone, and the device id it was minted for | token and id, encrypted payload only |
 | BookOrbit | access and refresh tokens | unchanged from before |
 
 liseur-sync keeps no password: the one the reader types at pairing is traded
 for a device token and never stored (`ServerKind.signsWithStoredPassword` is
-false for it). Carrying that token would make two phones one device in the
-server's append-only log, and revoking it on either would break both, so the
-restored device pairs again — `liseurSyncNeedsPairing`, as before.
+false for it). The first cut of this ADR left that token behind, on the
+reasoning that two phones sharing a device id share one entry in the server's
+append-only log and revoking it on either breaks both. What that produced, in
+the field, was a library that came back from its own backup unusable: an
+account row with an address, a login name and nothing to sign in with, so the
+shelf answered every pull with "sign in to your book server again" and the
+settings card said *pair again* with no password to pair with.
+
+A device token is a credential like a password — it signs in, it is never shown
+again, and it is not recoverable once lost. So it travels, with the `accountId`
+that names the device it belongs to, and a restore is a working library. The
+cost is stated rather than hidden: two phones restored from one archive are one
+device to the server, and revoking the token on either ends both. A reader who
+wants two devices keeps using one backup per install, or re-pairs on the second
+— `liseurSyncNeedsPairing` still exists for the archives that predate this and
+for anyone who disconnects.
+
+Two places refuse to *lose* a pairing: `AccountBackup.keepingPairing` keeps the
+token this device already holds when the archive brings none for the same
+account, and `CatalogBackup.restore` does the same for a saved catalog, the
+mirror of the upgrade it already performed on a passwordless row.
 
 ## Decision
 
@@ -86,9 +104,15 @@ the list as a share to sign into, instead of vanishing.
 
 ## Consequences
 
-- A catalog restored from the plain list cannot reach its server until the
-  reader signs in again. It answers `RemoteCredentials.Anonymous` and lists
-  nothing, which is what an open share already does; no new screen was needed.
+- A plain backup also carries a `mainLibrary` setup profile. It prefills the
+  connection form and never replaces an active main account. Plain addresses
+  omit URL credentials and recognized credential query parameters.
+- A restored catalog can sign in again from its card without changing its row
+  id. Reconnection reprobes the original scope and checks the account identity
+  before applying the new credentials; an unverifiable identity is not adopted.
+- Credential-required catalog entries without readable credentials are omitted
+  from the protected payload and counted, with the plain profile retained.
+  Catalog id conflicts are reported without overwriting the destination row.
 - The archive no longer depends on the password for the shape of the shelf, only
   for reaching it.
 - `md_explain_answer` and the sync cursors stay out, as ADR 94 decided, and so

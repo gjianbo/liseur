@@ -176,35 +176,11 @@ fun decodeAnnotationBackup(json: String): BackupContents {
     return BackupContents.Readable(out)
 }
 
-/**
- * Which book on this device a backed-up book's marks belong to.
- *
- * A book from calibre-web is known by the same identity everywhere, so
- * it matches outright. A file added by hand is not: the same book copied
- * onto another phone sits at a different path, so it is matched by what
- * it is called instead. Nothing matching means the marks are for a book
- * that is not here — they are kept as they are, and come back into view
- * if that book ever arrives.
- */
+/** Matches a book's marks or keeps them at the archived URL. */
 fun matchBackedUpBook(
     backedUp: BackedUpBook,
     known: List<KnownBook>,
-): String {
-    if (known.any { it.bookId == backedUp.bookId }) return backedUp.bookId
-    val title = backedUp.title?.trim()?.lowercase() ?: return backedUp.bookId
-    val author = backedUp.author?.trim()?.lowercase()
-    val sameTitle = known.filter { it.title.trim().lowercase() == title }
-    return when {
-        sameTitle.isEmpty() -> backedUp.bookId
-        sameTitle.size == 1 -> sameTitle.single().bookId
-        // More than one book of that name: only an author settles it, and
-        // guessing between them would attach a stranger's marks to a book.
-        else -> sameTitle
-            .singleOrNull { it.author?.trim()?.lowercase() == author }
-            ?.bookId
-            ?: backedUp.bookId
-    }
-}
+): String = matchBackedUpBookUrl(backedUp.bookId, backedUp.title, backedUp.author, known) ?: backedUp.bookId
 
 private fun JSONObject.isInteger(key: String): Boolean =
     opt(key) is Int || opt(key) is Long

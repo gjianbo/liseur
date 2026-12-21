@@ -1473,7 +1473,7 @@ class SettingsBackupRepositoryTest {
 
     private fun companionBackup() = CompanionBackupRepository({ companionStore }, db.bookDao(), storeExists = { true })
 
-    private fun liseurSyncConnections() = JSONObject()
+    private fun liseurSyncConnections(withToken: Boolean = false) = JSONObject()
         .put("version", 1)
         .put(
             "account",
@@ -1493,7 +1493,7 @@ class SettingsBackupRepositoryTest {
                     positionSyncedAt = null,
                     syncToken = null,
                 ),
-            ),
+            ).also { if (withToken) it.put("liseurToken", "device-token") },
         )
         .put("kosync", JSONObject.NULL)
         .put("keys", JSONObject())
@@ -1624,6 +1624,66 @@ class SettingsBackupRepositoryTest {
         assertTrue(preview.preview.includesConnections)
         assertEquals(
             SettingsBackupRestoreResult.Restored(0, 0, 0, liseurSyncNeedsPairing = true),
+            repository.restore(preview.archiveId, "backup password".toCharArray()),
+        )
+    }
+
+    @Test
+    fun `a liseur sync backup that carries its device token needs no new pairing`() = runTest {
+        val app = AppSettingsRepository(store("token-pairing-app.preferences_pb"))
+        val reader = ReaderPreferencesRepository(store("token-pairing-reader.preferences_pb"))
+        val repository = SettingsBackupRepository(
+            context,
+            app,
+            reader,
+            UserFontRepository(context, this, loadCheck = { true }),
+            AnnotationBackupRepository(context, db.annotationDao(), db.bookDao(), requested::add),
+            ReadingPositionBackupRepository(db.readingProgressDao(), db.bookDao(), requested::add),
+            companionBackup(),
+            exportConnections = { liseurSyncConnections(withToken = true) },
+            prepareConnectionRestore = { _, _ -> suspend {} },
+        )
+        val uri = Uri.fromFile(File(folder.root, "token-pairing.zip"))
+
+        assertEquals(
+            SettingsBackupExportResult.Exported(0, 0, liseurSyncNeedsPairing = false),
+            repository.exportTo(uri, "backup password".toCharArray()),
+        )
+        val preview = repository.inspect(uri) as SettingsBackupInspection.Ready
+        assertTrue(preview.preview.includesConnections)
+        assertEquals(
+            SettingsBackupRestoreResult.Restored(0, 0, 0, liseurSyncNeedsPairing = false),
+            repository.restore(preview.archiveId, "backup password".toCharArray()),
+        )
+    }
+
+    @Test
+    fun `a restore that keeps this device's pairing does not report one missing`() = runTest {
+        val app = AppSettingsRepository(store("kept-pairing-app.preferences_pb"))
+        val reader = ReaderPreferencesRepository(store("kept-pairing-reader.preferences_pb"))
+        val repository = SettingsBackupRepository(
+            context,
+            app,
+            reader,
+            UserFontRepository(context, this, loadCheck = { true }),
+            AnnotationBackupRepository(context, db.annotationDao(), db.bookDao(), requested::add),
+            ReadingPositionBackupRepository(db.readingProgressDao(), db.bookDao(), requested::add),
+            companionBackup(),
+            exportConnections = { liseurSyncConnections() },
+            prepareConnectionRestore = { _, _ -> suspend {} },
+            accountNeedsPairing = { false },
+        )
+        val uri = Uri.fromFile(File(folder.root, "kept-pairing.zip"))
+
+        // The archive has no token to offer, so it is right to say one was not carried.
+        assertEquals(
+            SettingsBackupExportResult.Exported(0, 0, liseurSyncNeedsPairing = true),
+            repository.exportTo(uri, "backup password".toCharArray()),
+        )
+        val preview = repository.inspect(uri) as SettingsBackupInspection.Ready
+        // But the device is still paired afterwards, so the restore must not ask again.
+        assertEquals(
+            SettingsBackupRestoreResult.Restored(0, 0, 0, liseurSyncNeedsPairing = false),
             repository.restore(preview.archiveId, "backup password".toCharArray()),
         )
     }
@@ -1849,7 +1909,7 @@ class SettingsBackupRepositoryTest {
         db.bookDao().deleteByUrls(listOf("calibre:2"))
         db.bookDao().upsert(
             Book(
-                url = "file:///different/book2.epub",
+                url = Uri.fromFile(epub2).toString(),
                 title = "Book Two",
                 author = "Author Two",
                 coverPath = null,
@@ -2443,6 +2503,48 @@ class SettingsBackupRepositoryTest {
         val inspection = repository.inspect(uri) as SettingsBackupInspection.Ready
         assertEquals(1, inspection.preview.metadataBookCount)
         assertTrue(repository.restore(inspection.archiveId) is SettingsBackupRestoreResult.Restored)
+    }
+
+    @Test
+    fun `cover entries do not consume the allocation for archive book files`() = runTest {
+        val covers = folder.newFolder("many-backup-covers")
+        val overrides = BookMetadataOverrideRepository(
+            bookDao = db.bookDao(),
+            overrideDao = db.bookMetadataOverrideDao(),
+            coversDir = covers,
+            inTransaction = { block -> db.withTransaction { block() } },
+            encodeCoverJpeg = { it },
+        )
+        val count = 2_042
+        db.withTransaction {
+            repeat(count) { index ->
+                val url = "cover-book-$index"
+                db.bookDao().upsert(
+                    Book(url = url, title = url, author = null, coverPath = null, source = null,
+                        addedAt = 1, lastOpenedAt = null),
+                )
+                val cover = File(covers, "$index.jpg").apply { writeText(url) }
+                val digest = MessageDigest.getInstance("SHA-256").digest(cover.readBytes())
+                    .joinToString("") { "%02x".format(it) }
+                db.bookDao().setCoverOverride(url, cover.path, digest)
+            }
+        }
+        val repository = SettingsBackupRepository(
+            context,
+            AppSettingsRepository(store("many-covers-app.preferences_pb")),
+            ReaderPreferencesRepository(store("many-covers-reader.preferences_pb")),
+            UserFontRepository(context, this, loadCheck = { true }),
+            AnnotationBackupRepository(context, db.annotationDao(), db.bookDao()),
+            ReadingPositionBackupRepository(db.readingProgressDao(), db.bookDao()),
+            companionBackup(),
+            metadataOverrides = BookMetadataOverrideBackupRepository(db.bookDao(), overrides),
+        )
+        val uri = Uri.fromFile(File(folder.root, "many-covers.zip"))
+
+        assertTrue(repository.exportTo(uri) is SettingsBackupExportResult.Exported)
+        val ready = repository.inspect(uri) as SettingsBackupInspection.Ready
+        assertEquals(count, ready.preview.metadataBookCount)
+        repository.discardInspection(ready.archiveId)
     }
 
     @Test

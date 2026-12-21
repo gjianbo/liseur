@@ -206,7 +206,7 @@ class AnnotationBackupTest {
     }
 
     @Test
-    fun `the same file added by hand on two phones is matched by name`() {
+    fun `the same file added by hand on two phones is matched by title and author`() {
         val backedUp = BackedUpBook("file:///phone-one/a.epub", "A Book", "An Author", emptyList())
         val known = listOf(KnownBook("file:///phone-two/b.epub", "a book", "an author"))
         assertEquals("file:///phone-two/b.epub", matchBackedUpBook(backedUp, known))
@@ -230,6 +230,18 @@ class AnnotationBackupTest {
             KnownBook("file:///poems-blake.epub", "Poems", "Blake"),
         )
         assertEquals("file:///elsewhere.epub", matchBackedUpBook(backedUp, known))
+    }
+
+    @Test
+    fun `one namesake cannot claim marks without a matching author and format`() {
+        val backup = BackedUpBook("file:///elsewhere.epub", "Poems", "Blake", listOf(full))
+        val otherAuthor = KnownBook("file:///poems.epub", "Poems", "Keats")
+        val unknownAuthor = KnownBook("file:///poems.epub", "Poems", null)
+        val markdown = KnownBook("md:poems", "Poems", "Blake")
+        assertEquals(backup.bookId, matchBackedUpBook(backup, listOf(otherAuthor)))
+        assertEquals(backup.bookId, matchBackedUpBook(backup.copy(author = null), listOf(unknownAuthor)))
+        assertEquals(backup.bookId, matchBackedUpBook(backup, listOf(markdown)))
+        assertEquals(0, previewBackupMatch(BackupContents.Readable(listOf(backup)), listOf(otherAuthor)).matchedBooks)
     }
 
     @Test

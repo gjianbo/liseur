@@ -1,5 +1,10 @@
 package com.chmouel.liseur.data.settings
 
+import com.chmouel.liseur.data.db.RemoteServer
+import com.chmouel.liseur.data.remote.AccountBackup
+import kotlinx.coroutines.flow.distinctUntilChanged
+import org.json.JSONException
+
 import android.content.Context
 import android.content.pm.ActivityInfo
 import androidx.datastore.core.DataStore
@@ -647,6 +652,7 @@ class AppSettingsRepository(
         val DICTIONARY_BASE_URL = stringPreferencesKey("dictionary_base_url")
         val DICTIONARY_ALT_LANGUAGE = stringPreferencesKey(DICTIONARY_ALT_LANGUAGE_NAME)
         val ACCOUNT_LOST = booleanPreferencesKey("calibre_account_lost_to_restore")
+        val RESTORED_MAIN_LIBRARY = stringPreferencesKey("restored_main_library")
         val UPLOAD_POLICY = stringPreferencesKey("upload_policy")
         val CLEAR_TRANSLATIONS_ON_FINISH = booleanPreferencesKey("clear_translations_on_finish")
         val STATS_RANGE = stringPreferencesKey("stats_range")
@@ -728,6 +734,25 @@ class AppSettingsRepository(
 
     suspend fun setAccountLostToRestore(lost: Boolean) {
         store.edit { it[Keys.ACCOUNT_LOST] = lost }
+    }
+
+    internal val restoredMainLibrary: Flow<RemoteServer?> = store.data.map { it[Keys.RESTORED_MAIN_LIBRARY] }
+        .distinctUntilChanged().map { value ->
+            if (value == null) null else try {
+                AccountBackup.decodeListedMain(JSONObject(value))
+            } catch (_: JSONException) {
+                null
+            }
+        }
+
+    internal suspend fun setRestoredMainLibrary(profile: RemoteServer?) {
+        store.edit {
+            if (profile == null) {
+                it.remove(Keys.RESTORED_MAIN_LIBRARY)
+            } else {
+                it[Keys.RESTORED_MAIN_LIBRARY] = AccountBackup.encodeListedCatalog(profile).toString()
+            }
+        }
     }
 
     val settings: Flow<AppSettings> = store.data.map { p ->

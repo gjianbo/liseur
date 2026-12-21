@@ -140,6 +140,11 @@ import java.io.IOException
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.pager.rememberPagerState
@@ -154,9 +159,6 @@ import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
-import androidx.navigation3.ui.defaultPopTransitionSpec
-import androidx.navigation3.ui.defaultPredictivePopTransitionSpec
-import androidx.navigation3.ui.defaultTransitionSpec
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import com.chmouel.liseur.ui.navigation.LaunchStack
@@ -337,6 +339,37 @@ class MainActivity : ComponentActivity() {
 
 private const val SOURCE_URL = "https://github.com/chmouel/liseur"
 private const val SPONSOR_URL = "https://github.com/sponsors/chmouel"
+
+/**
+ * How long a screen change takes, and how far a page shrinks while it
+ * does.
+ *
+ * One pair of numbers for entering, for Back and for the Back gesture,
+ * because navigation3 ships two different answers: a plain pop fades
+ * for 700ms with no movement at all, while its predictive pop scales
+ * the page away to 0.7. The same screen therefore left two ways
+ * depending on whether the reader tapped the arrow or swiped, and the
+ * plain fade read as the page vanishing in one step. Both now shrink
+ * the page slightly as it goes, which is the gesture's own motion, at a
+ * speed that does not make a tap feel slow.
+ */
+private const val SCREEN_TRANSITION_MS = 220
+private const val SCREEN_LEAVE_SCALE = 0.96f
+
+/** The screen underneath comes forward as the one above it goes. */
+private fun screenEnter(): ContentTransform =
+    (fadeIn(tween(SCREEN_TRANSITION_MS)) +
+        scaleIn(initialScale = SCREEN_LEAVE_SCALE, animationSpec = tween(SCREEN_TRANSITION_MS))
+        ) togetherWith fadeOut(tween(SCREEN_TRANSITION_MS))
+
+/** The screen on top shrinks where it stood and fades, tapped or swiped. */
+private fun screenLeave(): ContentTransform =
+    (fadeIn(tween(SCREEN_TRANSITION_MS)) +
+        scaleIn(initialScale = SCREEN_LEAVE_SCALE, animationSpec = tween(SCREEN_TRANSITION_MS))
+        ) togetherWith
+        (fadeOut(tween(SCREEN_TRANSITION_MS)) +
+            scaleOut(targetScale = SCREEN_LEAVE_SCALE, animationSpec = tween(SCREEN_TRANSITION_MS))
+            )
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -676,20 +709,22 @@ private fun LiseurApp(
         ),
         // E-paper repaints every frame of an animation; screens there
         // change in one step, as they always have.
+        // FORK(gjianbo/liseur): one motion for entering, Back and the Back
+        // gesture; see docs/UPSTREAM_EDITS.md, "One transition for every screen".
         transitionSpec = if (eInk) {
             { NoTransition }
         } else {
-            defaultTransitionSpec()
+            { screenEnter() }
         },
         popTransitionSpec = if (eInk) {
             { NoTransition }
         } else {
-            defaultPopTransitionSpec()
+            { screenLeave() }
         },
         predictivePopTransitionSpec = if (eInk) {
             { _ -> NoTransition }
         } else {
-            defaultPredictivePopTransitionSpec()
+            { _, _ -> screenLeave() }
         },
         entryProvider = { route ->
             val below = backStack.getOrNull(backStack.indexOf(route) - 1)
@@ -858,6 +893,7 @@ private fun LiseurApp(
                                             onSelectRange = model::selectRange,
                                             onSetWeeklyGoalMinutes = model::setWeeklyGoalMinutes,
                                             onRetry = model::refreshServerInsights,
+                                            onShowOwnFigures = model::showOwnFigures,
                                             bottomBarSpace = mainTabBarSpace(),
                                         )
                                     }
@@ -993,6 +1029,7 @@ private fun LiseurApp(
                             onSelectRange = model::selectRange,
                             onSetWeeklyGoalMinutes = model::setWeeklyGoalMinutes,
                             onRetry = model::refreshServerInsights,
+                            onShowOwnFigures = model::showOwnFigures,
                             bottomBarSpace = if (shownTab != null) mainTabBarSpace() else 0.dp,
                         )
                     }

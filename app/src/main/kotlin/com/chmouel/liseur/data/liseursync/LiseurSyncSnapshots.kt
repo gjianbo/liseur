@@ -27,6 +27,9 @@ import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
@@ -57,6 +60,24 @@ class LiseurSyncSnapshots(
     private val deviceKey: suspend () -> String,
     private val http: LiseurSyncHttp = LiseurSyncHttp(),
 ) {
+    // FORK(gjianbo/liseur): the refusal reason, for the screen that shows it;
+    // see docs/UPSTREAM_EDITS.md, "Statistics says why, and can fall back on
+    // request".
+    private val _refusal = MutableStateFlow<String?>(null)
+
+    /**
+     * Why the last attempt produced nothing, for the screen that has to
+     * say so.
+     *
+     * The statistics screen shows one sentence whether the account was
+     * unreachable, refused the request, or answered something this
+     * client could not accept, which leaves a reader who hosts the
+     * server themselves with nothing to act on. The same reasons that
+     * go to the log are published here so the screen can name the one
+     * that applies. Null while an attempt is in flight.
+     */
+    val refusal: StateFlow<String?> = _refusal.asStateFlow()
+
     /** Duration support is available to sync-only tokens, unlike dashboard insights. */
     suspend fun supportsMeasuredSessions(): Boolean = optional {
         val account = serverDao.get()?.takeIf { it.kind == ServerKind.LISEUR_SYNC } ?: return@optional false
@@ -70,6 +91,7 @@ class LiseurSyncSnapshots(
     } == true
 
     suspend fun discover(): StatisticsContext? = optional {
+        _refusal.value = null
         val account = serverDao.get()?.takeIf { it.kind == ServerKind.LISEUR_SYNC } ?: return@optional null
         val credentials = account.credentials
             ?: return@optional refuse("the account has no key to ask with")
@@ -102,8 +124,23 @@ class LiseurSyncSnapshots(
         // The dashboard asks again when the reading moved under a reply,
         // so it takes the reply and judges it itself; see [movedOn].
         requireCurrent: Boolean = true,
+        /**
+         * Whether to offer this device's sittings as evidence.
+         *
+         * False asks the server what it already holds and nothing else.
+         * It is the way back from `candidate_payload_mismatch`: that
+         * refusal means the server has sittings filed under a device
+         * fingerprint this app no longer has — an install whose data was
+         * replaced — and no rebuild from here can match them. The
+         * figures the server holds are still true, and they are the
+         * answer the reader asked for, so they are asked for plainly
+         * rather than the screen staying empty. This device then counts
+         * what it has read since by uploading it, as it always has.
+         */
+        withEvidence: Boolean = true,
     ): CompleteStatsSnapshot? = withContext(Dispatchers.Default) {
         optional {
+            _refusal.value = null
             val account = context.account
             val capabilities = context.capabilities
             if (!sameAccount(account)) return@optional null
@@ -178,17 +215,30 @@ class LiseurSyncSnapshots(
                     } else {
                         val alias = aliasByUrl[session.bookUrl] ?: continue
                         SessionUploads.toJson(session, key, alias.workId, alias.editionSha)?.toString()
-                            ?: return null
+                            ?: return refuse(
+                                "candidate session #${session.id}: its evidence cannot be rebuilt " +
+                                    "from the row (book ${session.bookUrl})",
+                            )
                     }
                     val device = transmission?.deviceId ?: account.accountId.orEmpty()
-                    if (device.isEmpty()) return null
+                    if (device.isEmpty()) {
+                        return refuse("candidate session #${session.id}: no device to count it under")
+                    }
                     candidateBytes += payload.toByteArray(Charsets.UTF_8).size
                     if (result.length() >= capabilities.maxCandidates ||
                         candidateBytes > capabilities.maxBodyBytes
-                    ) return null
+                    ) return refuse(
+                        "candidate session #${session.id}: evidence reaches " +
+                            "${result.length() + 1} candidates and $candidateBytes bytes " +
+                            "(max ${capabilities.maxCandidates} / ${capabilities.maxBodyBytes})",
+                    )
                     val json = JSONObject(payload)
                     val work = json.getString("work_id")
-                    if (workByUrl[session.bookUrl] != work) return null
+                    if (workByUrl[session.bookUrl] != work) return refuse(
+                        "candidate session #${session.id}: stored work_id $work does not match " +
+                            "this book's name ${workByUrl[session.bookUrl] ?: "(none)"} " +
+                            "(${session.bookUrl})",
+                    )
                     candidateWorks += work
                     result.put(json.put("device_id", device))
                 }
@@ -199,9 +249,17 @@ class LiseurSyncSnapshots(
                 comparison = null
                 proof = candidatesFor(null)
             }
-            var candidates = proof
-                ?: return@optional refuse("could not prepare complete snapshot evidence")
-            val firstLocalDay = days.firstOrNull()
+            var candidates = if (withEvidence) {
+                proof ?: return@optional refuse("could not prepare complete snapshot evidence")
+            } else {
+                // Nothing of this device's is offered, so nothing of it
+                // can be disputed: the server answers about its own
+                // sittings alone.
+                comparison = null
+                Candidates(JSONArray(), emptySet(), emptySet(), emptySet())
+            }
+            val claimedDays = if (withEvidence) days else emptySet<LocalDate>()
+            val firstLocalDay = claimedDays.firstOrNull()
             val initialFrom = maxOf(
                 from ?: firstLocalDay ?: today,
                 today.minusDays(capabilities.maxCalendarDays.toLong() - 1),
@@ -224,7 +282,7 @@ class LiseurSyncSnapshots(
                     })
                 }
                 put("candidates", candidates.json)
-                put("local_active_days", JSONArray(days.map(LocalDate::toString)))
+                put("local_active_days", JSONArray(claimedDays.map(LocalDate::toString)))
             }
             var body = requestBody().apply {
                 put("calendar_from", initialFrom.toString())
@@ -357,6 +415,7 @@ class LiseurSyncSnapshots(
      */
     private fun <T> refuse(reason: String): T? {
         Log.i(TAG, "Statistics count this device alone: $reason")
+        _refusal.value = reason
         return null
     }
 
@@ -563,12 +622,19 @@ class LiseurSyncSnapshots(
         block()
     } catch (e: IOException) {
         Log.i(TAG, "No complete statistics snapshot", e)
+        _refusal.value = if (e is RemoteHttpFailure) {
+            "the server answered ${e.reason}"
+        } else {
+            "no answer from the server (${e.javaClass.simpleName}: ${e.message.orEmpty()})"
+        }
         null
     } catch (e: JSONException) {
         Log.i(TAG, "Malformed statistics snapshot", e)
+        _refusal.value = "the server's reply could not be read (${e.message.orEmpty()})"
         null
     } catch (e: DateTimeException) {
         Log.i(TAG, "Invalid statistics date or timezone", e)
+        _refusal.value = "the server named an impossible date or timezone (${e.message.orEmpty()})"
         null
     }
 

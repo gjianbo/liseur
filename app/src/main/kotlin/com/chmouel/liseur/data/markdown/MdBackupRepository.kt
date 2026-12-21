@@ -1,6 +1,7 @@
 package com.chmouel.liseur.data.markdown
 
 import android.util.Log
+import androidx.room.withTransaction
 import com.chmouel.liseur.data.library.BookBackupCandidate
 import com.chmouel.liseur.data.library.PreparedBookEntry
 import com.chmouel.liseur.data.library.PreparedBooksResult
@@ -14,7 +15,6 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -26,27 +26,17 @@ data class MdRestoreOutcome(
     val imported: Int = 0,
     val alreadyPresent: Int = 0,
     val failures: Int = 0,
+    val chapterAliases: Map<String, Map<String, String>> = emptyMap(),
 )
 
-/**
- * Markdown books inside the settings backup.
- *
- * A Markdown book is not a file the phone can hand over: it is rows in
- * `mdbooks.db` plus a source tree. What travels is the bundle `MdBundleExporter`
- * already writes for an upload, and what comes back is `MdImporter.importBundle`,
- * which recognises a book it already holds by the source fingerprint and keeps
- * its id — so the marks and the place that came out of `annotations.json` and
- * `md_positions.json` still point at the same chapter.
- *
- * Nothing here invents a second format. A backup that cannot be uploaded is a
- * backup whose reader and exporter disagree, which is how a restore quietly
- * returns a book that will not open.
- */
+/** Packs Markdown books and exact reading positions into the settings backup. */
 class MdBackupRepository(
     private val db: MdDatabase,
     private val exporter: MdBundleExporter,
     private val importer: MdImporter,
+    projectPosition: suspend (String) -> Unit = {},
 ) {
+    private val mProjectPosition = projectPosition
 
     /** Every Markdown book, offered beside the EPUBs in the same list. */
     suspend fun candidates(): List<BookBackupCandidate> = withContext(Dispatchers.IO) {
@@ -99,7 +89,7 @@ class MdBackupRepository(
 
         for ((index, book) in selected.withIndex()) {
             currentCoroutineContext().ensureActive()
-            val output = when (val result = exporter.export(book.bookId)) {
+            val output = when (val result = exporter.exportForBackup(book.bookId)) {
                 is MdBundleExporter.Result.Ok -> result.output
                 is MdBundleExporter.Result.Fail -> {
                     Log.i(TAG, "The bundle for ${book.bookId} could not be written: ${result.reason}")
@@ -160,7 +150,7 @@ class MdBackupRepository(
             currentCoroutineContext().ensureActive()
             if (!written.add(record.sha256)) continue
             val bookId = record.bookId.removePrefix(MdShelfBridge.URL_PREFIX)
-            val output = when (val result = exporter.export(bookId)) {
+            val output = when (val result = exporter.exportForBackup(bookId)) {
                 is MdBundleExporter.Result.Ok -> result.output
                 is MdBundleExporter.Result.Fail -> throw IOException("Bundle missing for ${record.bookId}")
             }
@@ -203,13 +193,7 @@ class MdBackupRepository(
         BookRestorePlan(matched, missing)
     }
 
-    /**
-     * Imports the archived bundles.
-     *
-     * The importer keeps a book's id when the fingerprint says it is a book
-     * this device already rendered, so the aliases are usually the identity
-     * map; they exist for the case where it is not.
-     */
+    /** Restores archived books and maps archived chapter ids onto retained local chapters. */
     suspend fun restore(
         files: List<BackedUpBookFile>,
         stagedFiles: Map<String, File>,
@@ -218,19 +202,28 @@ class MdBackupRepository(
         var alreadyPresent = 0
         var failures = 0
         val aliases = LinkedHashMap<String, String>()
-        // Presence is read before the import, not from the id it returns: a book
-        // this device already holds keeps its id, so comparing ids afterwards
-        // would call every restore a duplicate.
+        val chapterAliases = LinkedHashMap<String, Map<String, String>>()
+        val markdownFiles = files.filter { it.kind == BookFileKind.MARKDOWN }
+        val reservedIds = markdownFiles.mapTo(mutableSetOf()) { it.bookId.removePrefix(MdShelfBridge.URL_PREFIX) }
         val held = db.books().list().mapTo(mutableSetOf()) { it.bookId }
-        for (record in files) {
-            if (record.kind != BookFileKind.MARKDOWN) continue
+        for (record in markdownFiles) {
             currentCoroutineContext().ensureActive()
-            // The archive stages only the entries a restore is missing, so a
-            // book this device already holds arrives with no file at all. That
-            // is "already here", not a failure — the same split the EPUB side
-            // makes by walking its plan's missing list rather than the records.
-            if (record.bookId.removePrefix(MdShelfBridge.URL_PREFIX) in held) {
+            val bookId = record.bookId.removePrefix(MdShelfBridge.URL_PREFIX)
+            if (bookId == record.bookId || !MdBundle.BUNDLE_ID.matches(bookId)) {
+                failures++
+                continue
+            }
+            if (bookId in held) {
+                importer.registerRestoredBook(bookId)
                 aliases[record.bookId] = record.bookId
+                val chapters = db.chapters().list(bookId)
+                val ids = chapters.mapTo(mutableSetOf()) { it.chapterId }
+                chapterAliases[record.bookId] = buildMap {
+                    for (chapter in chapters) {
+                        val derivedId = MdImporter.chapterId(bookId, chapter.ident)
+                        if (derivedId !in ids) put(derivedId, chapter.chapterId)
+                    }
+                }
                 alreadyPresent++
                 continue
             }
@@ -239,15 +232,12 @@ class MdBackupRepository(
                 failures++
                 continue
             }
-            when (val result = importer.importBundle(staged)) {
+            when (val result = importer.restoreBundle(staged, bookId, reservedIds)) {
                 is MdImporter.Result.Ok -> {
                     aliases[record.bookId] = MdShelfBridge.urlFor(result.bookId)
-                    if (result.bookId in held) {
-                        alreadyPresent++
-                    } else {
-                        imported++
-                        held += result.bookId
-                    }
+                    chapterAliases[record.bookId] = result.chapterAliases
+                    if (result.alreadyPresent) alreadyPresent++ else imported++
+                    reservedIds += result.bookId
                 }
                 is MdImporter.Result.Fail -> {
                     Log.i(TAG, "Could not restore ${record.bookId}: ${result.reason}")
@@ -255,7 +245,7 @@ class MdBackupRepository(
                 }
             }
         }
-        MdRestoreOutcome(aliases, imported, alreadyPresent, failures)
+        MdRestoreOutcome(aliases, imported, alreadyPresent, failures, chapterAliases)
     }
 
     /** Every Markdown book's place, for `md_positions.json`. */
@@ -284,25 +274,43 @@ class MdBackupRepository(
     suspend fun restorePositions(
         positions: List<BackedUpMdPosition>,
         aliases: Map<String, String> = emptyMap(),
+        chapterAliases: Map<String, Map<String, String>> = emptyMap(),
     ): Int = withContext(Dispatchers.IO) {
         var restored = 0
         for (position in positions) {
             currentCoroutineContext().ensureActive()
-            val url = aliases[MdShelfBridge.urlFor(position.bookId)] ?: MdShelfBridge.urlFor(position.bookId)
+            val sourceUrl = MdShelfBridge.urlFor(position.bookId)
+            val url = aliases[sourceUrl] ?: sourceUrl
             if (!MdShelfBridge.isMarkdownUrl(url)) continue
             val bookId = url.removePrefix(MdShelfBridge.URL_PREFIX)
-            // The chapter rows came with the bundle, so a book that is here has
-            // the chapter; one that is not has nowhere to put a place. A place
-            // whose chapter id belongs to another book is a place from a version
-            // of the book this device does not have, and moving it would put the
-            // reader in the wrong passage.
-            if (db.chapters().get(position.chapterId)?.bookId != bookId) continue
-            val existing = db.progress().get(bookId)
-            if (existing != null && existing.updatedAt >= position.updatedAt) continue
+            val chapterId = chapterAliases[sourceUrl]?.get(position.chapterId) ?: position.chapterId
+            when (restorePosition(position, bookId, chapterId)) {
+                PositionRestore.RESTORED -> {
+                    mProjectPosition(bookId)
+                    restored++
+                }
+                PositionRestore.KEPT -> mProjectPosition(bookId)
+                PositionRestore.UNAVAILABLE -> Unit
+            }
+        }
+        restored
+    }
+
+    private enum class PositionRestore { RESTORED, KEPT, UNAVAILABLE }
+
+    private suspend fun restorePosition(
+        position: BackedUpMdPosition,
+        bookId: String,
+        chapterId: String,
+    ): PositionRestore = db.withTransaction {
+        val existing = db.progress().get(bookId)
+        if (db.chapters().get(chapterId)?.bookId == bookId &&
+            (existing == null || existing.updatedAt < position.updatedAt)
+        ) {
             db.progress().upsert(
                 MdProgress(
                     bookId = bookId,
-                    chapterId = position.chapterId,
+                    chapterId = chapterId,
                     anchor = position.anchor,
                     updatedAt = position.updatedAt,
                     selector = position.selector,
@@ -311,9 +319,12 @@ class MdBackupRepository(
                     quoteAfter = position.quoteAfter,
                 ),
             )
-            restored++
+            PositionRestore.RESTORED
+        } else if (existing != null && db.chapters().get(existing.chapterId)?.bookId == bookId) {
+            PositionRestore.KEPT
+        } else {
+            PositionRestore.UNAVAILABLE
         }
-        restored
     }
 
     private fun treeBytes(root: File): Long? {

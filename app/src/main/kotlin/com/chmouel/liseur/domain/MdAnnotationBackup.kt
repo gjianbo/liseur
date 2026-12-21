@@ -1,5 +1,6 @@
 package com.chmouel.liseur.domain
 
+import com.chmouel.liseur.data.db.AnnotationKind
 import com.chmouel.liseur.data.db.BookAnnotation
 import com.chmouel.liseur.data.markdown.MdAnchorRef
 import com.chmouel.liseur.data.markdown.MdBookmark
@@ -82,6 +83,7 @@ fun MdBookmark.toBackupAnnotation(): BookAnnotation = BookAnnotation(
 
 /** The note [this] describes, or null when it cannot be placed in a chapter. */
 fun BookAnnotation.toMdNote(): MdNote? {
+    if (kind != AnnotationKind.NOTE.name && kind != AnnotationKind.HIGHLIGHT.name) return null
     val placed = placement() ?: return null
     return MdNote(
         noteId = id,
@@ -105,6 +107,7 @@ fun BookAnnotation.toMdNote(): MdNote? {
 
 /** The ribbon [this] describes, or null when it cannot be placed in a chapter. */
 fun BookAnnotation.toMdBookmark(): MdBookmark? {
+    if (kind != AnnotationKind.BOOKMARK.name) return null
     val placed = placement() ?: return null
     return MdBookmark(
         bookId = placed.bookId,
@@ -118,6 +121,8 @@ fun BookAnnotation.toMdBookmark(): MdBookmark? {
         quoteAfter = placed.ref?.after,
     )
 }
+
+internal fun BookAnnotation.mdBackupChapterId(): String? = placement()?.chapterId
 
 private const val BOOKMARK = "BOOKMARK"
 

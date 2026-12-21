@@ -9,6 +9,7 @@ import com.chmouel.liseur.data.calibre.CredentialCipher
 import com.chmouel.liseur.data.db.KosyncPeer
 import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.db.RemoteServer
+import com.chmouel.liseur.data.remote.AccountBackup
 import com.chmouel.liseur.data.db.SyncPeerState
 import com.chmouel.liseur.data.kosync.KosyncAccountRepository
 import com.chmouel.liseur.data.remote.RemoteAccountRepository
@@ -73,6 +74,13 @@ class ConnectionBackupRepositoryTest {
                 liseurTokenCipher = RemoteServer.seal("device-token"), liseurAccountId = "user",
                 syncCursorSeq = 80, annotationCursorSeq = 70)
             db.remoteServerDao().upsert(source)
+            val listedMain = checkNotNull(repository.listedMainLibrary())
+            assertFalse(listedMain.toString().contains("device-token"))
+            assertTrue(listedMain.isNull("accountId"))
+            assertEquals("user", listedMain.getString("liseurAccountId"))
+            val profile = checkNotNull(AccountBackup.decodeListedMain(listedMain))
+            assertFalse(repository.restoreListedMainLibrary(profile))
+            assertEquals(source, account.current())
             val pairing = KosyncPeer(baseUrl = "https://sync.example", username = "reader",
                 keyCipher = KosyncPeer.seal("a".repeat(32)), addedAt = 10, positionSyncedAt = 90)
             db.kosyncPeerDao().upsert(pairing)
@@ -81,8 +89,11 @@ class ConnectionBackupRepositoryTest {
             val values = app.backupValues()
             val payload = repository.export()
             val backedUpAccount = payload.getJSONObject("account")
-            assertTrue(backedUpAccount.isNull("accountId"))
-            assertTrue(backedUpAccount.isNull("liseurToken"))
+            // The device token and the id it was minted for travel together in
+            // the encrypted payload: a restore is a working account, not a card
+            // asking for a password the reader may not have.
+            assertEquals("device", backedUpAccount.getString("accountId"))
+            assertEquals("device-token", backedUpAccount.getString("liseurToken"))
             ConnectionBackupRepository.validate(payload, values)
             assertFalse(payload.toString().contains("not-portable"))
             CredentialCipher.keyForTesting = newKey()
@@ -101,9 +112,9 @@ class ConnectionBackupRepositoryTest {
             restore()
             assertEquals(listOf("read:kept", "replace", "restored"), trackerEvents)
             val restored = account.current()!!
-            assertNull(restored.accountId)
-            assertNull(restored.credentials)
-            assertNull(restored.liseurTokenCipher)
+            assertEquals("device", restored.accountId)
+            assertEquals("device-token", (restored.credentials as RemoteCredentials.Bearer).token)
+            assertEquals("device-token", CredentialCipher.decrypt(restored.liseurTokenCipher!!))
             assertEquals("user", restored.liseurAccountId)
             assertEquals(0L, restored.syncCursorSeq)
             assertEquals(0L, restored.annotationCursorSeq)
@@ -118,7 +129,7 @@ class ConnectionBackupRepositoryTest {
             assertNull(keys.get("https://old.example:443"))
             assertTrue(owners.containsAll(listOf("https://voice.example:443", "https://old.example:443", "gemini")))
             assertEquals(1, stopped)
-            assertTrue(restored.needsLiseurSyncPairing)
+            assertFalse(restored.needsLiseurSyncPairing)
             assertFalse(account.forgetUnreadableAccount())
             assertEquals(restored, account.current())
             // An empty saved connection set replaces destination accounts and keys too.
@@ -128,6 +139,9 @@ class ConnectionBackupRepositoryTest {
             assertNull(account.current())
             assertNull(kosync.current())
             assertNull(keys.get("https://voice.example:443"))
+            assertTrue(repository.restoreListedMainLibrary(profile))
+            assertNull(account.current())
+            assertEquals("https://library.example/", repository.listedMainLibrary()?.getString("baseUrl"))
         } finally {
             db.close()
             CredentialCipher.keyForTesting = null
@@ -260,7 +274,7 @@ class ConnectionBackupRepositoryTest {
             )
             val listedWithBroken = repository.listedCatalogs()!!
             dao.delete(4)
-            assertTrue(repository.restoreListedCatalogs(listedWithBroken) >= 1)
+            assertTrue(repository.restoreListedCatalogs(listedWithBroken).restored >= 1)
             assertEquals(RemoteCredentials.Anonymous, dao.get(4)!!.credentials)
             dao.delete(4)
 

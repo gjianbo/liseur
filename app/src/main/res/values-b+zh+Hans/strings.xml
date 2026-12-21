@@ -1375,6 +1375,9 @@
     <string name="browse_add_failed">无法添加这些图书。请重试。</string>
     <string name="browse_remove_failed">无法移除此书库目录。</string>
     <string name="browse_load_failed">无法加载此书库目录。请检查网络连接后重试。</string>
+    <string name="browse_health_sign_in">需要重新登录</string>
+    <string name="browse_health_unreachable">无法连接</string>
+    <string name="browse_saved_checked" formatted="true">已检查 %1$d 个书库：%2$d 个可访问，%3$d 个需要重新登录，%4$d 个无法连接。</string>
     <string name="browse_title">远程书库</string>
     <string name="browse_empty">尚未保存任何书库目录</string>
     <string name="browse_empty_detail">添加一个书库即可浏览并选择要下载的书。支持 WebDAV 共享、calibre-web、Komga、BookOrbit 与 OPDS 目录。</string>
@@ -1392,6 +1395,8 @@
     <string name="browse_free_catalog_connecting">正在连接…</string>
     <string name="browse_free_catalog_failed">无法连接到 %1$s。请检查网络连接后重试。</string>
     <string name="browse_form_intro">您添加的图书会下载到本设备。阅读位置不会与此书库目录同步。</string>
+    <string name="browse_reconnect_intro">重新连接原服务器和账号。已保存的书库和图书会保留。</string>
+    <string name="browse_reconnect_identity_mismatch">无法确认此次登录属于原服务器和账号。未做任何更改。</string>
     <string name="browse_catalog_options">%1$s 的选项</string>
     <string name="browse_refresh">刷新</string>
     <string name="browse_section_collections">合集</string>
@@ -2500,4 +2505,7 @@
     <string name="browse_name_help">显示在书库列表里。同一个服务器上的两个目录需要两个名字才能分清。</string>
     <string name="browse_signed_in_as">已登录：%1$s</string>
     <string name="browse_signed_in_anonymous">以访客身份登录</string>
+    <string name="settings_backup_main_library_profile">备份包含主书库配置，但不会自动登录。请打开书库连接并登录。</string>
+    <string name="settings_backup_catalogs_restore_skipped">因冲突或配置无效而跳过的书库：%1$d 个。</string>
+    <string name="settings_backup_annotations_skipped">未能关联到书籍或章节的标注：%1$d 条。</string>
 </resources>

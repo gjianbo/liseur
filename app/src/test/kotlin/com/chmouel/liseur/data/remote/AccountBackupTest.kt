@@ -34,7 +34,7 @@ class AccountBackupTest {
             val expected = mapOf(
                 ServerKind.CALIBRE to RemoteCredentials.Basic("reader", ""),
                 ServerKind.KOMGA to RemoteCredentials.ApiKey("api-key"),
-                ServerKind.LISEUR_SYNC to null,
+                ServerKind.LISEUR_SYNC to RemoteCredentials.Bearer("device-token"),
                 ServerKind.BOOKORBIT to RemoteCredentials.Bearer("access-token"),
                 ServerKind.CUSTOM to RemoteCredentials.Basic("reader", ""),
                 ServerKind.WEBDAV to RemoteCredentials.Basic("reader", ""),
@@ -53,7 +53,7 @@ class AccountBackupTest {
     }
 
     @Test
-    fun `a legacy liseur sync backup does not restore its device token`() {
+    fun `a liseur sync backup carries the token and the device it was minted for`() {
         fun key() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         CredentialCipher.keyForTesting = key()
         try {
@@ -75,18 +75,94 @@ class AccountBackupTest {
                 liseurAccountId = "stable-user",
             )
             val backup = AccountBackup.encode(source)
-            assertTrue(backup.isNull("accountId"))
-            assertTrue(backup.isNull("liseurToken"))
+            // Both halves, because a token whose device id was left behind
+            // signs in as a phone the server has never seen.
+            assertEquals("source-device", backup.getString("accountId"))
+            assertEquals("device-token", backup.getString("liseurToken"))
 
             CredentialCipher.keyForTesting = key()
-            backup.put("accountId", "source-device")
-            backup.put("liseurToken", "device-token")
+            val restored = AccountBackup.decode(backup, CredentialCipher::encrypt)
+
+            assertEquals("source-device", restored.accountId)
+            assertEquals(RemoteCredentials.Bearer("device-token"), restored.credentials)
+            assertEquals("stable-user", restored.liseurAccountId)
+            assertFalse(restored.needsLiseurSyncPairing)
+        } finally { CredentialCipher.keyForTesting = null }
+    }
+
+    @Test
+    fun `a liseur sync token without a device id still restores`() {
+        fun key() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        CredentialCipher.keyForTesting = key()
+        try {
+            // A server that never reported a device id still accepts the
+            // token; the archive must not become unreadable over a field the
+            // token does not depend on.
+            val backup = AccountBackup.encode(
+                RemoteServer(
+                    kind = ServerKind.LISEUR_SYNC,
+                    baseUrl = "https://books.example",
+                    username = "reader",
+                    passwordCipher = null,
+                    apiKeyCipher = null,
+                    accountId = null,
+                    userId = null,
+                    koboTokenCipher = null,
+                    canDownload = true,
+                    addedAt = 10,
+                    catalogSyncedAt = null,
+                    positionSyncedAt = null,
+                    syncToken = null,
+                    liseurTokenCipher = RemoteServer.seal("device-token"),
+                    liseurAccountId = "stable-user",
+                ),
+            )
+            CredentialCipher.keyForTesting = key()
             val restored = AccountBackup.decode(backup, CredentialCipher::encrypt)
 
             assertNull(restored.accountId)
-            assertNull(restored.credentials)
-            assertNull(restored.liseurTokenCipher)
+            assertEquals(RemoteCredentials.Bearer("device-token"), restored.credentials)
             assertEquals("stable-user", restored.liseurAccountId)
+            assertFalse(restored.needsLiseurSyncPairing)
+        } finally { CredentialCipher.keyForTesting = null }
+    }
+
+    @Test
+    fun `an archive without a token leaves the pairing this device already holds`() {
+        fun key() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        CredentialCipher.keyForTesting = key()
+        try {
+            val paired = RemoteServer(
+                kind = ServerKind.LISEUR_SYNC,
+                baseUrl = "https://books.example",
+                username = "reader",
+                passwordCipher = null,
+                apiKeyCipher = null,
+                accountId = "source-device",
+                userId = null,
+                koboTokenCipher = null,
+                canDownload = true,
+                addedAt = 10,
+                catalogSyncedAt = null,
+                positionSyncedAt = null,
+                syncToken = null,
+                liseurTokenCipher = RemoteServer.seal("device-token"),
+                liseurAccountId = "stable-user",
+            )
+            // What an archive written before the token travelled describes.
+            val archived = paired.copy(liseurTokenCipher = null, accountId = null)
+
+            val kept = AccountBackup.keepingPairing(archived, paired)
+            assertEquals("device-token", CredentialCipher.decrypt(kept.liseurTokenCipher!!))
+            assertEquals("source-device", kept.accountId)
+
+            // Another login on the same server is not this device's pairing.
+            val other = AccountBackup.keepingPairing(
+                archived.copy(username = "someone-else", liseurAccountId = "other-user"),
+                paired,
+            )
+            assertNull(other.liseurTokenCipher)
+            assertNull(other.accountId)
         } finally { CredentialCipher.keyForTesting = null }
     }
 }

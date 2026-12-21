@@ -111,6 +111,9 @@ sealed interface SettingsBackupUiStatus {
         val mdBooksAlreadyPresent: Int = 0,
         val catalogsRestored: Int = 0,
         val mdBookFailures: Int = 0,
+        val catalogsRestoreSkipped: Int = 0,
+        val annotationsSkipped: Int = 0,
+        val mainLibraryNeedsSignIn: Boolean = false,
     ) : SettingsBackupUiStatus
 
     data class Failed(val failure: SettingsBackupFailure) : SettingsBackupUiStatus
@@ -445,6 +448,9 @@ internal class SettingsBackupViewModel(
                                     mdBooksAlreadyPresent = result.mdBooksAlreadyPresent,
                                     mdBookFailures = result.mdBookFailures,
                                     catalogsRestored = result.catalogsRestored,
+                                    catalogsRestoreSkipped = result.catalogsRestoreSkipped,
+                                    annotationsSkipped = result.annotationsSkipped,
+                                    mainLibraryNeedsSignIn = result.mainLibraryNeedsSignIn,
                                 )
                                 is SettingsBackupRestoreResult.Failed ->
                                     SettingsBackupUiStatus.Failed(result.failure)

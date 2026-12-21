@@ -14,6 +14,8 @@ import com.chmouel.liseur.data.remote.BrowseCatalogRepository
 import com.chmouel.liseur.data.remote.BrowseCategory
 import com.chmouel.liseur.data.remote.BrowseListing
 import com.chmouel.liseur.data.remote.BrowseOwned
+import com.chmouel.liseur.data.remote.BrowseHealth
+import com.chmouel.liseur.data.remote.BrowseReconnectResult
 import com.chmouel.liseur.data.remote.DownloadFormat
 import com.chmouel.liseur.data.remote.DownloadFormats
 import com.chmouel.liseur.data.remote.RemoteBook
@@ -45,6 +47,8 @@ data class BrowseLibrariesState(
     val formOpen: Boolean = false,
     val connecting: Boolean = false,
     val connectionFailure: SetupFailure? = null,
+    val reconnecting: RemoteServer? = null,
+    val reconnectIdentityMismatch: Boolean = false,
     /**
      * The share that has answered, waiting for a name and a start
      * folder.
@@ -76,6 +80,16 @@ data class BrowseLibrariesState(
     val moreFailed: Boolean = false,
     /** An add, category snapshot or removal is running. */
     val working: Boolean = false,
+    /** A pull on the saved list is checking each library, one request apiece. */
+    val refreshingSaved: Boolean = false,
+    /**
+     * What the last pull found, by catalog id.
+     *
+     * Kept beside the rows rather than in them: it is this run's answer about a
+     * connection, not something saved, and it is what a reader sees change when
+     * they pull. Empty until they do.
+     */
+    val health: Map<Long, BrowseHealth> = emptyMap(),
 ) {
     val server: RemoteServer? get() = saved.firstOrNull { it.id == serverId }
 
@@ -124,6 +138,9 @@ sealed interface BrowseEvent {
     data object RemoveFailed : BrowseEvent
     data object CategoryIncomplete : BrowseEvent
     data object NothingToAdd : BrowseEvent
+
+    /** What a pull on the saved list found, for the one line it gets. */
+    data class SavedChecked(val connected: Int, val needsSignIn: Int, val unreachable: Int) : BrowseEvent
 }
 
 internal fun canAddBrowseBook(book: RemoteBook, owned: Map<String, BrowseOwned>, canDownload: Boolean): Boolean =
@@ -196,6 +213,7 @@ class BrowseLibrariesViewModel(
     private var connectJob: Job? = null
     private var connectionGeneration = 0L
     private var presetJob: Job? = null
+    private var savedCheckJob: Job? = null
     private val browserFallbackJobs = mutableSetOf<Job>()
     private var browserFallbackGeneration = 0
     private var presetGeneration = 0L
@@ -246,7 +264,23 @@ class BrowseLibrariesViewModel(
         // would be about belongs to a screen the reader has left.
         abandonConnection()
         _state.update {
-            it.copy(formOpen = true, formKind = kind, connectionFailure = null, signedIn = null)
+            it.copy(
+                formOpen = true, formKind = kind, connectionFailure = null, signedIn = null,
+                reconnecting = null, reconnectIdentityMismatch = false,
+            )
+        }
+    }
+
+    fun openReconnect(id: Long) {
+        val current = _state.value
+        if (id <= RemoteServer.SINGLE_ID || current.formOpen || current.connecting || current.working) return
+        val server = current.saved.firstOrNull { it.id == id } ?: return
+        abandonConnection()
+        _state.update {
+            it.copy(
+                formOpen = true, formKind = server.kind, connectionFailure = null, signedIn = null,
+                reconnecting = server, reconnectIdentityMismatch = false,
+            )
         }
     }
 
@@ -261,7 +295,46 @@ class BrowseLibrariesViewModel(
     fun closeForm() {
         if (_state.value.connecting) return
         abandonConnection()
-        _state.update { it.copy(formOpen = false, connectionFailure = null, signedIn = null) }
+        _state.update {
+            it.copy(
+                formOpen = false, connectionFailure = null, signedIn = null,
+                reconnecting = null, reconnectIdentityMismatch = false,
+            )
+        }
+    }
+
+    fun reconnect(username: String, password: String, apiKey: String, deviceToken: String) {
+        val current = _state.value
+        val server = current.reconnecting ?: return
+        if (current.connecting) return
+        val generation = connectionGeneration
+        _state.update { it.copy(connecting = true, connectionFailure = null, reconnectIdentityMismatch = false) }
+        connectJob = viewModelScope.launch {
+            val result = runCatching { catalogs.reconnect(server, username, password, apiKey, deviceToken) }
+                .getOrElse { error ->
+                    if (error is CancellationException || error !is Exception) throw error
+                    Log.e(TAG, "Could not update saved catalog ${server.id}: ${error.javaClass.simpleName}")
+                    BrowseReconnectResult.Failed(SetupFailure.Unreachable("", httpMayWork = false))
+                }
+            if (generation != connectionGeneration) return@launch
+            when (result) {
+                BrowseReconnectResult.Connected -> {
+                    _state.update {
+                        // The sign-in just succeeded, so the last check's
+                        // "needs a sign-in" is no longer true of this row.
+                        it.copy(
+                            formOpen = false, connecting = false, formKind = null, reconnecting = null,
+                            health = it.health - server.id,
+                        )
+                    }
+                    if (_state.value.serverId == server.id) reload()
+                }
+                BrowseReconnectResult.IdentityMismatch ->
+                    _state.update { it.copy(connecting = false, reconnectIdentityMismatch = true) }
+                is BrowseReconnectResult.Failed ->
+                    _state.update { it.copy(connecting = false, connectionFailure = result.failure) }
+            }
+        }
     }
 
     /**
@@ -282,7 +355,7 @@ class BrowseLibrariesViewModel(
         deviceToken: String,
         allowHttp: Boolean,
     ) {
-        if (_state.value.connecting) return
+        if (_state.value.connecting || _state.value.reconnecting != null) return
         val generation = connectionGeneration
         _state.update { it.copy(connecting = true, connectionFailure = null) }
         connectJob = viewModelScope.launch {
@@ -495,6 +568,8 @@ class BrowseLibrariesViewModel(
                 presetFailure = null,
                 formOpen = false,
                 connectionFailure = null,
+                reconnecting = null,
+                reconnectIdentityMismatch = false,
             )
         }
         openServer(serverId)
@@ -531,6 +606,13 @@ class BrowseLibrariesViewModel(
     }
 
     fun openCategory(category: BrowseCategory) {
+        // A catalog that lists a folder inside itself — a server
+        // answering with a differently encoded `href` does — would
+        // otherwise be enterable for ever, one level deeper at a time
+        // with the same folder on screen and nothing else in it. The
+        // client guards its own listing; this is the second lock, for
+        // any future source that gets the same shape wrong.
+        if (_state.value.path.any { it.id == category.id }) return
         abandonCategory()
         _state.update { it.copy(path = it.path + category, selecting = false, selected = emptyMap(), pending = null) }
         load(keep = false)
@@ -563,6 +645,9 @@ class BrowseLibrariesViewModel(
         clearBrowserFallback()
         abandonConnection()
         abandonPreset()
+        savedCheckJob?.cancel()
+        savedCheckJob = null
+        _state.update { it.copy(refreshingSaved = false) }
         _state.update {
             it.copy(
                 chooserOpen = false,
@@ -574,6 +659,8 @@ class BrowseLibrariesViewModel(
                 // about any more.
                 formOpen = false,
                 signedIn = null,
+                reconnecting = null,
+                reconnectIdentityMismatch = false,
             )
         }
     }
@@ -621,6 +708,60 @@ class BrowseLibrariesViewModel(
     }
 
     fun reload() = load(keep = true, fresh = true)
+
+    /**
+     * The pull on the list of saved libraries: ask each one whether it still
+     * answers, and say what the answers were.
+     *
+     * The rows themselves come from the database and cannot go stale, so a
+     * pull that only re-read them would do visibly nothing — which is exactly
+     * what a reader who pulled was complaining about. What can change is
+     * whether a server is reachable and whether it still accepts the password
+     * on file, so that is what is asked, one small request per library, and
+     * the cards say the answer.
+     *
+     * Sequential on purpose: ten libraries is ten requests, and a NAS that is
+     * asleep should be one slow answer rather than ten at once.
+     */
+    fun refreshSaved() {
+        val current = _state.value
+        if (current.refreshingSaved || !current.savedLoaded) return
+        savedCheckJob?.cancel()
+        savedCheckJob = viewModelScope.launch {
+            _state.update { it.copy(refreshingSaved = true, health = emptyMap()) }
+            var connected = 0
+            var needsSignIn = 0
+            var unreachable = 0
+            try {
+                // The free catalogs are the shortcut above the list, not cards
+                // in it; checking them would spend a request nobody can see
+                // the answer to.
+                for (server in _state.value.saved.filterNot { FreeCatalog.of(it) != null }) {
+                    val health = try {
+                        catalogs.health(server)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w(TAG, "Could not check saved catalog ${server.id}: ${error.javaClass.simpleName}")
+                        BrowseHealth.UNREACHABLE
+                    }
+                    when (health) {
+                        BrowseHealth.CONNECTED -> connected++
+                        BrowseHealth.SIGN_IN_REQUIRED -> needsSignIn++
+                        BrowseHealth.UNREACHABLE -> unreachable++
+                    }
+                    _state.update { it.copy(health = it.health + (server.id to health)) }
+                }
+            } finally {
+                _state.update { it.copy(refreshingSaved = false) }
+            }
+            // Nothing saved is nothing to report: a snackbar counting zero
+            // libraries would be the loudest thing on an empty screen.
+            if (connected + needsSignIn + unreachable > 0) {
+                _events.trySend(BrowseEvent.SavedChecked(connected, needsSignIn, unreachable))
+            }
+        }
+    }
 
     private fun load(keep: Boolean, fresh: Boolean = false) {
         val serverId = _state.value.serverId ?: return

@@ -5,6 +5,8 @@ import android.net.Uri
 import android.util.Log
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.BookDao
+import com.chmouel.liseur.data.markdown.isMarkdownBook
+import com.chmouel.liseur.data.remote.isEpub
 import com.chmouel.liseur.domain.BackedUpBookFile
 import com.chmouel.liseur.domain.BookRestorePlan
 import com.chmouel.liseur.domain.BookFileKind
@@ -182,14 +184,18 @@ class BookBackupRepository(
         }
     }
 
-    internal suspend fun planRestore(files: List<BackedUpBookFile>): BookRestorePlan {
-        // A Markdown record stands for a bundle, not for a file this repository
-        // can open: its restore is the reader importer's job.
+    internal suspend fun planRestore(files: List<BackedUpBookFile>): BookRestorePlan = withContext(Dispatchers.IO) {
         val epubs = files.filter { it.kind == BookFileKind.EPUB }
-        val shelf = bookDao.allOnce()
+        if (epubs.isEmpty()) return@withContext BookRestorePlan(emptyMap(), emptyList())
+
+        val shelf = bookDao.allOnce().filterNot(Book::isMarkdownBook)
         val known = shelf.map { KnownBook(it.url, it.title, it.author) }
-        val copies = existingCopiesMap(shelf)
-        return planBookRestore(epubs, known, copies)
+        val shelfByUrl = shelf.associateBy { it.url }
+        val readable = mutableMapOf<String, Boolean>()
+        planBookRestore(epubs, known, existingCopiesMap(shelf)) { url ->
+            coroutineContext.ensureActive()
+            readable.getOrPut(url) { hasReadableEpub(shelfByUrl.getValue(url)) }
+        }
     }
 
     internal suspend fun restore(
@@ -255,16 +261,31 @@ class BookBackupRepository(
         val prefix = Uri.fromFile(booksDir).toString().trimEnd('/') + "/"
         val copies = LinkedHashMap<String, String>()
         for (book in shelf) {
-            for (candidate in listOfNotNull(book.url, book.localUri)) {
-                if (candidate.startsWith(prefix) && candidate.endsWith(".epub")) {
-                    val sha = candidate.removePrefix(prefix).removeSuffix(".epub")
-                    if (SHA256_REGEX.matches(sha) && sha !in copies) {
-                        copies[sha] = book.url
-                    }
-                }
-            }
+            val candidate = book.openableUri() ?: continue
+            if (!candidate.startsWith(prefix) || !candidate.endsWith(".epub")) continue
+            val sha = candidate.removePrefix(prefix).removeSuffix(".epub")
+            if (SHA256_REGEX.matches(sha)) copies.putIfAbsent(sha, book.url)
         }
         return copies
+    }
+
+    private fun hasReadableEpub(book: Book): Boolean {
+        val uri = book.openableUri()?.let(Uri::parse) ?: return false
+        return try {
+            when (uri.scheme) {
+                "file" -> uri.path?.let { path -> File(path).let { it.isFile && isEpub(it) } } == true
+                "content" -> context.contentResolver.openInputStream(uri)?.use { it.read() >= 0 } == true
+                else -> false
+            }
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: IllegalStateException) {
+            false
+        }
     }
 
     private suspend fun hashBookUri(uri: Uri, maxBookBytes: Long): Pair<String, Long>? {

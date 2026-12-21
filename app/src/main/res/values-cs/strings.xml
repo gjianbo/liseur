@@ -1564,6 +1564,9 @@
     <string name="browse_add_failed">Knihy se nepodařilo přidat. Zkus to znovu.</string>
     <string name="browse_remove_failed">Katalog se nepodařilo odebrat.</string>
     <string name="browse_load_failed">Katalog se nepodařilo načíst. Zkontroluj připojení a zkus to znovu.</string>
+    <string name="browse_health_sign_in">Vyžaduje nové přihlášení</string>
+    <string name="browse_health_unreachable">Neodpovídá</string>
+    <string name="browse_saved_checked" formatted="true">Zkontrolováno %1$d knihoven: %2$d odpovědělo, %3$d vyžaduje přihlášení, %4$d neodpovědělo.</string>
     <plurals name="browse_download_count">
         <item quantity="one">Stáhnout %1$d knihu?</item>
         <item quantity="few">Stáhnout %1$d knihy?</item>
@@ -1593,6 +1596,8 @@
     <string name="browse_free_catalog_connecting">Připojování…</string>
     <string name="browse_free_catalog_failed">Katalog %1$s je nedostupný. Zkontroluj připojení a zkus to znovu.</string>
     <string name="browse_form_intro">Přidané knihy se stáhnou do tohoto zařízení. Pozice čtení se s tímto katalogem nesynchronizují.</string>
+    <string name="browse_reconnect_intro">Znovu se připojte ke stejnému serveru a účtu. Uložená knihovna a knihy zůstanou na místě.</string>
+    <string name="browse_reconnect_identity_mismatch">Přihlášení k uloženému serveru a účtu se nepodařilo ověřit. Nic se nezměnilo.</string>
     <string name="browse_catalog_options">Možnosti katalogu %1$s</string>
     <string name="browse_refresh">Obnovit</string>
     <string name="browse_section_collections">Sbírky</string>
@@ -2796,4 +2801,7 @@
     <string name="browse_name_help">Zobrazuje se v seznamu knihoven. Dvě sdílení na jednom serveru potřebují dva názvy.</string>
     <string name="browse_signed_in_as">Přihlášen jako %1$s</string>
     <string name="browse_signed_in_anonymous">Přihlášen jako host</string>
+    <string name="settings_backup_main_library_profile">Záloha obsahuje nastavení hlavní knihovny, ale nepřihlásí vás. Přihlaste se v nastavení připojení ke knihovně.</string>
+    <string name="settings_backup_catalogs_restore_skipped">Počet katalogů přeskočených kvůli konfliktu nebo neplatnému nastavení: %1$d.</string>
+    <string name="settings_backup_annotations_skipped">Počet anotací, které se nepodařilo přiřadit: %1$d.</string>
 </resources>

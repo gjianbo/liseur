@@ -5,6 +5,8 @@ import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Transaction
@@ -233,6 +235,9 @@ abstract class MdBookDao {
     @Upsert
     abstract suspend fun upsert(book: MdBook)
 
+    @Insert
+    abstract suspend fun insert(book: MdBook)
+
     @Query("DELETE FROM md_book WHERE book_id = :id")
     abstract suspend fun delete(id: String)
 }
@@ -245,6 +250,9 @@ abstract class MdChapterDao {
     @Query("SELECT * FROM md_chapter WHERE book_id = :bookId ORDER BY order_sort ASC")
     abstract suspend fun list(bookId: String): List<MdChapter>
 
+    @Query("SELECT chapter_id FROM md_chapter WHERE book_id = :bookId")
+    abstract suspend fun ids(bookId: String): List<String>
+
     @Query("SELECT * FROM md_chapter WHERE chapter_id = :id")
     abstract suspend fun get(id: String): MdChapter?
 
@@ -253,6 +261,9 @@ abstract class MdChapterDao {
 
     @Upsert
     abstract suspend fun upsertAll(chapters: List<MdChapter>)
+
+    @Insert
+    abstract suspend fun insertAll(chapters: List<MdChapter>)
 
     @Query("DELETE FROM md_chapter WHERE book_id = :bookId")
     abstract suspend fun deleteBook(bookId: String)
@@ -281,6 +292,9 @@ abstract class MdNoteDao {
     @Query("SELECT * FROM md_note WHERE book_id = :bookId AND chapter_id = :chapterId")
     abstract suspend fun forChapter(bookId: String, chapterId: String): List<MdNote>
 
+    @Query("SELECT * FROM md_note WHERE note_id = :id")
+    abstract suspend fun get(id: String): MdNote?
+
     /** One kind at a time, in reading order: the notebook lists them apart. */
     @Query(
         "SELECT * FROM md_note WHERE book_id = :bookId AND kind = :kind " +
@@ -290,6 +304,9 @@ abstract class MdNoteDao {
 
     @Upsert
     abstract suspend fun upsert(note: MdNote)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insertMissing(note: MdNote): Long
 
     @Query("UPDATE md_note SET tint = :tint, updated_at = :at WHERE note_id = :id")
     abstract suspend fun setTint(id: String, tint: String, at: Long)
@@ -337,6 +354,9 @@ abstract class MdBookmarkDao {
 
     @Upsert
     abstract suspend fun upsert(bookmark: MdBookmark)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insertMissing(bookmark: MdBookmark): Long
 
     /** chapter_id is part of the key, so a collision replaces the old row. */
     @Query("UPDATE OR REPLACE md_bookmark SET chapter_id = :to WHERE book_id = :bookId AND chapter_id = :from")

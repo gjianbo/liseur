@@ -6,11 +6,14 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import com.chmouel.liseur.data.calibre.BookDownloadRepository
+import com.chmouel.liseur.data.calibre.CredentialCipher
+import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.db.RemoteServer
 import com.chmouel.liseur.data.library.BookRemoval
 import com.chmouel.liseur.data.opds.FreeCatalog
 import com.chmouel.liseur.data.remote.BrowseCatalogRepository
+import com.chmouel.liseur.data.remote.PriorConnection
 import com.chmouel.liseur.data.remote.RemoteCredentials
 import com.chmouel.liseur.data.remote.RemoteRouter
 import com.chmouel.liseur.data.remote.ServerCapabilities
@@ -18,8 +21,11 @@ import com.chmouel.liseur.data.remote.ServerKind
 import com.chmouel.liseur.data.remote.ServerSetup
 import com.chmouel.liseur.data.remote.SetupFailure
 import com.chmouel.liseur.data.remote.SetupResult
+import javax.crypto.KeyGenerator
+import com.chmouel.liseur.data.remote.BrowseHealth
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -77,11 +83,13 @@ class BrowseLibrariesViewModelTest {
         }
         setup = FakeSetup()
         models = ViewModelStore()
+        CredentialCipher.keyForTesting = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     }
 
     @After
     fun close() {
         models.clear()
+        CredentialCipher.keyForTesting = null
         db.close()
     }
 
@@ -114,7 +122,7 @@ class BrowseLibrariesViewModelTest {
                     files = emptyMap(),
                     positions = emptyMap(),
                 ),
-                setups = mapOf(ServerKind.CUSTOM to setup),
+                setups = ServerKind.entries.associateWith { setup },
                 orbitCatalog = { error("not a BookOrbit catalog") },
                 inTransaction = { it() },
                 metadata = db.bookMetadataDao(),
@@ -466,6 +474,197 @@ class BrowseLibrariesViewModelTest {
         assertEquals("alice", stored.username)
     }
 
+    @Test
+    fun `renewing a WebDAV password probes its saved folder and preserves the existing library`() = withMain {
+        val folder = "$SHARED_ADDRESS/%E7%94%B5%E5%AD%90%E4%B9%A6/"
+        val before = saved(SHARED_ADDRESS).copy(
+            kind = ServerKind.WEBDAV,
+            username = "alice",
+            catalogUrl = folder,
+            displayName = "Books",
+            preferredFormat = "epub",
+            passwordCipher = RemoteServer.seal("old"),
+            canDownload = false,
+        )
+        val book = Book(
+            id = 10L, url = "browse:2:webdav:novel", title = "Novel", author = null, coverPath = null,
+            source = null, addedAt = 0L, lastOpenedAt = null, browseServerId = before.id,
+        )
+        db.remoteServerDao().upsert(before)
+        db.bookDao().upsert(book)
+        setup.result = SetupResult.Success(capabilities(folder))
+        setup.gate = CompletableDeferred()
+        val model = model()
+        ready(model)
+        model.openReconnect(before.id)
+        model.reconnect("alice", "new", "", "")
+        runCurrent()
+        db.remoteServerDao().setDisplayName(before.id, "Renamed meanwhile")
+        setup.gate?.complete(Unit)
+        model.state.first { !it.connecting }
+
+        val after = db.remoteServerDao().browseServers().single()
+        assertEquals(listOf(folder), setup.mAddresses)
+        assertEquals(listOf(RemoteCredentials.Basic("alice", "new")), setup.mCredentials)
+        assertEquals("Renamed meanwhile", after.displayName)
+        assertEquals(
+            before.copy(displayName = after.displayName, passwordCipher = after.passwordCipher, canDownload = true),
+            after,
+        )
+        assertEquals(RemoteCredentials.Basic("alice", "new"), after.credentials)
+        assertEquals(book, db.bookDao().getByUrl(book.url))
+        assertFalse(model.state.value.formOpen)
+    }
+
+    @Test
+    fun `an anonymous OPDS catalog can be checked again without accepting another address or login`() = withMain {
+        val address = "https://books.example.com/opds?library=one"
+        val before = saved(address).copy(canDownload = false)
+        db.remoteServerDao().upsert(before)
+        val model = model()
+        ready(model)
+        model.openReconnect(before.id)
+        model.reconnect("bob", "password", "", "")
+        assertEquals(0, setup.calls)
+        assertTrue(model.state.value.reconnectIdentityMismatch)
+
+        setup.result = SetupResult.Success(capabilities("https://books.example.com/opds?library=two"))
+        model.reconnect("", "", "", "")
+        model.state.first { !it.connecting }
+        assertEquals(before, db.remoteServerDao().get(before.id))
+        assertTrue(model.state.value.reconnectIdentityMismatch)
+
+        setup.result = SetupResult.Success(capabilities(address))
+        model.reconnect("", "", "", "")
+        model.state.first { !it.connecting }
+        assertEquals(listOf(RemoteCredentials.Anonymous, RemoteCredentials.Anonymous), setup.mCredentials)
+        assertEquals(before.copy(canDownload = true), db.remoteServerDao().browseServers().single())
+        assertFalse(model.state.value.formOpen)
+    }
+
+    @Test
+    fun `a Komga key from a different account does not replace the saved key`() = withMain {
+        val before = saved(SHARED_ADDRESS).copy(
+            kind = ServerKind.KOMGA,
+            username = "alice@example.com",
+            accountId = "alice-id",
+            apiKeyCipher = RemoteServer.seal("old"),
+        )
+        db.remoteServerDao().upsert(before)
+        setup.result = SetupResult.Success(
+            capabilities(SHARED_ADDRESS).copy(accountId = "bob-id", displayName = before.username.orEmpty()),
+        )
+        val model = model()
+        ready(model)
+        model.openReconnect(before.id)
+        model.reconnect("", "", "new", "")
+        model.state.first { !it.connecting }
+
+        assertTrue(model.state.value.reconnectIdentityMismatch)
+        assertTrue(model.state.value.formOpen)
+        assertEquals(before, db.remoteServerDao().get(before.id))
+    }
+
+    @Test
+    fun `a restored liseur-sync library pairs again using only its new login`() = withMain {
+        val before = saved(SHARED_ADDRESS).copy(
+            kind = ServerKind.LISEUR_SYNC,
+            username = "alice",
+            canDownload = false,
+            liseurAccountId = "alice-id",
+        )
+        db.remoteServerDao().upsert(before)
+        setup.result = SetupResult.Success(
+            capabilities(SHARED_ADDRESS).copy(
+                accountId = "new-device",
+                liseurAccountId = "alice-id",
+                liseurToken = "new-device-token",
+            ),
+        )
+        val model = model()
+        ready(model)
+        model.openReconnect(before.id)
+        model.reconnect("alice", "password", "", "")
+        model.state.first { !it.connecting }
+
+        val after = db.remoteServerDao().browseServers().single()
+        assertEquals(1, setup.calls)
+        assertEquals(listOf(RemoteCredentials.Basic("alice", "password")), setup.mCredentials)
+        assertEquals(PriorConnection(SHARED_ADDRESS, deviceId = null), setup.mPrior)
+        assertEquals(before.accountKey, after.accountKey)
+        assertEquals(before.id, after.id)
+        assertEquals("new-device", after.liseurDeviceId)
+        assertEquals(RemoteCredentials.Bearer("new-device-token"), after.credentials)
+        assertNull(after.passwordCipher)
+        assertTrue(after.canDownload)
+    }
+
+    @Test
+    fun `a pull on the saved list asks every library whether it still answers`() = withMain {
+        db.remoteServerDao().upsert(saved("https://nas.local/books"))
+        db.remoteServerDao().upsert(saved("https://dead.local/books").copy(id = 3L))
+        setup.resultFor = { address ->
+            if (address.startsWith("https://nas.local")) {
+                SetupResult.Success(capabilities(address))
+            } else {
+                SetupResult.Failure(SetupFailure.Unreachable("No answer", httpMayWork = false))
+            }
+        }
+        val model = model()
+        ready(model)
+        val events = async { model.events.first() }
+
+        model.refreshSaved()
+        model.state.first { !it.refreshingSaved }
+
+        val state = model.state.value
+        assertEquals(BrowseHealth.CONNECTED, state.health[2L])
+        assertEquals(BrowseHealth.UNREACHABLE, state.health[3L])
+        // Two small requests, one per library, and nothing was saved.
+        assertEquals(2, setup.calls)
+        assertEquals(
+            BrowseEvent.SavedChecked(connected = 1, needsSignIn = 0, unreachable = 1),
+            events.await(),
+        )
+    }
+
+    @Test
+    fun `a library with no credential to send is reported as needing a sign-in`() = withMain {
+        // A restored catalog whose archive carried no password: nothing to sign
+        // in with, so the pull says so instead of dialling.
+        db.remoteServerDao().upsert(
+            saved("https://nas.local/books").copy(kind = ServerKind.KOMGA, apiKeyCipher = null),
+        )
+        val model = model()
+        ready(model)
+
+        model.refreshSaved()
+        model.state.first { !it.refreshingSaved }
+
+        assertEquals(BrowseHealth.SIGN_IN_REQUIRED, model.state.value.health[2L])
+        assertEquals(0, setup.calls)
+    }
+
+    @Test
+    fun `a row replaced during the probe is not republished`() = withMain {
+        val before = saved(SHARED_ADDRESS).copy(canDownload = false)
+        db.remoteServerDao().upsert(before)
+        setup.result = SetupResult.Success(capabilities(SHARED_ADDRESS))
+        setup.gate = CompletableDeferred()
+        val model = model()
+        ready(model)
+        model.openReconnect(before.id)
+        model.reconnect("", "", "", "")
+        runCurrent()
+        val replaced = before.copy(addedAt = before.addedAt + 1)
+        db.remoteServerDao().upsert(replaced)
+        setup.gate?.complete(Unit)
+        model.state.first { !it.connecting }
+
+        assertEquals(replaced, db.remoteServerDao().get(before.id))
+        assertTrue(model.state.value.formOpen)
+    }
+
     private fun saved(address: String) = RemoteServer(
         id = 2L,
         kind = ServerKind.CUSTOM,
@@ -499,6 +698,11 @@ class BrowseLibrariesViewModelTest {
     private class FakeSetup : ServerSetup {
         var gate: CompletableDeferred<Unit>? = null
         var calls = 0
+        val mAddresses = mutableListOf<String>()
+        val mCredentials = mutableListOf<RemoteCredentials>()
+        var mPrior: PriorConnection? = null
+        /** Per-address answers, for a test that checks several libraries at once. */
+        var resultFor: (String) -> SetupResult = { result }
         var result: SetupResult = SetupResult.Success(
             ServerCapabilities(
                 baseUrl = FreeCatalog.GUTENBERG.address,
@@ -515,8 +719,20 @@ class BrowseLibrariesViewModelTest {
             allowHttp: Boolean,
         ): SetupResult {
             calls++
+            mAddresses += rawUrl
+            mCredentials += credentials
             gate?.await()
-            return result
+            return resultFor(rawUrl)
+        }
+
+        override suspend fun reconnect(
+            rawUrl: String,
+            credentials: RemoteCredentials,
+            allowHttp: Boolean,
+            prior: PriorConnection,
+        ): SetupResult {
+            mPrior = prior
+            return connect(rawUrl, credentials, allowHttp)
         }
     }
 }

@@ -116,7 +116,7 @@ $content
     }
 
     @Test
-    fun `a walk finds epubs one folder down and names the folder as the series`() = runBlocking {
+    fun `a walk finds epubs one folder down and leaves the folder out of the book`() = runBlocking {
         val client = FakeWebdav(
             mapOf(
                 "/dav/" to listOf(
@@ -131,15 +131,17 @@ $content
                 ),
             ),
         )
-        val pages = mutableListOf<List<String>>()
+        val walked = mutableListOf<com.chmouel.liseur.data.remote.RemoteBook>()
         val walk = WebdavCatalogClient(client).allBooks(
             "https://nas.local:5005/dav/",
             RemoteCredentials.Basic("me", "secret"),
-        ) { page -> pages += page.map { it.title } }
+        ) { page -> walked += page }
 
         assertTrue(walk.complete)
-        assertEquals(listOf(listOf("論語")), pages)
-        assertEquals(1, pages.flatten().size)
+        assertEquals(listOf("論語"), walked.map { it.title })
+        // The folder is where the file was put, not a series it belongs to.
+        assertNull(walked.single().seriesName)
+        assertNull(walked.single().seriesIndex)
     }
 
     @Test
@@ -183,6 +185,74 @@ $content
         assertEquals(listOf("論語"), listing.books.map { it.title })
         assertEquals("論語.epub", listing.books.single().remoteId)
         assertNull(listing.books.single().seriesName)
+    }
+
+    @Test
+    fun `a folder a server spells its own way is not a folder inside itself`() = runBlocking {
+        val root = "https://nas.local:5005/dav/".toHttpUrl()
+        val folder = root.newBuilder().addPathSegments("电子书/【13】").addPathSegment("").build()
+        // The collection the server was asked about, answered with the
+        // characters unencoded and no trailing slash: one folder, two
+        // spellings, and the app must not read the second as a folder
+        // inside the first.
+        val client = FakeWebdav(mapOf(folder.encodedPath to listOf(entry("/dav/电子书/【13】"))))
+
+        val listing = WebdavCatalogClient(client).browse(root, folder, RemoteCredentials.Anonymous)
+
+        assertTrue(listing.categories.isEmpty())
+        assertTrue(listing.books.isEmpty())
+    }
+
+    @Test
+    fun `a walk does not descend into a folder that lists itself`() = runBlocking {
+        val root = "https://nas.local:5005/dav/".toHttpUrl()
+        val folder = root.newBuilder().addPathSegments("电子书/【13】").addPathSegment("").build()
+        val self = entry("/dav/电子书/【13】")
+        val client = FakeWebdav(
+            mapOf(
+                root.encodedPath to listOf(entry(root.encodedPath, collection = true), entry(folder.encodedPath, collection = true)),
+                folder.encodedPath to listOf(self),
+            ),
+        )
+
+        val found = mutableListOf<com.chmouel.liseur.data.remote.RemoteBook>()
+        val walk = WebdavCatalogClient(client).allBooks(root.toString(), RemoteCredentials.Anonymous) { found += it }
+
+        assertTrue(walk.complete)
+        assertTrue(found.isEmpty())
+    }
+
+    @Test
+    fun `a deep folder with no epubs does not list itself`() = runBlocking {
+        val root = "https://nas.local:5005/dav/".toHttpUrl()
+        val one = "/dav/%E7%94%B5%E5%AD%90%E4%B9%A6/"
+        val two = one + "%E3%80%9013%E3%80%91/"
+        val three = two + "%E7%BB%86%E8%AE%B2/"
+        val client = FakeWebdav(
+            mapOf(
+                one to listOf(
+                    entry(one, collection = true),
+                    entry(two, collection = true),
+                ),
+                two to listOf(
+                    entry(two, collection = true),
+                    entry(three, collection = true),
+                ),
+                three to listOf(entry(three, collection = true)),
+            ),
+        )
+        val walk = WebdavCatalogClient(client)
+        val start = one.substringAfter("/dav/").trim('/')
+        val deeper = "电子书/【13】/细讲"
+        val folder = root.newBuilder().addPathSegments(deeper).addPathSegment("").build()
+        val listing = walk.browse(root, folder, RemoteCredentials.Anonymous)
+        println("categories=" + listing.categories.map { it.id } + " books=" + listing.books.size)
+
+        val all = mutableListOf<com.chmouel.liseur.data.remote.RemoteBook>()
+        val result = walk.allBooks(root.toString(), RemoteCredentials.Anonymous) { all += it }
+        println("walk complete=" + result.complete + " books=" + all.size)
+        assertEquals(0, all.size)
+        assertTrue(result.complete)
     }
 
     @Test

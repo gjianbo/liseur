@@ -16,6 +16,7 @@ import com.chmouel.liseur.data.liseursync.LiseurSyncCatalogClient
 import com.chmouel.liseur.data.opds.GutenbergBrowse
 import com.chmouel.liseur.data.opds.OpdsCatalogClient
 import com.chmouel.liseur.data.webdav.WebdavCatalogClient
+import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -49,7 +50,12 @@ internal data class BrowseWalk(
  * reconnected or re-keyed server walks afresh.
  */
 internal class BrowseWalkCache {
-    data class Key(val serverId: Long, val addedAt: Long, val accountKey: String)
+    data class Key(
+        val serverId: Long,
+        val addedAt: Long,
+        val accountKey: String,
+        val credentialVersion: String? = null,
+    )
 
     private val lock = Mutex()
     private var entry: Pair<Key, BrowseWalk>? = null
@@ -99,6 +105,129 @@ internal fun BrowseCoverSource.matches(server: RemoteServer): Boolean =
     serverId == server.id && scope != null && scope == browseCoverScope(server)
 
 data class BrowseConnectionResult(val id: Long? = null, val failure: SetupFailure? = null)
+
+internal sealed interface BrowseReconnectResult {
+    data object Connected : BrowseReconnectResult
+    data object IdentityMismatch : BrowseReconnectResult
+    data class Failed(val failure: SetupFailure) : BrowseReconnectResult
+}
+
+internal val RemoteServer.isAnonymousBrowse: Boolean
+    get() = (kind == ServerKind.CUSTOM || kind == ServerKind.WEBDAV) &&
+        username.isNullOrBlank() && passwordCipher == null
+
+internal val RemoteServer.canEnterBrowseLogin: Boolean
+    get() = when (kind) {
+        ServerKind.LISEUR_SYNC -> liseurAccountId != null
+        ServerKind.BOOKORBIT -> accountId != null
+        else -> false
+    }
+
+internal val RemoteServer.canEnterBrowseToken: Boolean
+    get() = kind == ServerKind.LISEUR_SYNC && (liseurAccountId != null || liseurDeviceId != null)
+
+private fun matchesBrowseAddress(saved: String, answered: String): Boolean {
+    val first = saved.toHttpUrlOrNull() ?: return false
+    val second = answered.toHttpUrlOrNull() ?: return false
+    return RemoteUrl.sameAddress(first.toString(), second.toString())
+}
+
+private fun RemoteServer.browseReconnectAddress(): String? {
+    val root = baseUrl.toHttpUrlOrNull() ?: return null
+    val storedCatalog = catalogUrl ?: return null
+    val catalog = storedCatalog.toHttpUrlOrNull() ?: return null
+    if (listOf(root, catalog).any { it.username.isNotEmpty() || it.password.isNotEmpty() || it.fragment != null }) {
+        return null
+    }
+    if (root.scheme != catalog.scheme || root.host != catalog.host || root.port != catalog.port) return null
+    if (kind == ServerKind.WEBDAV) {
+        val prefix = root.encodedPath.trimEnd('/')
+        val path = catalog.encodedPath
+        return storedCatalog.takeIf { path.trimEnd('/') == prefix || path.startsWith("$prefix/") }
+    }
+    return if (kind == ServerKind.CUSTOM) storedCatalog else baseUrl
+}
+
+private fun RemoteServer.acceptsBrowseCredentials(credential: RemoteCredentials): Boolean = when (credential) {
+    RemoteCredentials.Anonymous -> isAnonymousBrowse
+    is RemoteCredentials.Basic -> !isAnonymousBrowse && credential.username.isNotBlank() &&
+        credential.password.isNotBlank() && (credential.username == username || canEnterBrowseLogin)
+    is RemoteCredentials.ApiKey -> kind == ServerKind.KOMGA && credential.key.isNotBlank()
+    is RemoteCredentials.Bearer -> canEnterBrowseToken
+    RemoteCredentials.Deferred -> false
+}
+
+private fun RemoteServer.matchesBrowseAccount(found: ServerCapabilities, credential: RemoteCredentials): Boolean =
+    when (kind) {
+        ServerKind.CUSTOM, ServerKind.WEBDAV -> acceptsBrowseCredentials(credential)
+        ServerKind.CALIBRE -> userId == null || userId == found.calibreUserId
+        ServerKind.KOMGA -> if (accountId != null) {
+            accountId == found.accountId
+        } else {
+            !username.isNullOrBlank() && username != "Komga" && username == found.displayName
+        }
+        ServerKind.BOOKORBIT -> accountId == null || accountId == found.accountId
+        ServerKind.LISEUR_SYNC -> when {
+            liseurAccountId != null -> liseurAccountId == found.liseurAccountId
+            liseurDeviceId != null -> liseurDeviceId == found.accountId
+            else -> credential is RemoteCredentials.Basic && credential.username == username
+        }
+    }
+
+private fun RemoteServer.isSameBrowseConnection(other: RemoteServer): Boolean =
+    id == other.id && kind == other.kind && addedAt == other.addedAt && accountKey == other.accountKey &&
+        baseUrl == other.baseUrl && catalogUrl == other.catalogUrl && orbitEpoch == other.orbitEpoch &&
+        passwordCipher == other.passwordCipher && apiKeyCipher == other.apiKeyCipher &&
+        liseurTokenCipher == other.liseurTokenCipher
+
+private fun RemoteServer.withBrowseSignIn(
+    credential: RemoteCredentials,
+    found: ServerCapabilities,
+): RemoteServer? {
+    if (kind == ServerKind.LISEUR_SYNC && found.liseurToken.isNullOrBlank()) return null
+    if (kind == ServerKind.BOOKORBIT &&
+        (found.orbitAccessToken.isNullOrBlank() || found.orbitRefreshToken.isNullOrBlank())
+    ) {
+        return null
+    }
+    val basic = credential as? RemoteCredentials.Basic
+    val apiKey = credential as? RemoteCredentials.ApiKey
+    return copy(
+        username = basic?.username?.takeIf { canEnterBrowseLogin } ?: username,
+        passwordCipher = basic?.takeIf { kind.signsWithStoredPassword }?.let { RemoteServer.seal(it.password) },
+        apiKeyCipher = RemoteServer.seal(apiKey?.key),
+        accountId = if (kind == ServerKind.LISEUR_SYNC) found.accountId else accountId ?: found.accountId,
+        userId = userId ?: found.calibreUserId,
+        liseurAccountId = liseurAccountId ?: found.liseurAccountId,
+        liseurTokenCipher = RemoteServer.seal(found.liseurToken),
+        orbitAccessCipher = RemoteServer.seal(found.orbitAccessToken),
+        orbitRefreshCipher = RemoteServer.seal(found.orbitRefreshToken),
+        orbitAccessExpires = found.orbitAccessExpiresAt,
+        orbitSessionId = found.orbitSessionId,
+        orbitEpoch = if (kind == ServerKind.BOOKORBIT) nextConnectionStamp(orbitEpoch) else orbitEpoch,
+        canDownload = found.canDownload,
+    )
+}
+
+/**
+ * Whether a saved catalog can still be read, as a pull on the saved list says
+ * it.
+ *
+ * The three answers a reader acts on differently: the share answers, it wants
+ * a sign-in first, or nothing is there. A catalog that lost its password to a
+ * restore is the middle one, and it is the answer worth having before opening
+ * something that will only complain.
+ */
+enum class BrowseHealth {
+    /** The server answered with the credential on file. */
+    CONNECTED,
+
+    /** The server refused the stored credential, or there is none to send. */
+    SIGN_IN_REQUIRED,
+
+    /** Nothing answered: offline, wrong address, or not this kind of server. */
+    UNREACHABLE,
+}
 
 /** What a sign-in found, before anything is saved. */
 data class BrowseProbeResult(
@@ -310,6 +439,55 @@ class BrowseCatalogRepository(
      * in the meantime refuses the save rather than producing a library
      * pointing at nothing.
      */
+    /**
+     * Asks a saved catalog whether it still answers, without reading it whole.
+     *
+     * The setup client is the same one the add form uses, and its `connect` is
+     * one request that proves the address and the credential together: a
+     * `PROPFIND` at depth 0 for a share, a token introspection for liseur-sync,
+     * an account read for Komga. Nothing is written and nothing is learned
+     * twice, so a pull on a list of ten libraries costs ten small requests.
+     *
+     * The catalog's cached walk is dropped on the way, because the point of the
+     * gesture is to look again: a share that no longer lists a book must not
+     * keep offering it out of a walk read before the reader left.
+     */
+    internal suspend fun health(server: RemoteServer): BrowseHealth {
+        val address = server.catalogUrl ?: server.baseUrl
+        val credential = server.credentials ?: return BrowseHealth.SIGN_IN_REQUIRED
+        walks.forget(server.id)
+        if (server.kind == ServerKind.BOOKORBIT) {
+            // BookOrbit's access token lives minutes; the browser renews it
+            // from the refresh token through the session the client already
+            // holds. The setup client only knows the stored bearer, so asking
+            // it would call a healthy catalog expired.
+            return try {
+                orbitCatalog(server.id).search(server.baseUrl, credential, "")
+                BrowseHealth.CONNECTED
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: RemoteHttpFailure) {
+                when (error.reason) {
+                    SyncFailure.Unauthorised, SyncFailure.Forbidden -> BrowseHealth.SIGN_IN_REQUIRED
+                    else -> BrowseHealth.UNREACHABLE
+                }
+            } catch (error: IOException) {
+                BrowseHealth.UNREACHABLE
+            }
+        }
+        val setup = setups[server.kind] ?: return BrowseHealth.UNREACHABLE
+        val allowHttp = server.baseUrl.startsWith("http://", ignoreCase = true)
+        return when (val result = setup.connect(address, credential, allowHttp)) {
+            is SetupResult.Success -> BrowseHealth.CONNECTED
+            is SetupResult.Failure -> when (result.reason) {
+                SetupFailure.SignInRequired, SetupFailure.BadCredentials,
+                SetupFailure.InsufficientScopes,
+                -> BrowseHealth.SIGN_IN_REQUIRED
+                else -> BrowseHealth.UNREACHABLE
+            }
+        }
+    }
+
     suspend fun probe(
         kind: ServerKind,
         address: String,
@@ -329,6 +507,60 @@ class BrowseCatalogRepository(
                 } else {
                     BrowseProbeResult(capabilities = result.capabilities)
                 }
+        }
+    }
+
+    internal suspend fun reconnect(
+        expected: RemoteServer,
+        username: String,
+        password: String,
+        apiKey: String,
+        deviceToken: String,
+    ): BrowseReconnectResult {
+        val current = servers.get(expected.id)?.takeIf {
+            it.id > RemoteServer.SINGLE_ID && it.isSameBrowseConnection(expected)
+        } ?: return BrowseReconnectResult.IdentityMismatch
+        val catalog = current.catalogUrl ?: return BrowseReconnectResult.Failed(SetupFailure.WrongServer)
+        val address = current.browseReconnectAddress() ?: return BrowseReconnectResult.IdentityMismatch
+        val credential = credentialsFor(current.kind, username, password, apiKey, deviceToken)
+        if (!current.acceptsBrowseCredentials(credential)) return BrowseReconnectResult.IdentityMismatch
+        val setup = setups[current.kind] ?: return BrowseReconnectResult.Failed(SetupFailure.WrongServer)
+        val result = setup.reconnect(
+            address, credential, allowHttp = false, prior = PriorConnection(current.baseUrl, current.liseurDeviceId),
+        )
+        val found = when (result) {
+            is SetupResult.Success -> result.capabilities
+            is SetupResult.Failure -> {
+                val failure = result.reason
+                if (failure == SetupFailure.SignInRequired && current.isAnonymousBrowse) {
+                    return BrowseReconnectResult.IdentityMismatch
+                }
+                return BrowseReconnectResult.Failed(
+                    if (failure is SetupFailure.Unreachable) failure.copy(httpMayWork = false) else failure,
+                )
+            }
+        }
+        val answeredCatalog = found.catalogUrl ?: return BrowseReconnectResult.Failed(SetupFailure.WrongServer)
+        if (!matchesBrowseAddress(address, found.baseUrl) || !matchesBrowseAddress(catalog, answeredCatalog) ||
+            !current.matchesBrowseAccount(found, credential)
+        ) {
+            return BrowseReconnectResult.IdentityMismatch
+        }
+        return changing.withLock {
+            var outcome: BrowseReconnectResult = BrowseReconnectResult.IdentityMismatch
+            inTransaction {
+                val latest = servers.get(expected.id)?.takeIf { it.isSameBrowseConnection(current) }
+                    ?: return@inTransaction
+                val replacement = latest.withBrowseSignIn(credential, found)
+                if (replacement == null) {
+                    outcome = BrowseReconnectResult.Failed(SetupFailure.WrongServer)
+                } else {
+                    servers.upsert(replacement)
+                    outcome = BrowseReconnectResult.Connected
+                }
+            }
+            if (outcome == BrowseReconnectResult.Connected) walks.forget(expected.id)
+            outcome
         }
     }
 
@@ -453,7 +685,10 @@ class BrowseCatalogRepository(
             } ?: root
             return client.browse(root, folder, credential)
         }
-        val key = BrowseWalkCache.Key(serverId, server.addedAt, server.accountKey)
+        val key = BrowseWalkCache.Key(
+            serverId, server.addedAt, server.accountKey,
+            server.apiKeyCipher ?: server.liseurTokenCipher ?: server.orbitEpoch.toString(),
+        )
         val walk = walks.get(key, fresh) {
             val found = mutableListOf<RemoteBook>()
             val result = client.allBooks(address, credential) { found += it }
@@ -630,9 +865,10 @@ class BrowseCatalogRepository(
         ServerKind.KOMGA -> (book.seriesId ?: book.seriesName)?.let { "series:$it" }
         ServerKind.BOOKORBIT -> (book.seriesId ?: book.seriesName)?.let { "series:$it" }
         ServerKind.CALIBRE, ServerKind.CUSTOM -> book.seriesName?.let { "series:$it" }
-        // A WebDAV book's series is the folder it sits in, which is the
-        // only structure a file system states outright.
-        ServerKind.WEBDAV -> book.seriesName?.let { "folder:$it" }
+        // A share states no series: folders there are browsing, and the
+        // catalog client leaves the field empty so every file stays one
+        // book of its own.
+        ServerKind.WEBDAV -> null
     }
 
     companion object {

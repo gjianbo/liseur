@@ -1,6 +1,7 @@
 package com.chmouel.liseur.domain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -39,6 +40,20 @@ class BookBackupTest {
                 rejected = true
             }
             assertTrue("Expected failure for: $bad", rejected)
+        }
+    }
+
+    @Test
+    fun `book index requires Markdown identity to agree with the recorded kind`() {
+        val epub = BackedUpBookFile("calibre:poems", "Poems", "Blake", shaA, 100)
+        val markdown = BackedUpBookFile("md:poems", "Poems", "Blake", shaB, 200, BookFileKind.MARKDOWN)
+        val valid = listOf(epub, markdown)
+        assertEquals(valid, decodeBookBackup(encodeBookBackup(valid).decodeToString()))
+
+        for (invalid in listOf(epub.copy(bookId = markdown.bookId), markdown.copy(bookId = epub.bookId))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                decodeBookBackup(encodeBookBackup(listOf(invalid)).decodeToString())
+            }
         }
     }
 
@@ -87,5 +102,39 @@ class BookBackupTest {
         val plan2 = planBookRestore(listOf(exactRecord, titleClaimingExact), known, emptyMap())
         assertEquals(mapOf("file:///library/exact.epub" to "file:///library/exact.epub"), plan2.matched)
         assertEquals(listOf(titleClaimingExact), plan2.missing)
+    }
+
+    @Test
+    fun `unreadable exact digest and metadata matches do not stand in for archived EPUBs`() {
+        val files = listOf(
+            BackedUpBookFile("calibre:exact", "Poems", "Blake", shaA, 100),
+            BackedUpBookFile("calibre:original", "Novel", "Author", shaB, 200),
+        )
+        val known = listOf(
+            KnownBook("calibre:exact", "Poems", "Blake"),
+            KnownBook("file:///library/$shaA.epub", "Poems", "Blake"),
+            KnownBook("file:///library/novel.epub", "Novel", "Author"),
+        )
+        val copies = mapOf(shaA to "file:///library/$shaA.epub")
+
+        val plan = planBookRestore(files, known, copies) { false }
+
+        assertTrue(plan.matched.isEmpty())
+        assertEquals(files, plan.missing)
+    }
+
+    @Test
+    fun `a Markdown namesake and an EPUB by another author do not claim an archived EPUB`() {
+        val epub = BackedUpBookFile("calibre:original", "Poems", "Blake", shaA, 100)
+        val markdown = BackedUpBookFile("md:first", "Poems", "Blake", shaB, 200, BookFileKind.MARKDOWN)
+        val known = listOf(
+            KnownBook("md:first", "Poems", "Blake"),
+            KnownBook("file:///library/poems.epub", "Poems", "Keats"),
+        )
+
+        val plan = planBookRestore(listOf(epub, markdown), known, emptyMap())
+
+        assertEquals(mapOf(markdown.bookId to markdown.bookId), plan.matched)
+        assertEquals(listOf(epub), plan.missing)
     }
 }
