@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.chmouel.liseur.container
 import com.chmouel.liseur.data.markdown.MdImporter
+import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.remote.RemoteHttp
 import java.io.File
 import java.security.MessageDigest
@@ -74,6 +75,13 @@ class MdBundleDownloadWorker(
                         // resolve would fall back to the title — which the
                         // server refuses to use for a bundle for good reason.
                         rememberDigest(container, imported.bookId, inputData.getString(KEY_SHA256))
+                        // The bundle arrived after this run's naming pass, so
+                        // the book has no work alias yet and the Markdown
+                        // position pass would skip it until the next scheduled
+                        // sync. Ask for this one book now: naming resolves the
+                        // bundle by the digest just recorded, and the position
+                        // pass that follows lands the reader's place.
+                        container.requestBookSync(MdShelfBridge.urlFor(imported.bookId))
                         Result.success()
                     }
                     is MdImporter.Result.Fail -> {
