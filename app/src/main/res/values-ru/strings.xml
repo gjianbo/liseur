@@ -2781,4 +2781,11 @@
     <string name="settings_backup_main_library_profile">В копии есть настройки основной библиотеки, но вход не выполняется. Войдите через настройки подключения к библиотеке.</string>
     <string name="settings_backup_catalogs_restore_skipped">Пропущено каталогов из-за конфликта или неверных настроек: %1$d.</string>
     <string name="settings_backup_annotations_skipped">Не удалось привязать аннотации: %1$d.</string>
+    <string name="md_sync_unsynced">Не синхронизировано</string>
+    <string name="md_sync_reconfirm">Нужно подтвердить заново</string>
+    <string name="md_sync_reason_body_too_long">Заметка слишком длинная</string>
+    <string name="md_sync_reason_server_full">Сервер временно заполнен</string>
+    <string name="md_sync_reason_waiting">Ожидание повторной попытки</string>
+    <string name="md_sync_reason_relocate">Нужно новое расположение</string>
+    <string name="md_sync_relocate_hint">Исходное положение изменилось, нужно подтвердить заново</string>
 </resources>

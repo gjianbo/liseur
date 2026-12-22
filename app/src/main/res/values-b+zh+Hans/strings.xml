@@ -2514,4 +2514,11 @@
     <string name="settings_backup_main_library_profile">备份包含主书库配置，但不会自动登录。请打开书库连接并登录。</string>
     <string name="settings_backup_catalogs_restore_skipped">因冲突或配置无效而跳过的书库：%1$d 个。</string>
     <string name="settings_backup_annotations_skipped">未能关联到书籍或章节的标注：%1$d 条。</string>
+    <string name="md_sync_unsynced">未同步</string>
+    <string name="md_sync_reconfirm">需重新确认</string>
+    <string name="md_sync_reason_body_too_long">正文过长</string>
+    <string name="md_sync_reason_server_full">服务器暂满</string>
+    <string name="md_sync_reason_waiting">等待重试</string>
+    <string name="md_sync_reason_relocate">需重新定位</string>
+    <string name="md_sync_relocate_hint">原文位置已变化，需重新确认</string>
 </resources>

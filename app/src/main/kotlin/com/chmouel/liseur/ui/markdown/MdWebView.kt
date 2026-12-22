@@ -12,6 +12,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.webkit.WebViewCompat
@@ -41,7 +42,32 @@ data class MdVisualMark(
     val tint: String?,
     /** The words the mark sits on; empty on marks made before it was stored. */
     val ref: MdAnchorRef = MdAnchorRef(),
+    /**
+     * When true, the mark must be found at its own anchor or quoted block: the
+     * whole-chapter search fallback is never used. Synced-in marks carry it so
+     * a mark whose passage moved is not painted over the same words elsewhere.
+     */
+    val exactOnly: Boolean = false,
 )
+
+/** [marks] as the page's range payload. Exact-only marks say so on the wire. */
+internal fun mdRangesJson(marks: List<MdVisualMark>): String = JSONArray().apply {
+    marks.forEach { mark ->
+        val entry = JSONObject()
+            .put("anchor", mark.anchor)
+            .put("text", mark.text)
+            .put("tint", mark.tint ?: "YELLOW")
+        if (mark.exactOnly) entry.put("exact", true)
+        // Sent only when the mark knows them: a row written before the
+        // anchors existed must not be handed empty strings, or the page
+        // would search for a quote that is not there instead of using the
+        // offset it does have.
+        mark.ref.selector?.let { entry.put("selector", it) }
+        mark.ref.before?.let { entry.put("before", it) }
+        mark.ref.after?.let { entry.put("after", it) }
+        put(entry)
+    }
+}.toString().replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 internal class MdWebView(
     private val context: Context,
@@ -184,6 +210,7 @@ internal class MdWebView(
                     "image" -> onImage(json.optString("src"), json.optString("alt"))
                     "link" -> onLink(json.optString("target"))
                     "swipe" -> onSwipe(json.optBoolean("forward", true))
+                    "relocation" -> announceRelocationNeeded()
                     "selection" -> onSelection(
                         json.optString("text"), json.optString("anchor"),
                         json.toAnchorRef(),
@@ -232,6 +259,8 @@ internal class MdWebView(
          * of the page, not of the jump, so it is handed over with it.
          */
         speak: MdAnchorRef? = null,
+        /** Land only on the anchor or its quoted block; never search the whole chapter. */
+        jumpExact: Boolean = false,
     ) {
         activeChapter = chapterId
         val nonce = UUID.randomUUID().toString()
@@ -262,7 +291,10 @@ internal class MdWebView(
             append("window.MD_TOKEN=").append(quoted(nonce)).append(';')
             if (!jumpTo.isNullOrBlank()) append("window.MD_SCROLL_PENDING=").append(quoted(jumpTo))
                 .append(";window.MD_SCROLL_PENDING_AT=").append(jumpOccurrence).append(';')
-            if (!jumpAnchor.isNullOrBlank()) append("window.MD_JUMP=").append(quoted(jumpAnchor)).append(';')
+            if (!jumpAnchor.isNullOrBlank()) {
+                append("window.MD_JUMP=").append(quoted(jumpAnchor)).append(';')
+                if (jumpExact) append("window.MD_JUMP_EXACT=true;")
+            }
             append("window.MD_JUMP_REF=").append(refJson(jumpRef)).append(';')
             if (speak != null) append("window.MD_SPEAK_PENDING=").append(refJson(speak)).append(';')
             append("</script>")
@@ -279,11 +311,31 @@ internal class MdWebView(
         view.evaluateJavascript("window.MD_RANGES=${rangesJson(marks)}; window.MD_APPLY_RANGES?.()", null)
     }
 
-    fun jump(anchor: String, fallbackText: String? = null, ref: MdAnchorRef = MdAnchorRef()) {
+    fun jump(
+        anchor: String,
+        fallbackText: String? = null,
+        ref: MdAnchorRef = MdAnchorRef(),
+        exactOnly: Boolean = false,
+    ) {
+        if (exactOnly) {
+            view.evaluateJavascript("window.MD_GO?.(${quoted(anchor)}, ${refJson(ref)}, true)") { value ->
+                if (value?.trim() != "true") announceRelocationNeeded()
+            }
+            return
+        }
         view.evaluateJavascript(
             "window.MD_GO?.(${quoted(anchor)}, ${refJson(ref)}) || window.MD_FIND?.(${quoted(fallbackText.orEmpty())})",
             null,
         )
+    }
+
+    /** A synced-in mark no longer sits where its quote says; tell the reader once. */
+    private fun announceRelocationNeeded() {
+        Toast.makeText(
+            context,
+            context.getString(com.chmouel.liseur.R.string.md_sync_relocate_hint),
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     /** Tints the sentence being read aloud, or clears the tint when [ref] is null. */
@@ -323,22 +375,7 @@ internal class MdWebView(
 
     fun checkpoint() = view.evaluateJavascript("window.MD_REPORT?.()", null)
 
-    private fun rangesJson(marks: List<MdVisualMark>): String = JSONArray().apply {
-        marks.forEach { mark ->
-            val entry = JSONObject()
-                .put("anchor", mark.anchor)
-                .put("text", mark.text)
-                .put("tint", mark.tint ?: "YELLOW")
-            // Sent only when the mark knows them: a row written before the
-            // anchors existed must not be handed empty strings, or the page
-            // would search for a quote that is not there instead of using the
-            // offset it does have.
-            mark.ref.selector?.let { entry.put("selector", it) }
-            mark.ref.before?.let { entry.put("before", it) }
-            mark.ref.after?.let { entry.put("after", it) }
-            put(entry)
-        }
-    }.toString().escapeScript()
+    private fun rangesJson(marks: List<MdVisualMark>): String = mdRangesJson(marks)
 
     /**
      * The words a page message carries, if it carries any.
@@ -914,7 +951,7 @@ internal class MdWebView(
             </script>
         """
 
-        private const val LOCATION_JS = """
+        internal const val LOCATION_JS = """
             <script>
             (function () {
                 var root = document.getElementById('md-content');
@@ -1123,7 +1160,7 @@ internal class MdWebView(
                  * is a miss, not an answer. That check is the whole reason the
                  * quote is worth storing.
                  */
-                function rangeFor(anchor, selector, before, highlight, after) {
+                function rangeFor(anchor, selector, before, highlight, after, exactOnly) {
                     var range = rangeAt(anchor);
                     if (range) {
                         var seen = range.toString().trim();
@@ -1133,7 +1170,10 @@ internal class MdWebView(
                         var quoted = quoteAt(selector, before, highlight, after);
                         if (quoted) return quoted;
                     }
-                    return nearby(highlight);
+                    // A synced-in mark has to sit where its own anchor or quoted
+                    // block says: searching the whole chapter would paint it
+                    // over the same words somewhere else.
+                    return exactOnly ? null : nearby(highlight);
                 }
                 function reveal(rect) {
                     if (!rect || (!rect.height && !rect.width)) return false;
@@ -1144,7 +1184,7 @@ internal class MdWebView(
                     var range = nearbyAt(text, occurrence);
                     return range ? reveal(range.getBoundingClientRect()) : false;
                 };
-                window.MD_GO = function (anchor, ref) {
+                window.MD_GO = function (anchor, ref, exactOnly) {
                     // The words first when there are any: they survive the
                     // re-render that moves every offset in the chapter. A mark
                     // made before they were stored has none, and falls through
@@ -1162,6 +1202,7 @@ internal class MdWebView(
                     if (anchor.indexOf('b:') === 0) {
                         var quoted = byQuote();
                         if (quoted) return reveal(quoted.getBoundingClientRect());
+                        if (exactOnly) return false;
                         var parts = anchor.split(':'), block = blocks()[Number(parts[1])];
                         if (!block) return false;
                         var rect = block.getBoundingClientRect();
@@ -1170,7 +1211,8 @@ internal class MdWebView(
                     }
                     var range = rangeFor(
                         anchor,
-                        ref && ref.selector, ref && ref.before, ref && ref.highlight, ref && ref.after
+                        ref && ref.selector, ref && ref.before, ref && ref.highlight, ref && ref.after,
+                        !!exactOnly
                     );
                     if (!range) return false;
                     var element = range.startContainer.parentElement;
@@ -1190,7 +1232,7 @@ internal class MdWebView(
                         // chapter. A mark made before the words were stored has
                         // no selector and starts at the last one, as it always
                         // did.
-                        var range = rangeFor(mark.anchor, mark.selector, mark.before, mark.text, mark.after);
+                        var range = rangeFor(mark.anchor, mark.selector, mark.before, mark.text, mark.after, !!mark.exact);
                         if (range) (highlights[mark.tint.toLowerCase()] || highlights.yellow).add(range);
                     });
                     colors.forEach(function (color) { CSS.highlights.set('md-' + color, highlights[color]); });
@@ -1377,7 +1419,18 @@ internal class MdWebView(
                 Promise.resolve(window.MD_RENDERED).catch(function () {}).then(function () {
                     window.MD_APPLY_RANGES();
                     requestAnimationFrame(function () {
-                        if (window.MD_JUMP) window.MD_GO(window.MD_JUMP, window.MD_JUMP_REF) || window.MD_FIND(window.MD_SCROLL_PENDING, window.MD_SCROLL_PENDING_AT);
+                        if (window.MD_JUMP) {
+                            var landed = window.MD_GO(window.MD_JUMP, window.MD_JUMP_REF, !!window.MD_JUMP_EXACT);
+                            if (!landed) {
+                                if (window.MD_JUMP_EXACT) {
+                                    window.MdReader.postMessage(JSON.stringify({
+                                        token: window.MD_TOKEN, type: 'relocation'
+                                    }));
+                                } else {
+                                    window.MD_FIND(window.MD_SCROLL_PENDING, window.MD_SCROLL_PENDING_AT);
+                                }
+                            }
+                        }
                         // The voice may have moved on before the page was
                         // laid out; what was handed over is the last thing it
                         // said, so this is the sentence to tint.

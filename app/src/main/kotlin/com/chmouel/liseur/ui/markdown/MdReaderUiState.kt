@@ -49,6 +49,11 @@ data class MdReaderUiState(
     /** Which time [jumpToText] appears in the chapter, so a repeated word opens the right one. */
     val jumpOccurrence: Int = 0,
     /**
+     * A synced-in mark whose jump may only land on its own anchor or quoted
+     * block, never on the same words elsewhere in the chapter.
+     */
+    val jumpExact: Boolean = false,
+    /**
      * The sentence being read aloud, when the voice is on this page.
      *
      * Held apart from [jumpRef] because it outlives one jump: the page keeps

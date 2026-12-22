@@ -8,6 +8,9 @@ import com.chmouel.liseur.data.db.BookAnnotationDao
 import com.chmouel.liseur.data.db.RemoteServerDao
 import com.chmouel.liseur.data.db.WorkAlias
 import com.chmouel.liseur.data.db.WorkIdentityDao
+// FORK(gjianbo/liseur): Markdown annotations live in mdbooks.db and sync
+// through MdAnnotationSync; this EPUB pass must never touch their rows.
+import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.remote.RemoteCredentials
 import com.chmouel.liseur.data.remote.RemoteHttpFailure
 import com.chmouel.liseur.data.remote.SyncFailure
@@ -120,7 +123,14 @@ class LiseurSyncAnnotations(
 
     suspend fun sync(peer: Peer, book: String?): Outcome {
         val progress = Progress()
-        val aliases = identityDao.aliasesFor(peer.peerId).filter { it.usable }
+        // FORK(gjianbo/liseur): Markdown books share the work_alias table
+        // (their server bundle is a work too) but their annotations are synced
+        // by MdAnnotationSync from mdbooks.db. Ignore `md:` aliases here so a
+        // Markdown annotation is never pushed, pulled or deleted under an EPUB
+        // account's token (F2-2 / U-7).
+        val aliases = identityDao.aliasesFor(peer.peerId).filter {
+            it.usable && !MdShelfBridge.isMarkdownUrl(it.bookUrl)
+        }
         val openable = openableUrls().toSet()
         val works = aliases.filter { it.bookUrl in openable }.mapTo(mutableSetOf()) { it.workId }
 
@@ -130,7 +140,18 @@ class LiseurSyncAnnotations(
         if (works.isNotEmpty()) pull(peer, aliases, openable, works, progress)
         if (progress.stopped) return progress.outcome()
 
-        val annotated = if (book == null) annotationDao.annotatedBooks().toSet() else setOf(book)
+        // FORK(gjianbo/liseur): earlier builds let this pass pull Markdown
+        // records into the main `annotations` table (book_id `md:…`). Those
+        // rows are not EPUB annotations: ignore them here rather than push
+        // them to whichever account is connected next.
+        val annotated = when {
+            book == null -> annotationDao.annotatedBooks()
+                .filterNot { MdShelfBridge.isMarkdownUrl(it) }
+                .toSet()
+
+            MdShelfBridge.isMarkdownUrl(book) -> emptySet()
+            else -> setOf(book)
+        }
         val candidates = aliases.filter {
             if (book == null) it.bookUrl in openable || it.bookUrl in annotated
             else it.bookUrl == book
@@ -166,7 +187,11 @@ class LiseurSyncAnnotations(
      * is not a leak, it is the whole mechanism.
      */
     private suspend fun settle(peer: Peer, aliases: List<WorkAlias>, progress: Progress) {
+        // FORK(gjianbo/liseur): a pending row for a Markdown book was written
+        // by an earlier build's mistake; replaying it is exactly the leak this
+        // pass must not cause. Markdown pending requests belong to MdAnnotationSync.
         val pending = syncDao.pendingFor(peer.peerId)
+            .filterNot { MdShelfBridge.isMarkdownUrl(it.bookId) }
         if (pending.isEmpty()) return
 
         val writes = pending.filter {
@@ -287,6 +312,9 @@ class LiseurSyncAnnotations(
         if (row != null && (row.pending || dirty(row, local, aliases))) return false
 
         val knownBook = row?.bookId ?: local?.bookId
+        // FORK(gjianbo/liseur): a Markdown book's annotations are not EPUB
+        // annotations, even when stale rows exist in the main table.
+        if (knownBook != null && MdShelfBridge.isMarkdownUrl(knownBook)) return false
         if (record.deleted) {
             if (knownBook == null || (eligibleBooks != null && knownBook !in eligibleBooks)) return false
             annotationDao.deleteById(record.id)

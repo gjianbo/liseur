@@ -4,12 +4,10 @@ import com.chmouel.liseur.data.db.BookDao
 import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.data.markdown.MdDatabase
-import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdShelfProjection
 import com.chmouel.liseur.data.markdown.MdSyncEvent
 import com.chmouel.liseur.data.markdown.MdSyncStore
 import com.chmouel.liseur.data.markdown.MdSyncStream
-import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.data.remote.RemoteCredentials
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +24,10 @@ data class MdSyncPass(
     val more: Boolean,
     val degraded: Int = 0,
     val skipped: Int = 0,
+    /** Records this pass landed from the Markdown annotation feed. */
+    val annotationsPulled: Int = 0,
+    /** Writes and deletes the annotation pass saw settled by the server. */
+    val annotationsPushed: Int = 0,
 )
 
 /**
@@ -50,6 +52,13 @@ class MdSyncRunner(
     private val identityDao: WorkIdentityDao,
     private val deviceKey: suspend () -> String,
     private val now: () -> Long = System::currentTimeMillis,
+    /**
+     * The Markdown annotation pass, or null when this runner was built without
+     * one. Null keeps every existing behaviour byte for byte; production
+     * injects the real pass, which runs after the position pass in the same
+     * Markdown stage.
+     */
+    private val annotations: MdAnnotationSync? = null,
 ) {
 
     /** One page is the server's own maximum; asking for more is ignored. */
@@ -79,10 +88,28 @@ class MdSyncRunner(
         val bindings = bindings(accountKey, onlyBookUrl)
         // Nothing on this shelf to sync: the cursor is deliberately untouched,
         // so the first book to arrive seeds from the snapshot instead of
-        // re-reading an account's whole history. The account's stock of
-        // skipped positions still comes back with the answer.
+        // re-reading an account's whole history. Annotation requests already in
+        // flight are still settled first: removing a download keeps its marks
+        // and the bytes that were sent for them, and those must finish landing.
         if (bindings.isEmpty()) {
-            return pass(store, accountKey, more = false, degraded = 0)
+            // A book-scoped signal narrows the position bindings, but it must
+            // not narrow the annotation pull: only an account with no bound
+            // Markdown work at all settles and stops. If other works are bound,
+            // the annotation pass still pulls the account's feed (and skips
+            // reconcile/push/deletes because this scope is empty).
+            val accountWide = mdWorkBindings(bookDao, identityDao, accountKey, null)
+            if (accountWide.isEmpty()) {
+                val settled = annotations?.settleOnly(baseUrl, credentials, accountKey)
+                return pass(store, accountKey, more = false, degraded = 0, annotationReport = settled)
+            }
+            val annotated = annotations?.sync(baseUrl, credentials, accountKey, onlyBookUrl)
+            return pass(
+                store,
+                accountKey,
+                more = annotated?.hasMore == true,
+                degraded = 0,
+                annotationReport = annotated,
+            )
         }
 
         val applier = MdPositionApply(md, library, serverDeviceId)
@@ -107,7 +134,10 @@ class MdSyncRunner(
             // First run for this account: the snapshot is the baseline, and the
             // cursor starts at its sequence rather than at zero.
             val seeded = seed(accountKey, baseUrl, credentials, receiver, store, bindings)
-                ?: return pass(store, accountKey, more = false, degraded = degraded)
+                ?: run {
+                    val annotated = annotations?.sync(baseUrl, credentials, accountKey, onlyBookUrl)
+                    return pass(store, accountKey, more = false, degraded = degraded, annotationReport = annotated)
+                }
             degraded += seeded.degraded
         }
 
@@ -128,7 +158,16 @@ class MdSyncRunner(
             arrived,
         )
         push(accountKey, baseUrl, credentials, bindings, skip = arrived)
-        return pass(store, accountKey, more = pulled.more, degraded = degraded)
+        // Markdown annotations ride the same stage, after the positions, so a
+        // work bound by this pass is already usable to them.
+        val annotated = annotations?.sync(baseUrl, credentials, accountKey, onlyBookUrl)
+        return pass(
+            store,
+            accountKey,
+            more = pulled.more || annotated?.hasMore == true,
+            degraded = degraded,
+            annotationReport = annotated,
+        )
     }
 
     /** Reads the account's unplaceable stock back from the table. */
@@ -137,10 +176,13 @@ class MdSyncRunner(
         accountKey: String,
         more: Boolean,
         degraded: Int,
+        annotationReport: MdAnnotationReport? = null,
     ): MdSyncPass = MdSyncPass(
         more = more,
         degraded = degraded,
         skipped = store.eventCount(accountKey, MdSyncEvent.REASON_UNPLACEABLE),
+        annotationsPulled = annotationReport?.pulled ?: 0,
+        annotationsPushed = annotationReport?.pushed ?: 0,
     )
 
     /**
@@ -152,26 +194,10 @@ class MdSyncRunner(
      * server's own rule is that a bundle is identified by its bytes alone.
      */
     private suspend fun bindings(account: String, onlyBookUrl: String?): Map<String, Binding> {
-        val books = if (onlyBookUrl == null) bookDao.allOnce() else listOfNotNull(bookDao.getByUrl(onlyBookUrl))
-        // The work's name is the server's, and it lives in `work_alias` —
-        // `remoteUuid` is only the catalog's own id for the book, which a
-        // Markdown row never has at all. Reading the wrong column made every
-        // shelf look unbound, and the pass did nothing.
-        val aliases = identityDao.aliasesFor(account).associateBy { it.bookUrl }
-        val out = mutableMapOf<String, Binding>()
-        for (book in books) {
-            if (!book.isMarkdownBook()) continue
-            val alias = aliases[book.url] ?: continue
-            // A guess is not a name. A low-confidence match is one title and
-            // author away from some other book with the same title; the reader
-            // has to confirm it before anything is synced under it.
-            if (!alias.usable) continue
-            // A digest is required, not optional: it is the edition the ops
-            // are written against.
-            val digest = identityDao.fingerprint(book.url)?.sha256?.takeIf { it.isNotBlank() } ?: continue
-            out[alias.workId] = Binding(book.url.removePrefix(MdShelfBridge.URL_PREFIX), digest)
-        }
-        return out
+        // The rule lives in one place so the position pass and the annotation
+        // pass always agree on which Markdown books are bound here.
+        return mdWorkBindings(bookDao, identityDao, account, onlyBookUrl)
+            .mapValues { (_, binding) -> Binding(binding.bookId, binding.editionSha) }
     }
 
     /** Builds the baseline from `/v1/heads` and plants the cursor at its sequence. */

@@ -2671,4 +2671,11 @@
     <string name="settings_backup_main_library_profile">O backup contém as configurações da biblioteca principal, mas não faz login. Entre pelas configurações de conexão da biblioteca.</string>
     <string name="settings_backup_catalogs_restore_skipped">Catálogos ignorados por conflitos ou configurações inválidas: %1$d.</string>
     <string name="settings_backup_annotations_skipped">Anotações que não puderam ser vinculadas: %1$d.</string>
+    <string name="md_sync_unsynced">Não sincronizado</string>
+    <string name="md_sync_reconfirm">Precisa de reconfirmação</string>
+    <string name="md_sync_reason_body_too_long">A nota é muito longa</string>
+    <string name="md_sync_reason_server_full">O servidor está temporariamente cheio</string>
+    <string name="md_sync_reason_waiting">Aguardando nova tentativa</string>
+    <string name="md_sync_reason_relocate">Precisa ser reposicionado</string>
+    <string name="md_sync_relocate_hint">A posição original mudou, precisa ser reconfirmada</string>
 </resources>

@@ -155,6 +155,26 @@ abstract class MdSyncDao {
     @Query("DELETE FROM md_sync_pushed WHERE book_id IN (:bookIds)")
     abstract suspend fun dropPushedFor(bookIds: List<String>)
 
+    /** Every M2 sync row belonging to [account] across the four tables. */
+    @Query(
+        "SELECT (SELECT COUNT(*) FROM md_sync_cursor WHERE account_key = :account) + " +
+            "(SELECT COUNT(*) FROM md_sync_event WHERE account_key = :account) + " +
+            "(SELECT COUNT(*) FROM md_sync_seed WHERE account_key = :account) + " +
+            "(SELECT COUNT(*) FROM md_sync_pushed WHERE account_key = :account)",
+    )
+    abstract suspend fun accountRowCount(account: String): Int
+
+    @Query("UPDATE md_sync_cursor SET account_key = :to WHERE account_key = :from")
+    abstract suspend fun rekeyCursors(from: String, to: String)
+
+    @Query("UPDATE md_sync_event SET account_key = :to WHERE account_key = :from")
+    abstract suspend fun rekeyEvents(from: String, to: String)
+
+    @Query("UPDATE md_sync_seed SET account_key = :to WHERE account_key = :from")
+    abstract suspend fun rekeySeeds(from: String, to: String)
+
+    @Query("UPDATE md_sync_pushed SET account_key = :to WHERE account_key = :from")
+    abstract suspend fun rekeyPushed(from: String, to: String)
 }
 
 /**
@@ -291,7 +311,56 @@ class MdSyncStore(private val db: MdDatabase) {
             dao.dropEvents(account)
             dao.dropSeeds(account)
             dao.dropPushed(account)
+            // The annotation stream's per-account state goes with the
+            // position stream's. The marks themselves stay on the device;
+            // signing in again treats them as never-confirmed creates.
+            val annotations = db.annotationSync()
+            annotations.dropSync(account)
+            annotations.dropCursor(account)
+            annotations.dropWorks(account)
         }
+    }
+
+    /**
+     * Moves everything an account had confirmed from [from] to [to].
+     *
+     * Answers false, changing nothing, when [to] already holds any sync row in
+     * this database — merging two accounts' cursors, events or annotation
+     * state would silently mix what each server confirmed. Carrying the main
+     * database's rows has to be refused as a whole in that case, which is why
+     * the check is done here, where both databases' Markdown tables are visible.
+     */
+    suspend fun rekeyAccount(from: String, to: String): Boolean {
+        if (from == to) return true
+        return db.withTransaction {
+            val annotations = db.annotationSync()
+            if (dao.accountRowCount(to) > 0 || annotations.countAccount(to) > 0) {
+                return@withTransaction false
+            }
+            dao.rekeyCursors(from, to)
+            dao.rekeyEvents(from, to)
+            dao.rekeySeeds(from, to)
+            dao.rekeyPushed(from, to)
+            annotations.rekeySync(from, to)
+            annotations.rekeyCursor(from, to)
+            annotations.rekeyWorks(from, to)
+            // Ownership lives on the marks themselves, not on the sync
+            // tables, so a rekey carries it too in the same transaction.
+            db.notes().rekeyOwner(from, to)
+            db.bookmarks().rekeyOwner(from, to)
+            true
+        }
+    }
+
+    /**
+     * Whether this account already holds any Markdown sync row in either the
+     * position tables or the annotation tables.
+     *
+     * The main database cannot see these rows when it decides whether a
+     * rekey's target key is free, so the account repository asks here first.
+     */
+    suspend fun accountOccupied(account: String): Boolean = db.withTransaction {
+        dao.accountRowCount(account) > 0 || db.annotationSync().countAccount(account) > 0
     }
 
     /**

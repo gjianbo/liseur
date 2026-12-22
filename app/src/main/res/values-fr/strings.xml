@@ -2601,4 +2601,11 @@
     <string name="settings_backup_main_library_profile">La sauvegarde contient les paramètres de la bibliothèque principale, mais ne vous connecte pas. Connectez-vous depuis les paramètres de connexion.</string>
     <string name="settings_backup_catalogs_restore_skipped">Catalogues ignorés en raison de conflits ou de paramètres non valides : %1$d.</string>
     <string name="settings_backup_annotations_skipped">Annotations qui n’ont pas pu être rattachées : %1$d.</string>
+    <string name="md_sync_unsynced">Non synchronisé</string>
+    <string name="md_sync_reconfirm">À reconfirmer</string>
+    <string name="md_sync_reason_body_too_long">La note est trop longue</string>
+    <string name="md_sync_reason_server_full">Le serveur est temporairement saturé</string>
+    <string name="md_sync_reason_waiting">En attente d’une nouvelle tentative</string>
+    <string name="md_sync_reason_relocate">À repositionner</string>
+    <string name="md_sync_relocate_hint">L’emplacement d’origine a changé, à reconfirmer</string>
 </resources>

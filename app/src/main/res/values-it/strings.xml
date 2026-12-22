@@ -2601,4 +2601,11 @@
     <string name="settings_backup_main_library_profile">Il backup contiene le impostazioni della biblioteca principale, ma non effettua l’accesso. Accedi dalle impostazioni di connessione.</string>
     <string name="settings_backup_catalogs_restore_skipped">Cataloghi ignorati per conflitti o impostazioni non valide: %1$d.</string>
     <string name="settings_backup_annotations_skipped">Annotazioni che non è stato possibile associare: %1$d.</string>
+    <string name="md_sync_unsynced">Non sincronizzato</string>
+    <string name="md_sync_reconfirm">Da riconfermare</string>
+    <string name="md_sync_reason_body_too_long">La nota è troppo lunga</string>
+    <string name="md_sync_reason_server_full">Il server è temporaneamente pieno</string>
+    <string name="md_sync_reason_waiting">In attesa di un nuovo tentativo</string>
+    <string name="md_sync_reason_relocate">Da riposizionare</string>
+    <string name="md_sync_relocate_hint">La posizione originale è cambiata, da riconfermare</string>
 </resources>

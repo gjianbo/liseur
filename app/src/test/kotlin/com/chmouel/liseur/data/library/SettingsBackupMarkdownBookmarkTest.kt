@@ -131,7 +131,7 @@ class SettingsBackupMarkdownBookmarkTest {
         assertEquals("第一章", entry.getString("chapter"))
 
         // The device that restores this file has the book, not the ribbon.
-        md.bookmarks().delete(bookId, chapterId, anchor)
+        md.bookmarks().deleteById(md.bookmarks().list(bookId).single().bookmarkId)
         assertTrue(md.bookmarks().list(bookId).isEmpty())
 
         val contents = decodeAnnotationBackup(file.readText()) as BackupContents.Readable

@@ -702,3 +702,109 @@ as before; nothing is added to `SyncReport`, `SettingsIndex` or
 `md_sync_event`, the account card shows the skipped-positions line with that
 count (and the count follows the account after switching); with zero rows the
 line is absent. The card's EPUB pulled/pushed lines are unchanged.
+
+### 29. Markdown annotations get their device key and signal a book sync
+
+The Markdown annotation repository and the backup repository both need this
+device's key (the same one `MdSyncRunner` receives) to mint wire ids that no
+other device will mint, and the repository needs one callback to ask for a
+book sync after a local mark changes. The logic stays in `data/markdown` and
+`data/liseursync`; the container only passes the two values.
+
+| File | Where | Change |
+|---|---|---|
+| `AppContainer.kt` | `mdAnnotations` lazy registration | constructor arguments `deviceKey = { deviceIdentity.current().id }`, `onLocalChanged = { bookId -> requestBookSync(MdShelfBridge.urlFor(bookId)) }` and `currentAccount = { markdownAnnotationAccount() }` (F2 ownership, §7.4) |
+| `AppContainer.kt` | `markdownAnnotationAccount()` helper | reads the connected `remote_server` row and returns its `accountKey` only when `kind == LISEUR_SYNC`; null otherwise |
+| `AppContainer.kt` | `annotationBackup` `.apply { … }` | `deviceKey = { deviceIdentity.current().id }` and `currentAccount = { markdownAnnotationAccount() }` beside `markdown = mdDatabase`; both are suspend providers because `DeviceIdentityRepository.current()` and the server DAO are suspend |
+
+**Why.** `wire_id` is `md1-` plus a hash over the device key and the local
+record key; without the key a new Markdown mark was stored with `wire_id = NULL`
+and an old backup's local key stayed unassigned. The callback is the only thing
+`MdAnnotationRepository` knows about sync: every local save, recolour, toggle or
+delete that commits calls it with the book id, and the container turns that into
+`requestBookSync("md:<bookId>")` — the same book-scoped signal EPUB position
+edits use.
+
+**Check.** On a device with a liseur-sync account, create a Markdown highlight,
+recolour it, write a paragraph note, clear its body, add and remove a bookmark,
+and delete a highlight: each row carries a `md1-…` `wire_id` (the local key never
+changes when a migrated row gets one), and each action schedules one
+book-scoped sync for `md:<bookId>`. Export an annotation backup with a legacy
+`n_`/`h_`/`b_` mark present: the exported id is the wire id minted from this
+device's key. `MdAnnotationWireTest` and `MdAnnotationRepositoryTest` cover the
+pure rules and the callback order.
+
+### 30. Markdown annotations ride the Markdown stage and follow their account
+
+The Markdown annotation pass (`data/liseursync/MdAnnotationSync.kt`) is its own
+fork-owned engine over `mdbooks.db`. Two upstream files only register it:
+`AppContainer` builds it into the existing `MdSyncRunner` and hands the account
+repository three small hooks into `mdbooks.db`, and `RemoteAccountRepository`
+calls those hooks where it already drops or carries a liseur-sync peer's state.
+
+| File | Where | Change |
+|---|---|---|
+| `AppContainer.kt` | `mdDatabase` block | `markdownPeerStore` lambda: reaches `MdSyncStore(mdDatabase)` only when `context.getDatabasePath(MdDatabase.NAME).exists()`, so a disconnect never opens the Markdown database on a phone that has none |
+| `AppContainer.kt` | `RemoteAccountRepository(...)` beside `forgetTranslationPeer` / `rekeyTranslationPeer` | `forgetMarkdownPeer = { key -> markdownPeerStore()?.forgetAccount(key) }`, `rekeyMarkdownPeer = { from, to -> markdownPeerStore()?.rekeyAccount(from, to) }`, `markdownPeerOccupied = { key -> markdownPeerStore()?.accountOccupied(key) == true }` |
+| `AppContainer.kt` | `LiseurSyncPositionSync(markdown = MdSyncRunner(...))` | new `annotations = MdAnnotationSync(md = mdDatabase, library = database, bookDao = …, identityDao = …, deviceKey = { deviceIdentity.current().id }, http = liseurSyncHttp)` argument beside `deviceKey` |
+| `RemoteAccountRepository.kt` | constructor, after `rekeyTranslationPeer` | three defaulted null parameters: `forgetMarkdownPeer: (suspend (String) -> Unit)?`, `rekeyMarkdownPeer: (suspend (String, String) -> Unit)?`, `markdownPeerOccupied: (suspend (String) -> Boolean)?` |
+| `RemoteAccountRepository.kt` | `carryPeerState`, the `occupied` sum | `+ (if (markdownPeerOccupied?.invoke(to) == true) 1 else 0)` — the main-database counts cannot see `mdbooks.db`, so the target key is asked about where both databases are visible |
+| `RemoteAccountRepository.kt` | `carryPeerState`, after `rekeyTranslationPeer` | `rekeyMarkdownPeer?.invoke(from, to)` |
+| `RemoteAccountRepository.kt` | `forgetSyncPeer`, after `forgetTranslationPeer` | `forgetMarkdownPeer?.invoke(server.accountKey)` |
+
+**Why.** Highlights, paragraph notes and bookmarks for Markdown books sync to
+liseur-sync's annotation API (ADR-0028) over state kept in `mdbooks.db`
+(`md_annotation_sync`, `md_annotation_cursor`, `md_annotation_work` plus the M2
+position tables). The engine runs after the position pass inside the same
+`markdown` stage, and `MdSyncRunner`'s `annotations` parameter defaults to null
+so existing position-only constructions and tests are unchanged. Every door out
+of an account already converges on `forgetSyncPeer`, and a rekey on
+`carryPeerState`; the hooks keep the Markdown tables there too. The third
+parameter exists because `carryPeerState`'s `occupied` count only reads
+`liseur.db`: a target key that already holds Markdown sync rows in `mdbooks.db`
+must refuse the whole move (the old key stays, nothing moves) rather than let
+two accounts collide on `md_annotation_*` / `md_sync_*` primary keys.
+
+**Check.** Disconnect or switch a liseur-sync account: `md_sync_cursor`,
+`md_sync_event`, `md_sync_seed`, `md_sync_pushed`, `md_annotation_sync`,
+`md_annotation_cursor` and `md_annotation_work` hold no rows for the old
+account, while `md_note` and `md_bookmark` (and their `wire_id`s) are
+untouched. Reconnecting an account whose stable id was learned later moves all
+seven tables to the new key with the same row counts; if the target key already
+holds a Markdown sync row the account keeps its old key. A phone with no
+`mdbooks.db` never opens one on disconnect. `MdAnnotationLifecycleTest`,
+`MdAnnotationSyncTest`, `MdAnnotationInboundTest` and the existing
+`MdSyncRunnerTest` cover the hooks, the pass and the default-null runner.
+
+### 31. The EPUB annotation pass ignores Markdown books and Markdown rows
+
+Markdown books share `work_alias` with EPUB books (their server bundle is a
+work), and earlier builds let the upstream EPUB annotation pass read Markdown
+rows that had been copied into the main `annotations` table (`book_id` `md:…`)
+and push/pull them under whichever account was connected. Since F2
+(`owner_account`, U-7/M3-31) that leaks the old account's marks to a new
+account's server; this guard keeps the EPUB pass on EPUB books only.
+
+| File | Where | Change |
+|---|---|---|
+| `data/liseursync/LiseurSyncAnnotations.kt` | imports | `MdShelfBridge` (fork-owned `data/markdown`) |
+| `LiseurSyncAnnotations.kt` | `sync`, `aliases` | filter out `MdShelfBridge.isMarkdownUrl(it.bookUrl)` so `md:` work aliases never enter pull, reconcile, push or deletes |
+| `LiseurSyncAnnotations.kt` | `sync`, `annotated` | `annotatedBooks()` minus `md:` URLs; a `book` argument that is a Markdown URL yields `emptySet()` |
+| `LiseurSyncAnnotations.kt` | `settle`, `pending` | ignore pending `annotation_sync` rows whose `bookId` is `md:` (stale rows from the earlier bug are not replayed) |
+| `LiseurSyncAnnotations.kt` | `land`, after `knownBook` | return false when the known book URL is `md:` (a tombstone or live record must not touch the Markdown copy in the main table) |
+
+**Why.** `MdAnnotationSync` owns Markdown annotations in `mdbooks.db`; EPUB
+annotations belong to `liseur.db` `annotations` for non-Markdown books. Both
+use `work_alias` and the same server annotation API, so without this guard the
+EPUB pass pushed stale `md:` rows from the main table to every new account's
+token, polluting the server and returning as duplicates. This changes nothing
+for EPUB books (every filter only excludes `md:` URLs/rows).
+
+**Check.** `MdAnnotationSwitchIsolationTest` (F2-2) seeds Markdown rows in the
+main `annotations` table and a pending `annotation_sync` row, switches to a
+clean account in-process, runs the Markdown runner plus this EPUB pass: zero
+`POST /v1/annotations`, zero `DELETE`, no request body contains the old wire
+ids, the main annotations table is untouched and the persisted run after a
+rebuilt instance still sends nothing. `LiseurSyncAnnotationsTest`,
+`LiseurSyncPositionSyncTest` and the existing EPUB annotation suite remain
+green.

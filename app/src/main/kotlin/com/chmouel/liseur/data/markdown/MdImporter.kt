@@ -150,6 +150,10 @@ class MdImporter(
                 // nothing cascades it. Left behind, a re-download would think
                 // this book's place had already been sent and skip its seed.
                 db.sync().dropPushedFor(listOf(id))
+                // Since v8 the notes and ribbons no longer cascade with the
+                // book: removing a download keeps them, together with their
+                // annotation sync rows. Only the user deleting a mark, or a
+                // reconciled tombstone, removes one.
                 // The shelf row too, so the book leaves the library in the same
                 // breath. Idempotent: BookRemoval may already have deleted it.
                 bridge.unregister(id)
@@ -230,14 +234,14 @@ class MdImporter(
         val chapters = db.chapters().list(bookId)
         val ids = chapters.mapTo(mutableSetOf()) { it.chapterId }
         val byTitle = chapters.groupBy { it.title }
-            .mapNotNull { (title, group) -> group.singleOrNull()?.let { title to it.chapterId } }
+            .mapNotNull { (title, group) -> group.singleOrNull()?.let { title to it } }
             .toMap()
         db.notes().list(bookId).filter { it.chapterId !in ids }.forEach { note ->
-            note.chapter?.let(byTitle::get)?.let { db.notes().repoint(note.noteId, it) }
+            note.chapter?.let(byTitle::get)?.let { db.notes().repoint(note.noteId, it.chapterId, it.ident) }
         }
         db.bookmarks().list(bookId).filter { it.chapterId !in ids }.forEach { bookmark ->
             bookmark.chapter?.let(byTitle::get)
-                ?.let { db.bookmarks().rekey(bookId, bookmark.chapterId, it) }
+                ?.let { db.bookmarks().rekey(bookId, bookmark.chapterId, it.chapterId, it.ident) }
         }
         // Progress stores no title, so an orphan cannot be placed. Drop it rather
         // than keep a row the reader cannot open; the next page turn writes one.
@@ -508,10 +512,12 @@ class MdImporter(
             db.withTransaction {
                 // Repair path: move this book's marks onto the ids the import is
                 // about to write, in the same transaction that writes them.
+                val identByChapter = chapters.associate { it.chapterId to it.ident }
                 remap.forEach { (from, to) ->
                     if (from == to) return@forEach
-                    db.notes().rekey(bookId, from, to)
-                    db.bookmarks().rekey(bookId, from, to)
+                    val path = identByChapter[to] ?: return@forEach
+                    db.notes().rekey(bookId, from, to, path)
+                    db.bookmarks().rekey(bookId, from, to, path)
                     db.progress().rekey(bookId, from, to)
                 }
                 db.books().upsert(book)

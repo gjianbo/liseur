@@ -15,6 +15,8 @@ import com.chmouel.liseur.data.db.BookAnnotationDao
 import com.chmouel.liseur.data.markdown.MdDatabase
 import com.chmouel.liseur.data.markdown.MdImporter
 import com.chmouel.liseur.data.markdown.MdShelfBridge
+import com.chmouel.liseur.data.markdown.MdAnnotationRepository
+import com.chmouel.liseur.data.markdown.MdWireId
 import com.chmouel.liseur.domain.toBackupAnnotation
 import com.chmouel.liseur.domain.toMdBookmark
 import com.chmouel.liseur.domain.toMdNote
@@ -102,6 +104,22 @@ class AnnotationBackupRepository(
      * no Markdown marks to export, which is a real case, not a test fiction.
      */
     var markdown: MdDatabase? = null
+
+    /**
+     * Where restored legacy marks get their protocol identity.
+     *
+     * Backups written since v8 carry each mark's wire id. Older files carry a
+     * local key (`n_`/`h_`/`b_`); restoring one has to mint a wire id from this
+     * device's key so the mark uploads once as a new annotation instead of
+     * resurrecting someone else's id. Null leaves the mark unassigned until the
+     * sync pass fills it in. Set by the container beside [markdown].
+     */
+    var deviceKey: (suspend () -> String?)? = null
+    /**
+     * The liseur-sync account connected while a backup is restored, or null
+     * when none is connected: restored Markdown marks are owned by it (F2).
+     */
+    var currentAccount: (suspend () -> String?)? = null
     /** Writes bounded pages so the archive limit also bounds export memory. */
     suspend fun writeContents(file: File, maxBytes: Long): Int = withContext(Dispatchers.IO) {
         var written = 0L
@@ -263,6 +281,11 @@ class AnnotationBackupRepository(
      */
     private suspend fun markdownContents(): List<BackedUpBook> {
         val md = markdown ?: return emptyList()
+        // Export is a moment the protocol identities are needed: assign any
+        // missing one now, so the file carries wire ids rather than local keys.
+        deviceKey?.invoke()?.takeIf { it.isNotBlank() }?.let { key ->
+            MdAnnotationRepository(md).assignMissingWireIds(key)
+        }
         return md.books().list().mapNotNull { book ->
             val marks = md.notes().list(book.bookId).map { it.toBackupAnnotation() } +
                 md.bookmarks().list(book.bookId).map { it.toBackupAnnotation() }
@@ -366,6 +389,7 @@ class AnnotationBackupRepository(
         var added = 0
         var alreadyHere = 0
         var skipped = 0
+        val restoredBooks = linkedSetOf<String>()
         for (book in books) {
             val url = aliases[book.bookId] ?: book.bookId
             if (!MdShelfBridge.isMarkdownUrl(url)) {
@@ -379,13 +403,21 @@ class AnnotationBackupRepository(
                 for (mark in book.annotations) {
                     currentCoroutineContext().ensureActive()
                     when (restoreMarkdownMark(md, mark, bookId, chapters, chapterMap)) {
-                        MarkRestore.ADDED -> added++
+                        MarkRestore.ADDED -> {
+                            added++
+                            restoredBooks += bookId
+                        }
                         MarkRestore.ALREADY_HERE -> alreadyHere++
                         MarkRestore.SKIPPED -> skipped++
                     }
                 }
             }
         }
+        // A restored mark is a local change: give the merged book sync a signal
+        // so the next pass uploads it (as a new annotation when it brings a
+        // fresh wire id). Nothing is sent from here — the signal is the same
+        // one the reader's save path uses.
+        restoredBooks.forEach { bookId -> requestBookSync(MdShelfBridge.urlFor(bookId)) }
         return BackupResult.Imported(added, alreadyHere, skipped)
     }
 
@@ -398,23 +430,56 @@ class AnnotationBackupRepository(
         chapters: Set<String>,
         chapterAliases: Map<String, String>,
     ): MarkRestore {
+        val key = deviceKey?.invoke()?.takeIf { it.isNotBlank() }
+        val owner = currentAccount?.invoke()?.takeIf { it.isNotBlank() }
         if (mark.kind == AnnotationKind.BOOKMARK.name) {
             val bookmark = mark.toMdBookmark() ?: return MarkRestore.SKIPPED
             val chapterId = chapterAliases[bookmark.chapterId] ?: bookmark.chapterId
             if (chapterId !in chapters) return MarkRestore.SKIPPED
-            val inserted = md.bookmarks().insertMissing(bookmark.copy(bookId = bookId, chapterId = chapterId))
+            val chapter = md.chapters().get(chapterId) ?: return MarkRestore.SKIPPED
+            val row = bookmark.copy(
+                bookId = bookId,
+                chapterId = chapterId,
+                chapterPath = chapter.ident,
+                ownerAccount = owner,
+            )
+            val inserted = md.bookmarks().insertMissing(row)
+            // Only an old backup's `b_` key arrives without a wire id; wire ids
+            // from new backups (md1- or legacy remote ids) are already on the row
+            // and must never be re-minted here.
+            if (row.wireId == null && key != null) {
+                md.bookmarks().setWireIdIfUnset(
+                    row.bookmarkId,
+                    MdWireId.forBookmark(key, row.bookId, row.chapterId, row.anchor),
+                )
+            }
             return if (inserted != -1L) MarkRestore.ADDED else MarkRestore.ALREADY_HERE
         }
         val note = mark.toMdNote() ?: return MarkRestore.SKIPPED
         val chapterId = chapterAliases[note.chapterId] ?: note.chapterId
         if (chapterId !in chapters) return MarkRestore.SKIPPED
-        val inserted = md.notes().insertMissing(note.copy(bookId = bookId, chapterId = chapterId))
-        if (inserted != -1L) return MarkRestore.ADDED
-        val existing = md.notes().get(note.noteId)
-        return if (existing?.bookId == bookId && existing.chapterId == chapterId) {
-            MarkRestore.ALREADY_HERE
-        } else {
-            MarkRestore.SKIPPED
+        val chapter = md.chapters().get(chapterId) ?: return MarkRestore.SKIPPED
+        val row = note.copy(
+            bookId = bookId,
+            chapterId = chapterId,
+            chapterPath = chapter.ident,
+            ownerAccount = owner,
+        )
+        val inserted = md.notes().insertMissing(row)
+        if (inserted != -1L) {
+            // Only an old `n_`/`h_` backup entry has a null wire id here: a new
+            // backup carries its wire id (including legacy remote ids) and keeps
+            // it verbatim.
+            if (row.wireId == null && key != null) {
+                md.notes().setWireIdIfUnset(row.noteId, MdWireId.forNote(key, row.noteId))
+            }
+            return MarkRestore.ADDED
         }
+        val existing = md.notes().get(row.noteId)
+        if (existing?.bookId != bookId || existing.chapterId != chapterId) return MarkRestore.SKIPPED
+        if (existing.wireId == null && key != null) {
+            md.notes().setWireIdIfUnset(row.noteId, MdWireId.forNote(key, row.noteId))
+        }
+        return MarkRestore.ALREADY_HERE
     }
 }

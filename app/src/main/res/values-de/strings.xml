@@ -2613,4 +2613,11 @@
     <string name="settings_backup_main_library_profile">Die Sicherung enthält die Einstellungen der Hauptbibliothek, meldet dich aber nicht an. Melde dich in den Verbindungseinstellungen an.</string>
     <string name="settings_backup_catalogs_restore_skipped">Wegen Konflikten oder ungültiger Einstellungen übersprungene Kataloge: %1$d.</string>
     <string name="settings_backup_annotations_skipped">Nicht zugeordnete Anmerkungen: %1$d.</string>
+    <string name="md_sync_unsynced">Nicht synchronisiert</string>
+    <string name="md_sync_reconfirm">Muss erneut bestätigt werden</string>
+    <string name="md_sync_reason_body_too_long">Die Notiz ist zu lang</string>
+    <string name="md_sync_reason_server_full">Der Server ist vorübergehend voll</string>
+    <string name="md_sync_reason_waiting">Warte auf einen neuen Versuch</string>
+    <string name="md_sync_reason_relocate">Muss neu positioniert werden</string>
+    <string name="md_sync_relocate_hint">Die ursprüngliche Position hat sich geändert, bitte erneut bestätigen</string>
 </resources>

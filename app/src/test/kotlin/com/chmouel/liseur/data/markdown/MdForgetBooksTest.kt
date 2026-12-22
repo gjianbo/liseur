@@ -9,6 +9,7 @@ import com.chmouel.liseur.data.db.LiseurDatabase
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -91,18 +92,41 @@ class MdForgetBooksTest {
     }
 
     @Test
-    fun `a book's marks go with it`() = runBlocking {
+    fun `a book's marks stay when its download is removed`() = runBlocking {
         seed()
+        md.chapters().insertAll(
+            listOf(
+                MdChapter(
+                    chapterId = "c1", bookId = "b1", orderSort = 0, ident = "01.md",
+                    title = "One", level = 0, markdown = "# One\n", html = "<h1>One</h1>", anchor = "c1",
+                ),
+            ),
+        )
+        md.assets().upsertAll(
+            listOf(MdAsset(bookId = "b1", relPath = "a.png", filePath = "/tmp/a.png", type = "image")),
+        )
+        md.progress().upsert(MdProgress(bookId = "b1", chapterId = "c1", anchor = "r:1:2", updatedAt = 1))
         md.notes().upsert(
             MdNote(
                 noteId = "n1", bookId = "b1", chapterId = "c1", anchor = "r:1:2",
                 kind = "HIGHLIGHT", selectedText = "passage",
             ),
         )
+        md.bookmarks().upsert(
+            MdBookmark(bookId = "b1", chapterId = "c1", anchor = "r:3:4", text = "a ribbon"),
+        )
 
         importer.forgetBooks(listOf(MdShelfBridge.urlFor("b1")))
 
-        assertTrue(md.notes().list("b1").isEmpty())
+        // Removing the download takes the book, its chapters, assets and place;
+        // the reader's marks stay for a re-download of the same edition.
+        assertNull(md.books().get("b1"))
+        assertTrue(md.chapters().list("b1").isEmpty())
+        assertTrue(md.assets().list("b1").isEmpty())
+        assertNull(md.progress().get("b1"))
+        assertEquals(listOf("n1"), md.notes().list("b1").map { it.noteId })
+        assertEquals("passage", md.notes().list("b1").single().selectedText)
+        assertEquals("a ribbon", md.bookmarks().list("b1").single().text)
     }
 
     @Test

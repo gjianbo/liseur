@@ -3,10 +3,11 @@ package com.chmouel.liseur.domain
 import com.chmouel.liseur.data.db.AnnotationKind
 import com.chmouel.liseur.data.db.BookAnnotation
 import com.chmouel.liseur.data.markdown.MdAnchorRef
+import com.chmouel.liseur.data.markdown.MdAnnotationRepository
 import com.chmouel.liseur.data.markdown.MdBookmark
 import com.chmouel.liseur.data.markdown.MdNote
-import com.chmouel.liseur.data.markdown.MdAnnotationRepository
 import com.chmouel.liseur.data.markdown.MdShelfBridge
+import com.chmouel.liseur.data.markdown.MdWireId
 import com.chmouel.liseur.data.markdown.anchorRef
 import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
 import com.chmouel.liseur.reader.progress.ViewportTextAnchor
@@ -45,7 +46,12 @@ private const val MD_CHAPTER = "mdChapter"
 
 /** A note or a highlight, as a backup entry. */
 fun MdNote.toBackupAnnotation(): BookAnnotation = BookAnnotation(
-    id = noteId,
+    // The backup carries the protocol identity, so a phone that restores it
+    // writes back the same annotation other devices already know instead of
+    // minting a second one. A mark that has never been assigned one yet (a
+    // row from before v8, before its first sync) falls back to its local key;
+    // the restore path recognises that shape and assigns a wire id there.
+    id = wireId ?: noteId,
     bookId = MdShelfBridge.urlFor(bookId),
     kind = kind,
     locatorJson = locatorJson(bookId, chapterId, anchor, anchorRef()),
@@ -63,11 +69,9 @@ fun MdNote.toBackupAnnotation(): BookAnnotation = BookAnnotation(
 
 /** A ribbon, as a backup entry. */
 fun MdBookmark.toBackupAnnotation(): BookAnnotation = BookAnnotation(
-    // A ribbon has no id of its own — its key is (book, chapter, anchor) — and
-    // the backup file needs one. Derived from the same three things, so the same
-    // ribbon exports to the same id on every device and a second import is a
-    // duplicate rather than a copy.
-    id = "b_" + MdAnnotationRepository.anchorFor("$bookId:$chapterId:$anchor"),
+    // Same rule as notes: the wire id is the backup id once it exists, and the
+    // legacy local key is only a marker the restore path upgrades.
+    id = wireId ?: bookmarkId,
     bookId = MdShelfBridge.urlFor(bookId),
     kind = BOOKMARK,
     locatorJson = locatorJson(bookId, chapterId, anchor, anchorRef()),
@@ -85,6 +89,12 @@ fun MdBookmark.toBackupAnnotation(): BookAnnotation = BookAnnotation(
 fun BookAnnotation.toMdNote(): MdNote? {
     if (kind != AnnotationKind.NOTE.name && kind != AnnotationKind.HIGHLIGHT.name) return null
     val placed = placement() ?: return null
+    // A backup entry written since v8 carries the wire id as its id: restoring
+    // it recreates the same row identity and protocol identity, whatever shape
+    // the server-side id has (a legacy id with dots or slashes included). Only
+    // an old backup's `n_`/`h_` local key is not a wire id: it keeps its row id
+    // and leaves `wire_id` NULL for the restore path to assign.
+    val wire = id.takeIf { !MdAnnotationRepository.isLocalNoteId(it) && MdWireId.usable(it) }
     return MdNote(
         noteId = id,
         bookId = placed.bookId,
@@ -102,6 +112,7 @@ fun BookAnnotation.toMdNote(): MdNote? {
         selector = placed.ref?.cssSelector,
         quoteBefore = placed.ref?.before,
         quoteAfter = placed.ref?.after,
+        wireId = wire,
     )
 }
 
@@ -109,6 +120,10 @@ fun BookAnnotation.toMdNote(): MdNote? {
 fun BookAnnotation.toMdBookmark(): MdBookmark? {
     if (kind != AnnotationKind.BOOKMARK.name) return null
     val placed = placement() ?: return null
+    // Same rule as notes: every id except an old `b_` local key is the wire
+    // identity, kept verbatim on restore (only usable ids; legacy remote ids
+    // with dots or slashes stay as they are).
+    val wire = id.takeIf { !MdAnnotationRepository.isLocalBookmarkId(it) && MdWireId.usable(it) }
     return MdBookmark(
         bookId = placed.bookId,
         chapterId = placed.chapterId,
@@ -119,6 +134,8 @@ fun BookAnnotation.toMdBookmark(): MdBookmark? {
         selector = placed.ref?.cssSelector,
         quoteBefore = placed.ref?.before,
         quoteAfter = placed.ref?.after,
+        wireId = wire,
+        bookmarkId = id,
     )
 }
 

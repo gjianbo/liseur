@@ -45,6 +45,8 @@ class MdAnnotationBackupTest {
         selector = "body > p:nth-of-type(3)",
         quoteBefore = "before it",
         quoteAfter = "after it",
+        wireId = "md1-0123456789abcdef0123456789abcdef",
+        chapterPath = "chapters/01.md",
     )
 
     private val ribbon = MdBookmark(
@@ -57,13 +59,14 @@ class MdAnnotationBackupTest {
         selector = "body > p:nth-of-type(7)",
         quoteBefore = "before",
         quoteAfter = "after",
+        wireId = "md1-fedcba9876543210fedcba9876543210",
+        bookmarkId = "b_0123456789abcdef",
     )
 
     @Test
     fun aNoteComesBackWithEverythingItWentOutWith() {
         val roundTripped = requireNotNull(note.toBackupAnnotation().toMdNote())
 
-        assertEquals(note.noteId, roundTripped.noteId)
         assertEquals(note.bookId, roundTripped.bookId)
         assertEquals(note.chapterId, roundTripped.chapterId)
         assertEquals(note.anchor, roundTripped.anchor)
@@ -76,6 +79,8 @@ class MdAnnotationBackupTest {
         assertEquals(note.selector, roundTripped.selector)
         assertEquals(note.quoteBefore, roundTripped.quoteBefore)
         assertEquals(note.quoteAfter, roundTripped.quoteAfter)
+        assertEquals(note.wireId, roundTripped.wireId)
+        assertEquals(note.wireId, roundTripped.noteId)
     }
 
     @Test
@@ -88,6 +93,8 @@ class MdAnnotationBackupTest {
         assertEquals(ribbon.text, roundTripped.text)
         assertEquals(ribbon.chapter, roundTripped.chapter)
         assertEquals(ribbon.selector, roundTripped.selector)
+        assertEquals(ribbon.wireId, roundTripped.wireId)
+        assertEquals(ribbon.wireId, roundTripped.bookmarkId)
     }
 
     @Test
@@ -164,6 +171,31 @@ class MdAnnotationBackupTest {
 
         assertEquals(first, second)
         assertNotNull(first)
+        assertEquals(ribbon.wireId, first)
+    }
+
+    @Test
+    fun aNoteTravelsUnderItsWireId() {
+        assertEquals(note.wireId, note.toBackupAnnotation().id)
+    }
+
+    @Test
+    fun aLegacyLocalKeyTravelsAsItselfAndComesBackWithoutAWireId() {
+        // A row from before v8 (or before its first sync) has no wire id; its
+        // local key is the only id the old file has, and the restore path is
+        // what recognises that shape and assigns one.
+        val legacyNote = note.copy(noteId = "n_old", wireId = null)
+        val legacyRibbon = ribbon.copy(bookmarkId = "b_old", wireId = null)
+
+        assertEquals("n_old", legacyNote.toBackupAnnotation().id)
+        val restoredNote = requireNotNull(legacyNote.toBackupAnnotation().toMdNote())
+        assertEquals("n_old", restoredNote.noteId)
+        assertNull(restoredNote.wireId)
+
+        assertEquals("b_old", legacyRibbon.toBackupAnnotation().id)
+        val restoredRibbon = requireNotNull(legacyRibbon.toBackupAnnotation().toMdBookmark())
+        assertEquals("b_old", restoredRibbon.bookmarkId)
+        assertNull(restoredRibbon.wireId)
     }
 
     @Test

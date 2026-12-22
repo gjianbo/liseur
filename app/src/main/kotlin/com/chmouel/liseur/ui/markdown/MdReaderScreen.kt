@@ -498,7 +498,8 @@ internal fun MdReaderScreen(
                     initialJump = current.jumpAnchor to current.jumpToText
                     web.load(current.currentChapterId, html, current.assetDir, current.theme, current.typography,
                         current.marks, current.anchoredMarks, current.jumpToText, current.jumpAnchor, auto,
-                        current.jumpRef, current.jumpOccurrence, current.imageDim, current.spokenRef)
+                        current.jumpRef, current.jumpOccurrence, current.imageDim, current.spokenRef,
+                        current.jumpExact)
                     loaded = current.pageKey
                     web.setAutoScroll(auto)
                 }
@@ -529,7 +530,12 @@ internal fun MdReaderScreen(
                         }
                         if (loaded == state.pageKey) {
                             if (target.first != null) {
-                                web.jump(target.first!!, target.second, state.jumpRef)
+                                // An exact jump on a freshly loaded page is made
+                                // by the page itself once it is laid out; asking
+                                // again from here could run before it renders.
+                                if (!(state.jumpExact && target == initialJump)) {
+                                    web.jump(target.first!!, target.second, state.jumpRef, state.jumpExact)
+                                }
                             } else {
                                 target.second?.let { web.findText(it, state.jumpOccurrence) }
                             }

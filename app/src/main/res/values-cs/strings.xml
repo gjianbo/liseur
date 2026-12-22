@@ -2813,4 +2813,11 @@
     <string name="settings_backup_main_library_profile">Záloha obsahuje nastavení hlavní knihovny, ale nepřihlásí vás. Přihlaste se v nastavení připojení ke knihovně.</string>
     <string name="settings_backup_catalogs_restore_skipped">Počet katalogů přeskočených kvůli konfliktu nebo neplatnému nastavení: %1$d.</string>
     <string name="settings_backup_annotations_skipped">Počet anotací, které se nepodařilo přiřadit: %1$d.</string>
+    <string name="md_sync_unsynced">Nesynchronizováno</string>
+    <string name="md_sync_reconfirm">Vyžaduje nové potvrzení</string>
+    <string name="md_sync_reason_body_too_long">Poznámka je příliš dlouhá</string>
+    <string name="md_sync_reason_server_full">Server je dočasně plný</string>
+    <string name="md_sync_reason_waiting">Čeká na další pokus</string>
+    <string name="md_sync_reason_relocate">Vyžaduje nové umístění</string>
+    <string name="md_sync_relocate_hint">Původní umístění se změnilo, nutno znovu potvrdit</string>
 </resources>

@@ -2681,4 +2681,11 @@
     <string name="settings_backup_main_library_profile">The backup contains main library settings, but does not sign you in. Open Library connection to sign in.</string>
     <string name="settings_backup_catalogs_restore_skipped">Catalogs skipped because of a conflict or invalid settings: %1$d.</string>
     <string name="settings_backup_annotations_skipped">Annotations that could not be attached: %1$d.</string>
+    <string name="md_sync_unsynced">Not synced</string>
+    <string name="md_sync_reconfirm">Needs reconfirming</string>
+    <string name="md_sync_reason_body_too_long">The note is too long</string>
+    <string name="md_sync_reason_server_full">Server is full for now</string>
+    <string name="md_sync_reason_waiting">Waiting to retry</string>
+    <string name="md_sync_reason_relocate">Needs repositioning</string>
+    <string name="md_sync_relocate_hint">The original position has changed and needs to be confirmed again</string>
 </resources>

@@ -23,6 +23,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.firstOrNull
 import com.chmouel.liseur.R
@@ -56,6 +58,8 @@ import com.chmouel.liseur.data.markdown.exportMdNotebookMarkdown
 import com.chmouel.liseur.data.markdown.MdChapter
 import com.chmouel.liseur.data.markdown.anchorRef
 import com.chmouel.liseur.data.library.ReadingSessionRecorder
+import com.chmouel.liseur.data.liseursync.MdAnnotationNotices
+import com.chmouel.liseur.data.remote.ServerKind
 import com.chmouel.liseur.data.settings.DefinitionTarget
 import com.chmouel.liseur.data.settings.EInkMode
 import com.chmouel.liseur.data.settings.MdFooterField
@@ -272,9 +276,18 @@ class MdReaderActivity : ComponentActivity() {
     ) {
         val scope = rememberCoroutineScope()
         val annotations = container.mdAnnotations
+        // Visibility follows the connected liseur-sync account: marks owned by
+        // another account stay on disk but are not shown here; with no
+        // liseur-sync connection every mark on the device is visible.
+        val server by container.database.remoteServerDao().observe().collectAsState(initial = null)
+        val syncAccount = MdAnnotationNotices.accountKeyFor(
+            server?.kind == ServerKind.LISEUR_SYNC,
+            server?.accountKey,
+        )
         var book by remember { mutableStateOf<MdBook?>(null) }
         val chapters by db.chapters().observe(bookId).collectAsState(initial = emptyList())
-        val allNotes by db.notes().observe(bookId).collectAsState(initial = emptyList())
+        val allNotesFlow = remember(bookId, syncAccount) { annotations.notes(bookId, syncAccount) }
+        val allNotes by allNotesFlow.collectAsState(initial = emptyList())
         var currentId by remember { mutableStateOf<String?>(null) }
         var loaded by remember { mutableStateOf(false) }
         var latestPosition by remember { mutableStateOf<MdPagePosition?>(null) }
@@ -282,6 +295,8 @@ class MdReaderActivity : ComponentActivity() {
         var jumpAnchor by remember { mutableStateOf<String?>(null) }
         // The words that anchor sits on, when the mark knows them.
         var jumpRef by remember { mutableStateOf(MdAnchorRef()) }
+        // Synced-in marks land only on their own anchor or quoted block.
+        var jumpExact by remember { mutableStateOf(false) }
         var showSearch by remember { mutableStateOf<String?>(null) }
         var selected by remember { mutableStateOf<String?>(null) }
         var selectedAnchor by remember { mutableStateOf("") }
@@ -338,7 +353,31 @@ class MdReaderActivity : ComponentActivity() {
         // Which time the passage appears, so a search result opens the one that
         // was tapped rather than the first.
         var jumpOccurrence by remember { mutableIntStateOf(0) }
-        val bookmarks by annotations.bookmarks(bookId).collectAsState(initial = emptyList())
+        val bookmarksFlow = remember(bookId, syncAccount) { annotations.bookmarks(bookId, syncAccount) }
+        val bookmarks by bookmarksFlow.collectAsState(initial = emptyList())
+        // The notebook's unsynced / needs-reconfirm badges read the sync rows
+        // of the signed-in liseur-sync account only; any other connection has
+        // no annotation sync and therefore shows no badge.
+        // This device's key lets a row restored from backup or a 409 delete
+        // conflict be recognised as locally originated (its md1- wire id is
+        // derived from this key), so it keeps local fallback behaviour.
+        val syncDeviceKey by produceState<String?>(initialValue = null, syncAccount) {
+            value = if (syncAccount == null) {
+                null
+            } else {
+                runCatching { container.deviceIdentity.current().id }.getOrNull()
+            }
+        }
+        val syncRows by remember(syncAccount, bookId) {
+            if (syncAccount == null) flowOf(emptyList()) else db.annotationSync().observeForBook(syncAccount, bookId)
+        }.collectAsState(initial = emptyList())
+        var noticeClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(showContents) { if (showContents) noticeClock = System.currentTimeMillis() }
+        val markNotices = remember(syncRows, chapters, allNotes, bookmarks, syncAccount, noticeClock, syncDeviceKey) {
+            MdAnnotationNotices.forBook(
+                syncRows, syncAccount, chapters, allNotes, bookmarks, noticeClock, syncDeviceKey,
+            )
+        }
         // The word the dictionary sheet is open on, with the language the
         // chapter is written in, as far as its script tells.
         var defineWord by remember { mutableStateOf<DefinitionQuery?>(null) }
@@ -503,6 +542,7 @@ class MdReaderActivity : ComponentActivity() {
             ref: MdAnchorRef = MdAnchorRef(),
             occurrence: Int = 0,
             fromVoice: Boolean = false,
+            exact: Boolean = false,
         ) {
             val id = target.substringBefore('#')
             if (chapters.none { it.chapterId == id }) return
@@ -513,6 +553,7 @@ class MdReaderActivity : ComponentActivity() {
             jumpToText = text
             jumpOccurrence = occurrence
             jumpRef = ref
+            jumpExact = exact
             selected = null
             latestPosition = null
         }
@@ -566,6 +607,7 @@ class MdReaderActivity : ComponentActivity() {
         val highlighted = stringResource(R.string.md_highlight_saved)
         val bookmarkUpdated = stringResource(R.string.md_bookmark_updated)
         val noteSaved = stringResource(R.string.md_note_saved)
+        val relocateHint = stringResource(R.string.md_sync_relocate_hint)
 
         // The narration asks which voice when the book's language has none of
         // its own on this device, and waits for an answer: without this sheet a
@@ -657,12 +699,20 @@ class MdReaderActivity : ComponentActivity() {
                 selectionY = selectionY,
                 marks = emptyList(),
                 anchoredMarks = allNotes.filter { it.chapterId == current?.chapterId }.mapNotNull { note ->
-                    note.selectedText?.let { MdVisualMark(note.anchor, it, note.tint, note.anchorRef()) }
+                    note.selectedText?.let {
+                        MdVisualMark(
+                            note.anchor, it, note.tint, note.anchorRef(),
+                            // A synced-in mark is never painted over the same
+                            // words somewhere else in the chapter.
+                            exactOnly = MdAnnotationNotices.isInboundNote(note, syncDeviceKey),
+                        )
+                    }
                 },
                 jumpToText = jumpToText,
                 jumpAnchor = jumpAnchor,
                 jumpRef = jumpRef,
                 jumpOccurrence = jumpOccurrence,
+                jumpExact = jumpExact,
                 spokenRef = spokenRef,
                 position = bookProgress,
             ),
@@ -756,7 +806,11 @@ class MdReaderActivity : ComponentActivity() {
                             val anchor = selectedAnchor
                             val ref = selectedRef
                             scope.launch {
-                                val existing = annotations.existing(bookId, current.chapterId, anchor, "NOTE")
+                                // A note cleared to a highlight and filled in again is
+                                // still the one row on this passage, whatever kind it
+                                // holds right now; filter by kind and the editor would
+                                // forget its tint and mint a second annotation.
+                                val existing = annotations.existingAt(bookId, current.chapterId, anchor)
                                 noteFor = NoteTarget(current, text, anchor, existing, ref)
                             }
                         }
@@ -1086,13 +1140,30 @@ class MdReaderActivity : ComponentActivity() {
                     showContents = false
                 },
                 onBookmarkSelected = { bookmark ->
-                    openChapter(bookmark.chapterId, bookmark.anchor, bookmark.text, bookmark.anchorRef())
-                    showContents = false
+                    val inbound = MdAnnotationNotices.isInboundBookmark(bookmark, syncDeviceKey)
+                    if (inbound && MdAnnotationNotices.chapterMissing(bookmark.chapterId, chapters)) {
+                        Toast.makeText(this@MdReaderActivity, relocateHint, Toast.LENGTH_SHORT).show()
+                    } else {
+                        openChapter(
+                            bookmark.chapterId, bookmark.anchor, bookmark.text, bookmark.anchorRef(),
+                            exact = inbound,
+                        )
+                        showContents = false
+                    }
                 },
                 onNoteSelected = { mark ->
-                    openChapter(mark.chapterId, mark.anchor, mark.selectedText, mark.anchorRef())
-                    if (mark.kind == "NOTE") readNoteId = mark.noteId
-                    showContents = false
+                    val inbound = MdAnnotationNotices.isInboundNote(mark, syncDeviceKey)
+                    if (inbound && MdAnnotationNotices.chapterMissing(mark.chapterId, chapters)) {
+                        // No chapter to open here: say what happened, stay in the list.
+                        Toast.makeText(this@MdReaderActivity, relocateHint, Toast.LENGTH_SHORT).show()
+                    } else {
+                        openChapter(
+                            mark.chapterId, mark.anchor, mark.selectedText, mark.anchorRef(),
+                            exact = inbound,
+                        )
+                        if (mark.kind == "NOTE") readNoteId = mark.noteId
+                        showContents = false
+                    }
                 },
                 onBookmarkDeleted = { bookmark ->
                     scope.launch { annotations.deleteBookmark(bookmark) }
@@ -1113,6 +1184,8 @@ class MdReaderActivity : ComponentActivity() {
                     )
                 },
                 onClose = { showContents = false },
+                noteNotices = markNotices.notes,
+                bookmarkNotices = markNotices.bookmarks,
             )
         }
 

@@ -121,6 +121,25 @@ class RemoteAccountRepository(
      */
     private val rekeyTranslationPeer: (suspend (String, String) -> Unit)? = null,
     /**
+     * Drops a liseur-sync peer's Markdown sync bookkeeping (positions and
+     * annotations) from `mdbooks.db`; the Markdown marks themselves stay.
+     * FORK(gjianbo/liseur): see docs/UPSTREAM_EDITS.md §30. Null in tests
+     * that do not exercise Markdown sync.
+     */
+    private val forgetMarkdownPeer: (suspend (String) -> Unit)? = null,
+    /**
+     * Moves the same Markdown sync rows to an account's new key when a rekey
+     * renames it. The store refuses, changing nothing, when the target key
+     * already holds rows. FORK(gjianbo/liseur): see §30.
+     */
+    private val rekeyMarkdownPeer: (suspend (String, String) -> Unit)? = null,
+    /**
+     * Whether `mdbooks.db` already holds sync rows for an account key. The
+     * occupancy check below cannot see that database's rows, so it asks here
+     * before deciding the target key is free. FORK(gjianbo/liseur): §30.
+     */
+    private val markdownPeerOccupied: (suspend (String) -> Boolean)? = null,
+    /**
      * The KOReader pairing, which a connection may drop, replace or
      * leave alone.
      *
@@ -1095,7 +1114,10 @@ class RemoteAccountRepository(
             (sessionRefusalDao?.countForPeer(to) ?: 0) +
             (sessionTransmissionDao?.countForPeer(to) ?: 0) +
             (vocabularyDao?.countForOwner(to) ?: 0) +
-            (vocabularySyncDao?.countForPeer(to) ?: 0)
+            (vocabularySyncDao?.countForPeer(to) ?: 0) +
+            // FORK(gjianbo/liseur): the Markdown sync rows live in mdbooks.db,
+            // which the counts above cannot see (UPSTREAM_EDITS §30).
+            (if (markdownPeerOccupied?.invoke(to) == true) 1 else 0)
         // The settings baseline is deliberately not counted. It lives in
         // its own store, which commits without waiting for this
         // transaction, so its copy under the new name may be there while
@@ -1122,6 +1144,9 @@ class RemoteAccountRepository(
         remoteStatsDao?.rekeyPeer(from, to)
         settingsSyncState?.rekeyPeer(from, to)
         rekeyTranslationPeer?.invoke(from, to)
+        // FORK(gjianbo/liseur): carry the Markdown peer's cursor and synced
+        // annotation state the same way (UPSTREAM_EDITS §30).
+        rekeyMarkdownPeer?.invoke(from, to)
         progressDao.rekeyAccount(from, to)
         return next
     }
@@ -1388,6 +1413,10 @@ class RemoteAccountRepository(
         // signing out of a server is not a request to be reconfigured.
         settingsSyncState?.forgetPeer(server.accountKey)
         forgetTranslationPeer?.invoke(server.accountKey)
+        // FORK(gjianbo/liseur): the Markdown peer's cursors, positions staging
+        // and annotation sync rows go with the account; its marks stay
+        // (UPSTREAM_EDITS §30).
+        forgetMarkdownPeer?.invoke(server.accountKey)
     }
 
     private companion object {

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -24,10 +25,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -41,6 +44,8 @@ import com.chmouel.liseur.R
 import com.chmouel.liseur.data.markdown.MdBookmark
 import com.chmouel.liseur.data.markdown.MdChapter
 import com.chmouel.liseur.data.markdown.MdNote
+import com.chmouel.liseur.data.liseursync.MdMarkNotice
+import com.chmouel.liseur.data.liseursync.MdSyncReason
 
 /**
  * Everything the reader can use to move around a Markdown book.
@@ -71,8 +76,11 @@ fun MdContentsScreen(
     onNoteDeleted: (MdNote) -> Unit,
     onExport: () -> Unit,
     onClose: () -> Unit,
+    noteNotices: Map<String, MdMarkNotice> = emptyMap(),
+    bookmarkNotices: Map<String, MdMarkNotice> = emptyMap(),
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var shownNotice by remember { mutableStateOf<MdMarkNotice?>(null) }
     val tabs = listOf(
         stringResource(R.string.reader_contents),
         stringResource(R.string.reader_bookmarks),
@@ -117,13 +125,21 @@ fun MdContentsScreen(
             }
             when (tab) {
                 0 -> ChapterList(chapters, currentChapterId, onChapterSelected)
-                1 -> BookmarkList(bookmarks, onBookmarkSelected, onBookmarkDeleted)
+                1 -> BookmarkList(
+                    bookmarks = bookmarks,
+                    notices = bookmarkNotices,
+                    onSelected = onBookmarkSelected,
+                    onDeleted = onBookmarkDeleted,
+                    onNoticeClick = { shownNotice = it },
+                )
                 2 ->                 NoteList(
                     marks = highlights,
                     currentChapterId = currentChapterId,
                     onSelected = onNoteSelected,
                     onDeleted = onNoteDeleted,
                     emptyRes = R.string.reader_no_highlights,
+                    notices = noteNotices,
+                    onNoticeClick = { shownNotice = it },
                 )
                 else -> NoteList(
                     marks = notes,
@@ -131,9 +147,23 @@ fun MdContentsScreen(
                     onSelected = onNoteSelected,
                     onDeleted = onNoteDeleted,
                     emptyRes = R.string.reader_no_notes,
+                    notices = noteNotices,
+                    onNoticeClick = { shownNotice = it },
                 )
             }
         }
+    }
+    shownNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { shownNotice = null },
+            confirmButton = {
+                TextButton(onClick = { shownNotice = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            },
+            title = { Text(stringResource(noticeTitleRes(notice))) },
+            text = { Text(stringResource(noticeBodyRes(notice))) },
+        )
     }
 }
 
@@ -181,23 +211,29 @@ private fun ChapterList(
 @Composable
 private fun BookmarkList(
     bookmarks: List<MdBookmark>,
+    notices: Map<String, MdMarkNotice>,
     onSelected: (MdBookmark) -> Unit,
     onDeleted: (MdBookmark) -> Unit,
+    onNoticeClick: (MdMarkNotice) -> Unit,
 ) {
     if (bookmarks.isEmpty()) {
         EmptyMessage(R.string.md_no_bookmarks)
         return
     }
     LazyColumn(Modifier.fillMaxSize()) {
-        items(bookmarks, key = { "${it.chapterId}|${it.anchor}" }) { bookmark ->
+        // Two ribbons may mark the same passage (one local, one synced in);
+        // the local row id is the unique key, the place is not.
+        items(bookmarks, key = { it.bookmarkId }) { bookmark ->
             MarkRow(
                 // A ribbon placed before the column existed has no passage to
                 // show; its chapter is still worth opening.
                 passage = bookmark.text,
-                chapter = bookmark.chapter,
+                chapter = bookmark.chapter ?: bookmark.chapterPath?.takeIf { it.isNotBlank() },
                 note = null,
                 onClick = { onSelected(bookmark) },
                 onDelete = { onDeleted(bookmark) },
+                notice = notices[bookmark.bookmarkId],
+                onNoticeClick = onNoticeClick,
             )
             HorizontalDivider()
         }
@@ -211,6 +247,8 @@ private fun NoteList(
     onSelected: (MdNote) -> Unit,
     onDeleted: (MdNote) -> Unit,
     emptyRes: Int,
+    notices: Map<String, MdMarkNotice>,
+    onNoticeClick: (MdMarkNotice) -> Unit,
 ) {
     if (marks.isEmpty()) {
         EmptyMessage(emptyRes)
@@ -220,11 +258,13 @@ private fun NoteList(
         items(marks, key = { it.noteId }) { mark ->
             MarkRow(
                 passage = mark.selectedText,
-                chapter = mark.chapter,
+                chapter = mark.chapter ?: mark.chapterPath?.takeIf { it.isNotBlank() },
                 note = mark.note,
                 here = mark.chapterId == currentChapterId,
                 onClick = { onSelected(mark) },
                 onDelete = { onDeleted(mark) },
+                notice = notices[mark.noteId],
+                onNoticeClick = onNoticeClick,
             )
             HorizontalDivider()
         }
@@ -239,6 +279,8 @@ private fun MarkRow(
     onClick: () -> Unit,
     onDelete: () -> Unit,
     here: Boolean = false,
+    notice: MdMarkNotice? = null,
+    onNoticeClick: (MdMarkNotice) -> Unit = {},
 ) {
     Row(
         modifier = Modifier
@@ -280,6 +322,16 @@ private fun MarkRow(
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
+            if (notice != null) {
+                Text(
+                    stringResource(noticeBadgeRes(notice)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clickable { onNoticeClick(notice) },
+                )
+            }
         }
         IconButton(onClick = onDelete) {
             Icon(
@@ -289,6 +341,27 @@ private fun MarkRow(
             )
         }
     }
+}
+
+/** The small word beside a row: the unsynced marker or the reconfirm marker. */
+private fun noticeBadgeRes(notice: MdMarkNotice): Int = when (notice) {
+    is MdMarkNotice.Unsynced -> R.string.md_sync_unsynced
+    MdMarkNotice.NeedsReconfirm -> R.string.md_sync_reconfirm
+}
+
+private fun noticeTitleRes(notice: MdMarkNotice): Int = when (notice) {
+    is MdMarkNotice.Unsynced -> R.string.md_sync_unsynced
+    MdMarkNotice.NeedsReconfirm -> R.string.md_sync_reconfirm
+}
+
+private fun noticeBodyRes(notice: MdMarkNotice): Int = when (notice) {
+    is MdMarkNotice.Unsynced -> when (notice.reason) {
+        MdSyncReason.BODY_TOO_LONG -> R.string.md_sync_reason_body_too_long
+        MdSyncReason.SERVER_FULL -> R.string.md_sync_reason_server_full
+        MdSyncReason.WAIT_RETRY -> R.string.md_sync_reason_waiting
+        MdSyncReason.RELOCATE -> R.string.md_sync_reason_relocate
+    }
+    MdMarkNotice.NeedsReconfirm -> R.string.md_sync_relocate_hint
 }
 
 @Composable

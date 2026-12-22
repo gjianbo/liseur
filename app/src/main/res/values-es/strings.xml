@@ -2601,4 +2601,11 @@
     <string name="settings_backup_main_library_profile">La copia contiene la configuración de la biblioteca principal, pero no inicia sesión. Inicia sesión desde la conexión de la biblioteca.</string>
     <string name="settings_backup_catalogs_restore_skipped">Catálogos omitidos por conflictos o ajustes no válidos: %1$d.</string>
     <string name="settings_backup_annotations_skipped">Anotaciones que no se pudieron vincular: %1$d.</string>
+    <string name="md_sync_unsynced">Sin sincronizar</string>
+    <string name="md_sync_reconfirm">Requiere reconfirmación</string>
+    <string name="md_sync_reason_body_too_long">La nota es demasiado larga</string>
+    <string name="md_sync_reason_server_full">El servidor está temporalmente lleno</string>
+    <string name="md_sync_reason_waiting">Esperando para reintentar</string>
+    <string name="md_sync_reason_relocate">Requiere reubicación</string>
+    <string name="md_sync_relocate_hint">La posición original ha cambiado, hay que reconfirmar</string>
 </resources>

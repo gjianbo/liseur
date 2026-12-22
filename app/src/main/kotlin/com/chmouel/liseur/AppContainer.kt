@@ -184,6 +184,17 @@ class AppContainer(
     val mdDatabase: com.chmouel.liseur.data.markdown.MdDatabase by lazy {
         com.chmouel.liseur.data.markdown.MdDatabase.create(context)
     }
+    /**
+     * FORK(gjianbo/liseur): the account hooks' way into mdbooks.db.
+     *
+     * A disconnect or rekey must not open the Markdown database on a phone
+     * that never had one, so the store is only reached when the database is
+     * already open or its file exists (docs/UPSTREAM_EDITS.md §30).
+     */
+    private val markdownPeerStore: () -> com.chmouel.liseur.data.markdown.MdSyncStore? = {
+        val exists = context.getDatabasePath(com.chmouel.liseur.data.markdown.MdDatabase.NAME).exists()
+        if (exists) com.chmouel.liseur.data.markdown.MdSyncStore(mdDatabase) else null
+    }
     val mdShelfBridge: com.chmouel.liseur.data.markdown.MdShelfBridge by lazy {
         com.chmouel.liseur.data.markdown.MdShelfBridge(database.bookDao())
     }
@@ -198,8 +209,25 @@ class AppContainer(
     val mdLinkDownloader: MdLinkDownloader by lazy {
         MdLinkDownloader(context.cacheDir)
     }
+    // FORK(gjianbo/liseur): the liseur-sync account a new or restored Markdown
+    // mark belongs to; null when no liseur-sync account is connected
+    // (docs/UPSTREAM_EDITS.md §29).
+    private suspend fun markdownAnnotationAccount(): String? =
+        database.remoteServerDao().get()
+            ?.takeIf { it.kind == ServerKind.LISEUR_SYNC }
+            ?.accountKey
+            ?.takeIf { it.isNotBlank() }
     val mdAnnotations: com.chmouel.liseur.data.markdown.MdAnnotationRepository by lazy {
-        com.chmouel.liseur.data.markdown.MdAnnotationRepository(mdDatabase)
+        com.chmouel.liseur.data.markdown.MdAnnotationRepository(
+            mdDatabase,
+            // FORK(gjianbo/liseur): protocol identity and the local-change sync
+            // trigger (docs/UPSTREAM_EDITS.md §29).
+            deviceKey = { deviceIdentity.current().id },
+            onLocalChanged = { bookId ->
+                requestBookSync(com.chmouel.liseur.data.markdown.MdShelfBridge.urlFor(bookId))
+            },
+            currentAccount = { markdownAnnotationAccount() },
+        )
     }
     /** Where the reader's explanations are kept, so a passage is explained once. */
     val mdExplainAnswers: com.chmouel.liseur.data.markdown.MdExplainAnswers by lazy {
@@ -539,7 +567,13 @@ class AppContainer(
             annotationDao = database.annotationDao(),
             bookDao = database.bookDao(),
             requestBookSync = ::requestBookSync,
-        ).apply { markdown = mdDatabase }
+        ).apply {
+            markdown = mdDatabase
+            // FORK(gjianbo/liseur): a restored legacy mark gets this device's
+            // wire id from the same key the sync passes use (§29).
+            deviceKey = { deviceIdentity.current().id }
+            currentAccount = { markdownAnnotationAccount() }
+        }
 
     /** The one answer to whether a book is read, shared by everything that asks. */
     val finishedState: FinishedState =
@@ -803,6 +837,18 @@ class AppContainer(
                     savedTranslations.rekeyPeer(from, to)
                 }
             },
+            // FORK(gjianbo/liseur): per-account Markdown sync state follows
+            // the account on disconnect, switch and rekey
+            // (docs/UPSTREAM_EDITS.md §30).
+            forgetMarkdownPeer = { accountKey ->
+                markdownPeerStore()?.forgetAccount(accountKey)
+            },
+            rekeyMarkdownPeer = { from, to ->
+                markdownPeerStore()?.rekeyAccount(from, to)
+            },
+            markdownPeerOccupied = { accountKey ->
+                markdownPeerStore()?.accountOccupied(accountKey) == true
+            },
             // Declared later in this file, so it is reached through the
             // lambda rather than held: the pairing is only ever touched
             // after a connection has landed, never while one is being built.
@@ -1004,6 +1050,17 @@ class AppContainer(
                 bookDao = database.bookDao(),
                 identityDao = database.workIdentityDao(),
                 deviceKey = { deviceIdentity.current().id },
+                // FORK(gjianbo/liseur): Markdown highlights, paragraph notes
+                // and bookmarks ride the same Markdown stage, after positions
+                // (docs/UPSTREAM_EDITS.md §30).
+                annotations = com.chmouel.liseur.data.liseursync.MdAnnotationSync(
+                    md = mdDatabase,
+                    library = database,
+                    bookDao = database.bookDao(),
+                    identityDao = database.workIdentityDao(),
+                    deviceKey = { deviceIdentity.current().id },
+                    http = liseurSyncHttp,
+                ),
             ),
             translations = liseurSyncTranslations,
             evaluations = com.chmouel.liseur.data.liseursync.LiseurSyncEvaluations(

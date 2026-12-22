@@ -33,6 +33,15 @@ import kotlinx.coroutines.flow.Flow
  */
 enum class MdSource { GITHUB, ZIP, FOLDER, SERVER }
 
+/**
+ * The local row id of a bookmark made on this device: `b_` plus the first 16
+ * hex digits of sha256 over its place. Deliberately device-independent — it is
+ * a primary key, not a protocol identity — and identical to the id v7's
+ * migration gave moved ribbons and to the id `toggleBookmark` mints.
+ */
+fun bookmarkIdFor(bookId: String, chapterId: String, anchor: String): String =
+    "b_" + MdAnnotationRepository.anchorFor("$bookId:$chapterId:$anchor")
+
 /** A Markdown book imported into the local library. */
 @Entity(tableName = "md_book")
 data class MdBook(
@@ -149,18 +158,19 @@ data class MdProgress(
     @ColumnInfo(name = "quote_after") val quoteAfter: String? = null,
 )
 
-/** A bookmark: a chapter plus a stable anchor. */
+/**
+ * A bookmark: a chapter plus a stable anchor.
+ *
+ * The primary key is [bookmarkId], a local row id of this device — not the
+ * place it marks. Two devices that independently bookmark the same passage
+ * must be able to keep both ribbons, so `(book_id, chapter_id, anchor)` is a
+ * plain, non-unique index and the local id is independent of the wire id that
+ * sync gives the ribbon.
+ */
 @Entity(
     tableName = "md_bookmark",
-    primaryKeys = ["book_id", "chapter_id", "anchor"],
-    foreignKeys = [
-        ForeignKey(
-            entity = MdBook::class,
-            parentColumns = ["book_id"],
-            childColumns = ["book_id"],
-            onDelete = ForeignKey.CASCADE,
-        ),
-    ],
+    primaryKeys = ["bookmark_id"],
+    indices = [Index(value = ["book_id", "chapter_id", "anchor"])],
 )
 data class MdBookmark(
     @ColumnInfo(name = "book_id") val bookId: String,
@@ -182,20 +192,36 @@ data class MdBookmark(
     val selector: String? = null,
     @ColumnInfo(name = "quote_before") val quoteBefore: String? = null,
     @ColumnInfo(name = "quote_after") val quoteAfter: String? = null,
+    /** Protocol identity; null on rows migrated before v8, assigned on first need. */
+    @ColumnInfo(name = "wire_id") val wireId: String? = null,
+    /** The chapter's original relative path (`md_chapter.ident`) when the mark was made. */
+    @ColumnInfo(name = "chapter_path") val chapterPath: String? = null,
+    /**
+     * Local row id. Defaults to the device-independent derivation from the
+     * three place columns, which is what moved rows out of the old composite
+     * key and what a new local ribbon gets; inbound remote ribbons use their
+     * wire id instead. Never rewritten once stored.
+     */
+    @ColumnInfo(name = "bookmark_id") val bookmarkId: String = bookmarkIdFor(bookId, chapterId, anchor),
+    /**
+     * The liseur-sync account this mark belongs to, or null while it is
+     * unowned (made with no liseur-sync connection, or not yet claimed by the
+     * first account that pushes it). Never cleared by disconnecting: the mark
+     * stays on the device for its own account.
+     */
+    @ColumnInfo(name = "owner_account") val ownerAccount: String? = null,
 )
 
-/** What the reader marked: a paragraph note or a highlight. */
+/**
+ * What the reader marked: a paragraph note or a highlight.
+ *
+ * No foreign key to the book: removing a book's download deletes its chapters
+ * and files, not the reader's marks. Those come back when the same edition is
+ * downloaded again, and stay out of sight until then.
+ */
 @Entity(
     tableName = "md_note",
     primaryKeys = ["note_id"],
-    foreignKeys = [
-        ForeignKey(
-            entity = MdBook::class,
-            parentColumns = ["book_id"],
-            childColumns = ["book_id"],
-            onDelete = ForeignKey.CASCADE,
-        ),
-    ],
     indices = [Index("book_id"), Index(value = ["book_id", "chapter_id"])],
 )
 data class MdNote(
@@ -219,6 +245,12 @@ data class MdNote(
     val selector: String? = null,
     @ColumnInfo(name = "quote_before") val quoteBefore: String? = null,
     @ColumnInfo(name = "quote_after") val quoteAfter: String? = null,
+    /** Protocol identity; null on rows migrated before v8, assigned on first need. */
+    @ColumnInfo(name = "wire_id") val wireId: String? = null,
+    /** The chapter's original relative path (`md_chapter.ident`) when the mark was made. */
+    @ColumnInfo(name = "chapter_path") val chapterPath: String? = null,
+    /** Account ownership; see [MdBookmark.ownerAccount] for the rule. */
+    @ColumnInfo(name = "owner_account") val ownerAccount: String? = null,
 )
 
 @Dao
@@ -292,6 +324,27 @@ abstract class MdNoteDao {
     @Query("SELECT * FROM md_note WHERE book_id = :bookId AND chapter_id = :chapterId")
     abstract suspend fun forChapter(bookId: String, chapterId: String): List<MdNote>
 
+    /** Rows visible to [account]: its own and unowned ones; null leaves all visible. */
+    @Query(
+        "SELECT * FROM md_note WHERE book_id = :bookId " +
+            "AND (:account IS NULL OR owner_account IS NULL OR owner_account = :account) " +
+            "ORDER BY created_at DESC",
+    )
+    abstract fun observeVisible(bookId: String, account: String?): Flow<List<MdNote>>
+
+    @Query(
+        "SELECT * FROM md_note WHERE book_id = :bookId " +
+            "AND (:account IS NULL OR owner_account IS NULL OR owner_account = :account) " +
+            "ORDER BY created_at DESC",
+    )
+    abstract suspend fun listVisible(bookId: String, account: String?): List<MdNote>
+
+    @Query(
+        "SELECT * FROM md_note WHERE book_id = :bookId AND chapter_id = :chapterId " +
+            "AND (:account IS NULL OR owner_account IS NULL OR owner_account = :account)",
+    )
+    abstract suspend fun forChapterVisible(bookId: String, chapterId: String, account: String?): List<MdNote>
+
     @Query("SELECT * FROM md_note WHERE note_id = :id")
     abstract suspend fun get(id: String): MdNote?
 
@@ -302,21 +355,75 @@ abstract class MdNoteDao {
     )
     abstract fun observeKind(bookId: String, kind: String): Flow<List<MdNote>>
 
+    @Query(
+        "SELECT * FROM md_note WHERE book_id = :bookId AND kind = :kind " +
+            "AND (:account IS NULL OR owner_account IS NULL OR owner_account = :account) " +
+            "ORDER BY chapter_id, created_at",
+    )
+    abstract fun observeKindVisible(bookId: String, kind: String, account: String?): Flow<List<MdNote>>
+
     @Upsert
     abstract suspend fun upsert(note: MdNote)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun insertMissing(note: MdNote): Long
 
+    /** One row on this exact passage, whatever kind it currently is; oldest first. */
+    @Query(
+        "SELECT * FROM md_note WHERE book_id = :bookId AND chapter_id = :chapterId " +
+            "AND anchor = :anchor ORDER BY created_at ASC, note_id ASC",
+    )
+    abstract suspend fun atAnchor(bookId: String, chapterId: String, anchor: String): List<MdNote>
+
+    @Query(
+        "SELECT * FROM md_note WHERE book_id = :bookId AND chapter_id = :chapterId " +
+            "AND anchor = :anchor " +
+            "AND (:account IS NULL OR owner_account IS NULL OR owner_account = :account) " +
+            "ORDER BY created_at ASC, note_id ASC",
+    )
+    abstract suspend fun atAnchorVisible(bookId: String, chapterId: String, anchor: String, account: String?): List<MdNote>
+
+    @Query("SELECT * FROM md_note WHERE wire_id = :wireId LIMIT 1")
+    abstract suspend fun byWireId(wireId: String): MdNote?
+
+    /** Rows carrying [wireId] that [account] may see; its own rows first, then unowned. */
+    @Query(
+        "SELECT * FROM md_note WHERE wire_id = :wireId " +
+            "AND (owner_account IS NULL OR owner_account = :account) " +
+            "ORDER BY owner_account IS NULL, created_at ASC, note_id ASC",
+    )
+    abstract suspend fun byWireIdForAccount(wireId: String, account: String): List<MdNote>
+
+    @Query("SELECT * FROM md_note WHERE wire_id IS NULL ORDER BY created_at ASC, note_id ASC")
+    abstract suspend fun missingWireId(): List<MdNote>
+
+    /** Writes the protocol identity once; a row that already has one keeps it. */
+    @Query("UPDATE md_note SET wire_id = :wireId WHERE note_id = :id AND wire_id IS NULL")
+    abstract suspend fun setWireIdIfUnset(id: String, wireId: String): Int
+
+    /** Claims an unowned row for [account] once; a row already owned keeps its owner. */
+    @Query("UPDATE md_note SET owner_account = :account WHERE note_id = :id AND owner_account IS NULL")
+    abstract suspend fun setOwnerIfUnset(id: String, account: String): Int
+
+    @Query("UPDATE md_note SET owner_account = :to WHERE owner_account = :from")
+    abstract suspend fun rekeyOwner(from: String, to: String): Int
+
+    /** Fills a missing chapter path once, derived from the chapter's ident. */
+    @Query("UPDATE md_note SET chapter_path = :chapterPath WHERE note_id = :id AND chapter_path IS NULL")
+    abstract suspend fun setChapterPathIfUnset(id: String, chapterPath: String): Int
+
     @Query("UPDATE md_note SET tint = :tint, updated_at = :at WHERE note_id = :id")
     abstract suspend fun setTint(id: String, tint: String, at: Long)
 
     /** Moves a note onto a re-keyed chapter (path repair), keeping its id. */
-    @Query("UPDATE md_note SET chapter_id = :chapterId WHERE note_id = :id")
-    abstract suspend fun repoint(id: String, chapterId: String)
+    @Query("UPDATE md_note SET chapter_id = :chapterId, chapter_path = :chapterPath WHERE note_id = :id")
+    abstract suspend fun repoint(id: String, chapterId: String, chapterPath: String)
 
-    @Query("UPDATE md_note SET chapter_id = :to WHERE book_id = :bookId AND chapter_id = :from")
-    abstract suspend fun rekey(bookId: String, from: String, to: String)
+    @Query(
+        "UPDATE md_note SET chapter_id = :to, chapter_path = :chapterPath " +
+            "WHERE book_id = :bookId AND chapter_id = :from",
+    )
+    abstract suspend fun rekey(bookId: String, from: String, to: String, chapterPath: String)
 
     @Query("DELETE FROM md_note WHERE note_id = :id")
     abstract suspend fun delete(id: String)
@@ -352,19 +459,87 @@ abstract class MdBookmarkDao {
     @Query("SELECT * FROM md_bookmark WHERE book_id = :bookId ORDER BY created_at DESC")
     abstract suspend fun list(bookId: String): List<MdBookmark>
 
+    @Query(
+        "SELECT * FROM md_bookmark WHERE book_id = :bookId " +
+            "AND (:account IS NULL OR owner_account IS NULL OR owner_account = :account) " +
+            "ORDER BY created_at DESC",
+    )
+    abstract fun observeVisible(bookId: String, account: String?): Flow<List<MdBookmark>>
+
+    @Query(
+        "SELECT * FROM md_bookmark WHERE book_id = :bookId " +
+            "AND (:account IS NULL OR owner_account IS NULL OR owner_account = :account) " +
+            "ORDER BY created_at DESC",
+    )
+    abstract suspend fun listVisible(bookId: String, account: String?): List<MdBookmark>
+
     @Upsert
     abstract suspend fun upsert(bookmark: MdBookmark)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun insertMissing(bookmark: MdBookmark): Long
 
-    /** chapter_id is part of the key, so a collision replaces the old row. */
-    @Query("UPDATE OR REPLACE md_bookmark SET chapter_id = :to WHERE book_id = :bookId AND chapter_id = :from")
-    abstract suspend fun rekey(bookId: String, from: String, to: String)
+    @Query("SELECT * FROM md_bookmark WHERE bookmark_id = :bookmarkId")
+    abstract suspend fun get(bookmarkId: String): MdBookmark?
 
-    @Query("DELETE FROM md_bookmark WHERE book_id = :bookId AND chapter_id = :chapterId AND anchor = :anchor")
-    abstract suspend fun delete(bookId: String, chapterId: String, anchor: String)
+    /**
+     * Every ribbon on this exact passage, oldest first. There may be more than
+     * one: a local ribbon and one synced in from another device.
+     */
+    @Query(
+        "SELECT * FROM md_bookmark WHERE book_id = :bookId AND chapter_id = :chapterId " +
+            "AND anchor = :anchor ORDER BY created_at ASC, bookmark_id ASC",
+    )
+    abstract suspend fun atAnchor(bookId: String, chapterId: String, anchor: String): List<MdBookmark>
 
-    @Query("SELECT COUNT(*) FROM md_bookmark WHERE book_id = :bookId AND chapter_id = :chapterId AND anchor = :anchor")
-    abstract suspend fun exists(bookId: String, chapterId: String, anchor: String): Int
+    @Query(
+        "SELECT * FROM md_bookmark WHERE book_id = :bookId AND chapter_id = :chapterId " +
+            "AND anchor = :anchor " +
+            "AND (:account IS NULL OR owner_account IS NULL OR owner_account = :account) " +
+            "ORDER BY created_at ASC, bookmark_id ASC",
+    )
+    abstract suspend fun atAnchorVisible(
+        bookId: String,
+        chapterId: String,
+        anchor: String,
+        account: String?,
+    ): List<MdBookmark>
+
+    @Query("SELECT * FROM md_bookmark WHERE wire_id = :wireId LIMIT 1")
+    abstract suspend fun byWireId(wireId: String): MdBookmark?
+
+    @Query(
+        "SELECT * FROM md_bookmark WHERE wire_id = :wireId " +
+            "AND (owner_account IS NULL OR owner_account = :account) " +
+            "ORDER BY owner_account IS NULL, created_at ASC, bookmark_id ASC",
+    )
+    abstract suspend fun byWireIdForAccount(wireId: String, account: String): List<MdBookmark>
+
+    @Query("SELECT * FROM md_bookmark WHERE wire_id IS NULL ORDER BY created_at ASC, bookmark_id ASC")
+    abstract suspend fun missingWireId(): List<MdBookmark>
+
+    /** Writes the protocol identity once; the local primary key is never touched. */
+    @Query("UPDATE md_bookmark SET wire_id = :wireId WHERE bookmark_id = :bookmarkId AND wire_id IS NULL")
+    abstract suspend fun setWireIdIfUnset(bookmarkId: String, wireId: String): Int
+
+    /** Claims an unowned ribbon for [account] once; an owned ribbon keeps its owner. */
+    @Query("UPDATE md_bookmark SET owner_account = :account WHERE bookmark_id = :bookmarkId AND owner_account IS NULL")
+    abstract suspend fun setOwnerIfUnset(bookmarkId: String, account: String): Int
+
+    @Query("UPDATE md_bookmark SET owner_account = :to WHERE owner_account = :from")
+    abstract suspend fun rekeyOwner(from: String, to: String): Int
+
+    /**
+     * Moves ribbons onto a re-keyed chapter, keeping their local ids. With the
+     * place no longer the key two rows may end up on the same triple; they
+     * coexist rather than replace each other.
+     */
+    @Query(
+        "UPDATE md_bookmark SET chapter_id = :to, chapter_path = :chapterPath " +
+            "WHERE book_id = :bookId AND chapter_id = :from",
+    )
+    abstract suspend fun rekey(bookId: String, from: String, to: String, chapterPath: String)
+
+    @Query("DELETE FROM md_bookmark WHERE bookmark_id = :bookmarkId")
+    abstract suspend fun deleteById(bookmarkId: String)
 }

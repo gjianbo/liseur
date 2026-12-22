@@ -238,6 +238,7 @@ class SettingsBackupMarkdownTest {
         // Spelled out rather than left to the cascade: a device that never had
         // the book has no rows at all, and the fixture has to look like one.
         md.notes().delete("n1")
+        md.bookmarks().list(bookId).forEach { md.bookmarks().deleteById(it.bookmarkId) }
         md.progress().clear(bookId)
         File(context.filesDir, "md/books/$bookId").deleteRecursively()
 
@@ -335,6 +336,10 @@ class SettingsBackupMarkdownTest {
         val localBook = original.copy(bookId = localId, title = "Local metadata", rootPath = localRoot.absolutePath)
         val localChapter = originalChapter.copy(bookId = localId, chapterId = localChapterId, html = "<p>Keep me</p>")
         md.books().delete(bookId)
+        // The marks belonged to the archived book; this device only has the
+        // locally imported copy under another id.
+        md.notes().delete("n1")
+        md.bookmarks().list(bookId).forEach { md.bookmarks().deleteById(it.bookmarkId) }
         md.books().upsert(localBook)
         md.chapters().insertAll(listOf(localChapter))
 
