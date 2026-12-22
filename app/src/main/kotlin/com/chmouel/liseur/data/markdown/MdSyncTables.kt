@@ -38,11 +38,12 @@ data class MdSyncCursor(
  * One event received and not yet finished with.
  *
  * A record is deleted when it has been applied; what remains is exactly the
- * work still owed. Two reasons to keep one: the work has no book on this device
- * yet ([MdSyncEvent.REASON_UNBOUND]), or it is bound to something this build
- * cannot apply ([MdSyncEvent.REASON_UNSUPPORTED]) — and either way the payload
- * is kept verbatim so a later build can finish the job instead of asking the
- * server again.
+ * work still owed. Three reasons to keep one: the work has no book on this
+ * device yet ([MdSyncEvent.REASON_UNBOUND]), it is bound to something this
+ * build cannot apply ([MdSyncEvent.REASON_UNSUPPORTED]), or this copy of the
+ * book cannot place it ([MdSyncEvent.REASON_UNPLACEABLE]) — and either way the
+ * payload is kept verbatim so a later build can finish the job instead of
+ * asking the server again.
  */
 @Entity(
     tableName = "md_sync_event",
@@ -79,6 +80,14 @@ data class MdSyncEvent(
 
         /** The payload is not something this build knows how to place. */
         const val REASON_UNSUPPORTED = "unsupported"
+
+        /**
+         * The book is here, but this copy or build cannot place the event
+         * (missing chapter, unknown status, unreadable locator, or a retry
+         * that waited out the waiting budget). Kept verbatim, never retried by this
+         * build, and never blocking the work's later events.
+         */
+        const val REASON_UNPLACEABLE = "unplaceable"
     }
 }
 

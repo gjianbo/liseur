@@ -503,6 +503,7 @@ fun ServerAccountScreen(
                                 storage = state.storage,
                                 syncStatus = state.syncStatus,
                                 syncReport = state.syncReport,
+                                mdPositionsSkipped = state.mdPositionsSkipped,
                                 identity = state.identity,
                                 paired = state.kosync != null,
                                 onSyncNow = onSyncNow,
@@ -1376,6 +1377,8 @@ private fun ConnectedCard(
     storage: StorageUse,
     syncStatus: PositionSyncStatus,
     syncReport: SyncReport,
+    // FORK(gjianbo/liseur): Markdown positions this account skipped.
+    mdPositionsSkipped: Int,
     identity: SyncIdentity?,
     paired: Boolean,
     busy: Boolean,
@@ -1646,6 +1649,17 @@ private fun ConnectedCard(
             val moved = describeMovement(syncReport)
             if (moved != null) {
                 DetailLine(moved)
+            }
+            // FORK(gjianbo/liseur): one read-only line while this account
+            // holds skipped Markdown positions; no line for zero.
+            if (mdSkippedLineVisible(mdPositionsSkipped)) {
+                DetailLine(
+                    pluralStringResource(
+                        R.plurals.server_md_positions_skipped,
+                        mdPositionsSkipped,
+                        mdPositionsSkipped,
+                    ),
+                )
             }
             if (identity != null && identity.strandedBooks > 0) {
                 Notice(

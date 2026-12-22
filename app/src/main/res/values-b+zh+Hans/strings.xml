@@ -68,6 +68,9 @@
     <plurals name="server_sync_stranded">
         <item quantity="other">%1$d 本书的阅读记录来自另一个登录账号。该位置保留在本机，不会上传。</item>
     </plurals>
+    <plurals name="server_md_positions_skipped">
+        <item quantity="other">Markdown 位置：%1$d 条已跳过（本机这本书里找不到对应章节）</item>
+    </plurals>
     <plurals name="search_result_count">
         <item quantity="other">%1$d 条结果</item>
     </plurals>

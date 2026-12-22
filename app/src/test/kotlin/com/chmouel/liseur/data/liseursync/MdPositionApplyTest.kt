@@ -17,10 +17,8 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -134,7 +132,7 @@ class MdPositionApplyTest {
     fun `a remote position lands on the chapter its path names`() = runBlocking {
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
 
-        assertTrue(apply.apply(event(), bookId))
+        assertEquals(MdApplyOutcome.Done, apply.apply(event(), bookId))
 
         val stored = md.progress().get(bookId)!!
         assertEquals(chapterTwo, stored.chapterId)
@@ -154,7 +152,11 @@ class MdPositionApplyTest {
         )
 
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
-        assertTrue("the record is finished with either way", apply.apply(event(clientTs = 2_000), bookId))
+        assertEquals(
+            "the record is finished with either way",
+            MdApplyOutcome.Done,
+            apply.apply(event(clientTs = 2_000), bookId),
+        )
 
         val stored = md.progress().get(bookId)!!
         assertEquals(chapterOne, stored.chapterId)
@@ -176,7 +178,7 @@ class MdPositionApplyTest {
     fun `this device's own op coming back is not news`() = runBlocking {
         // Same revision, same place: writing it back would only move the clock.
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
-        assertTrue(apply.apply(event(clientTs = 9_000, deviceId = "phone-b"), bookId))
+        assertEquals(MdApplyOutcome.Done, apply.apply(event(clientTs = 9_000, deviceId = "phone-b"), bookId))
 
         assertNull("nothing should have been written", md.progress().get(bookId))
     }
@@ -185,7 +187,10 @@ class MdPositionApplyTest {
     fun `a chapter this book does not have keeps the event`() = runBlocking {
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
 
-        assertFalse(apply.apply(event(path = "gone.md"), bookId))
+        assertEquals(
+            MdApplyOutcome.Unplaceable(MdUnplaceableReason.ChapterMissing),
+            apply.apply(event(path = "gone.md"), bookId),
+        )
 
         assertNull(md.progress().get(bookId))
     }
@@ -194,7 +199,10 @@ class MdPositionApplyTest {
     fun `a status act lands on the shelf and not as a place`() = runBlocking {
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
 
-        assertTrue(apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused"), bookId))
+        assertEquals(
+            MdApplyOutcome.Done,
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused"), bookId),
+        )
 
         val stored = library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!
         assertEquals(FinishedOverride.PAUSED.ordinal, stored.finishedOverride)
@@ -207,7 +215,10 @@ class MdPositionApplyTest {
     fun `a status act older than the shelf row is a replay`() = runBlocking {
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
 
-        assertTrue(apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused", clientTs = 500), bookId))
+        assertEquals(
+            MdApplyOutcome.Done,
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused", clientTs = 500), bookId),
+        )
 
         // The row was written at 1000; an act from before it changes nothing.
         assertEquals(FinishedOverride.NONE.ordinal,
@@ -218,7 +229,10 @@ class MdPositionApplyTest {
     fun `a status choice this build does not know is kept`() = runBlocking {
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
 
-        assertFalse(apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "levitating"), bookId))
+        assertEquals(
+            MdApplyOutcome.Unplaceable(MdUnplaceableReason.UnknownStatus),
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "levitating"), bookId),
+        )
     }
 
     @Test
@@ -226,7 +240,7 @@ class MdPositionApplyTest {
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
         val broken = event().copy(payload = "not json")
 
-        assertTrue(apply.apply(broken, bookId))
+        assertEquals(MdApplyOutcome.Done, apply.apply(broken, bookId))
         assertNull(md.progress().get(bookId))
     }
 
@@ -234,7 +248,7 @@ class MdPositionApplyTest {
     fun `a position with no words still carries its block`() = runBlocking {
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
 
-        assertTrue(apply.apply(event(highlight = ""), bookId))
+        assertEquals(MdApplyOutcome.Done, apply.apply(event(highlight = ""), bookId))
 
         val stored = md.progress().get(bookId)!!
         assertEquals("b:4:0.25", stored.anchor)
@@ -249,7 +263,11 @@ class MdPositionApplyTest {
         md.books().delete(bookId)
 
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
-        assertFalse("the event is worth keeping", apply.apply(event(), bookId))
+        assertEquals(
+            "the event is worth keeping",
+            MdApplyOutcome.Retry,
+            apply.apply(event(), bookId),
+        )
     }
 
     @Test
@@ -267,7 +285,7 @@ class MdPositionApplyTest {
             )
         val noTime = event().copy(payload = payload.toString())
 
-        assertTrue(apply.apply(noTime, bookId))
+        assertEquals(MdApplyOutcome.Done, apply.apply(noTime, bookId))
         // 1970 in the column would make every later position look newer than
         // the reader's place.
         assertNull(md.progress().get(bookId))
@@ -291,5 +309,79 @@ class MdPositionApplyTest {
 
         assertNotNull(md.progress().get(bookId))
         assertEquals("c_local_b", md.progress().get(bookId)!!.chapterId)
+    }
+
+    @Test
+    fun `a payload with no client timestamp is finished with`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        val payload = JSONObject()
+            .put("seq", 13)
+            .put("op_id", "op-13")
+            .put("work_id", "work-a")
+            .put("progression", 0.4)
+            .put("locator", JSONObject().put("type", "md").put("v", 1).put("path", "chapter b.md"))
+        val noTimestamp = event().copy(payload = payload.toString())
+
+        assertEquals(MdApplyOutcome.Done, apply.apply(noTimestamp, bookId))
+        assertNull(md.progress().get(bookId))
+    }
+
+    @Test
+    fun `a payload with a non positive client timestamp is finished with`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+
+        assertEquals(MdApplyOutcome.Done, apply.apply(event(clientTs = 0), bookId))
+        assertNull(md.progress().get(bookId))
+    }
+
+    @Test
+    fun `a position with the same timestamp as the local one changes nothing`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        assertEquals(MdApplyOutcome.Done, apply.apply(event(clientTs = 2_000), bookId))
+        val first = md.progress().get(bookId)!!
+
+        val same = event(clientTs = 2_000, path = "a.md", anchor = "a:1:0.1")
+        assertEquals(MdApplyOutcome.Done, apply.apply(same, bookId))
+
+        assertEquals(first, md.progress().get(bookId))
+    }
+
+    @Test
+    fun `an older unplaceable event handed back after a newer one landed changes nothing`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        // The newer op lands at T2 on Chapter 2.
+        assertEquals(MdApplyOutcome.Done, apply.apply(event(clientTs = 3_000, path = "chapter b.md"), bookId))
+        val landed = md.progress().get(bookId)!!
+        assertEquals(chapterTwo, landed.chapterId)
+        assertEquals(3_000L, landed.updatedAt)
+
+        // The older event (a lower seq and an earlier clock) was once
+        // unplaceable; now its chapter decodes again, it is still only done
+        // with — the local place is newer and stays.
+        val older = event(clientTs = 2_000, path = "a.md", anchor = "a:1:0.1")
+        assertEquals(MdApplyOutcome.Done, apply.apply(older, bookId))
+
+        val after = md.progress().get(bookId)!!
+        assertEquals(3_000L, after.updatedAt)
+        assertEquals(chapterTwo, after.chapterId)
+    }
+
+    @Test
+    fun `an older status act handed back after a newer one landed changes nothing`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        assertEquals(
+            MdApplyOutcome.Done,
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused", clientTs = 5_000), bookId),
+        )
+        val landed = library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!
+        assertEquals(FinishedOverride.PAUSED.ordinal, landed.finishedOverride)
+
+        assertEquals(
+            MdApplyOutcome.Done,
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "finished", clientTs = 4_000), bookId),
+        )
+
+        val after = library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!
+        assertEquals(FinishedOverride.PAUSED.ordinal, after.finishedOverride)
     }
 }

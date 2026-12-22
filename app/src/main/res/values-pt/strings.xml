@@ -528,6 +528,11 @@
         <item quantity="other">%1$d livros têm posições de leitura de outro login. Elas permanecem aqui e não serão enviadas.</item>
         <item quantity="many">%1$d livros têm posições de leitura de outro login. Elas permanecem aqui e não serão enviadas.</item>
     </plurals>
+    <plurals name="server_md_positions_skipped">
+        <item quantity="one">Posição do Markdown ignorada: %1$d (o capítulo correspondente não está nesta cópia do livro)</item>
+        <item quantity="other">Posições do Markdown ignoradas: %1$d (o capítulo correspondente não está nesta cópia do livro)</item>
+        <item quantity="many">Posições do Markdown ignoradas: %1$d (o capítulo correspondente não está nesta cópia do livro)</item>
+    </plurals>
     <string name="save">Salvar</string>
     <string name="cancel">Cancelar</string>
     <string name="reader_navigate">Navegar</string>

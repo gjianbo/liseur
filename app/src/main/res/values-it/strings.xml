@@ -504,6 +504,10 @@
         <item quantity="one">%1$d libro ha lettura da un accesso diverso. Quella posizione resta qui e non verrà inviata.</item>
         <item quantity="other">%1$d libri hanno lettura da un accesso diverso. Quelle posizioni restano qui e non verranno inviate.</item>
     </plurals>
+    <plurals name="server_md_positions_skipped">
+        <item quantity="one">Posizione Markdown saltata: %1$d (il capitolo corrispondente non è in questa copia del libro)</item>
+        <item quantity="other">Posizioni Markdown saltate: %1$d (il capitolo corrispondente non è in questa copia del libro)</item>
+    </plurals>
     <string name="save">Salva</string>
     <string name="cancel">Annulla</string>
     <string name="reader_navigate">Naviga</string>

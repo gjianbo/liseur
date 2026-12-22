@@ -68,6 +68,45 @@ abstract class MdSyncDao {
     @Query("SELECT COUNT(*) FROM md_sync_event WHERE account_key = :account")
     abstract suspend fun eventCount(account: String): Int
 
+    @Query(
+        "SELECT COUNT(*) FROM md_sync_event WHERE account_key = :account AND reason = :reason",
+    )
+    abstract suspend fun eventCountWithReason(account: String, reason: String): Int
+
+    /**
+     * Marks a retryable row as unplaceable. Only `reason` changes; the payload
+     * and every other column stay exactly as they were received. The
+     * `reason = 'pending'` guard keeps a row that has already moved on (or one
+     * still waiting for its book) from being rewritten.
+     */
+    @Query(
+        "UPDATE md_sync_event SET reason = :reason WHERE account_key = :account " +
+            "AND stream = :stream AND seq = :seq AND reason = 'pending'",
+    )
+    abstract suspend fun markPendingEventReason(
+        account: String,
+        stream: String,
+        seq: Long,
+        reason: String,
+    ): Int
+
+    /**
+     * The same terminal mark for a row that was waiting for its book and was
+     * found unplaceable by the first pass that could bind it. `unbound` never
+     * ages out; it only leaves that state when the event is applied, dropped,
+     * or found terminal for this copy.
+     */
+    @Query(
+        "UPDATE md_sync_event SET reason = :reason WHERE account_key = :account " +
+            "AND stream = :stream AND seq = :seq AND reason = 'unbound'",
+    )
+    abstract suspend fun markUnboundEventReason(
+        account: String,
+        stream: String,
+        seq: Long,
+        reason: String,
+    ): Int
+
     @Query("SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM md_sync_event WHERE account_key = :account")
     abstract suspend fun eventBytes(account: String): Long
 
@@ -115,6 +154,7 @@ abstract class MdSyncDao {
      */
     @Query("DELETE FROM md_sync_pushed WHERE book_id IN (:bookIds)")
     abstract suspend fun dropPushedFor(bookIds: List<String>)
+
 }
 
 /**
@@ -160,6 +200,10 @@ class MdSyncStore(private val db: MdDatabase) {
 
     suspend fun eventCount(account: String): Int = dao.eventCount(account)
 
+    /** How many rows of [account] are kept for [reason] (e.g. `unplaceable`). */
+    suspend fun eventCount(account: String, reason: String): Int =
+        dao.eventCountWithReason(account, reason)
+
     suspend fun eventBytes(account: String): Long = dao.eventBytes(account)
 
     suspend fun seeds(account: String): List<MdSyncSeed> = dao.seeds(account)
@@ -203,6 +247,22 @@ class MdSyncStore(private val db: MdDatabase) {
 
     suspend fun drop(dao: MdSyncDao, event: MdSyncEvent) =
         dao.dropEvent(event.accountKey, event.stream, event.seq)
+
+    /**
+     * Changes a staged row's [reason] to [reason], touching no other column.
+     *
+     * Only a row still waiting to be placed (`pending`) or still waiting for
+     * its book (`unbound`) can be marked; anything else is left alone and the
+     * answer is false.
+     */
+    suspend fun markReason(dao: MdSyncDao, event: MdSyncEvent, reason: String): Boolean =
+        when (event.reason) {
+            MdSyncEvent.REASON_PENDING ->
+                dao.markPendingEventReason(event.accountKey, event.stream, event.seq, reason) > 0
+            MdSyncEvent.REASON_UNBOUND ->
+                dao.markUnboundEventReason(event.accountKey, event.stream, event.seq, reason) > 0
+            else -> false
+        }
 
     /**
      * Drops the staged payloads of one work and asks for its head instead.

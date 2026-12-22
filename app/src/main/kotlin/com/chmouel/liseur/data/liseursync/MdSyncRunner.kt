@@ -15,6 +15,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * What one Markdown sync pass reports back to the caller.
+ *
+ * [more] is whether the account feed has more pages to read, [degraded] is how
+ * many staged rows this pass marked `unplaceable`, and [skipped] is how many
+ * rows of the account currently carry that reason (the table's stock, not a
+ * sum of this pass).
+ */
+data class MdSyncPass(
+    val more: Boolean,
+    val degraded: Int = 0,
+    val skipped: Int = 0,
+)
+
+/**
  * The Markdown half of a sync run.
  *
  * Its own pass rather than a branch of the EPUB one, for three reasons that are
@@ -47,10 +61,12 @@ class MdSyncRunner(
     /**
      * Runs the pass.
      *
-     * Returns whether there is more to read, which the caller uses to schedule
-     * the next run sooner. Any failure that is not a `410` is left to the
-     * caller's network handling: this pass keeps no failure bookkeeping of its
-     * own, because the staging table already is one.
+     * Returns a small report whose [MdSyncPass.more] tells the caller whether
+     * there is more to read, which the caller uses to schedule the next run
+     * sooner, and whose counts say how many staged positions were skipped.
+     * Any failure that is not a `410` is left to the caller's network handling:
+     * this pass keeps no failure bookkeeping of its own, because the staging
+     * table already is one.
      */
     suspend fun sync(
         baseUrl: String,
@@ -58,14 +74,17 @@ class MdSyncRunner(
         accountKey: String,
         serverDeviceId: String?,
         onlyBookUrl: String? = null,
-    ): Boolean {
+    ): MdSyncPass {
+        val store = MdSyncStore(md)
         val bindings = bindings(accountKey, onlyBookUrl)
         // Nothing on this shelf to sync: the cursor is deliberately untouched,
         // so the first book to arrive seeds from the snapshot instead of
-        // re-reading an account's whole history.
-        if (bindings.isEmpty()) return false
+        // re-reading an account's whole history. The account's stock of
+        // skipped positions still comes back with the answer.
+        if (bindings.isEmpty()) {
+            return pass(store, accountKey, more = false, degraded = 0)
+        }
 
-        val store = MdSyncStore(md)
         val applier = MdPositionApply(md, library, serverDeviceId)
         // Books whose place came *from* the account this pass. Saying it back
         // would be an echo: a new op id on our device carrying the other
@@ -83,21 +102,46 @@ class MdSyncRunner(
             },
         )
 
+        var degraded = 0
         if (store.resumeFrom(accountKey, MdSyncStream.POSITIONS) == 0L) {
             // First run for this account: the snapshot is the baseline, and the
             // cursor starts at its sequence rather than at zero.
-            if (!seed(accountKey, baseUrl, credentials, receiver, store, bindings)) return false
+            val seeded = seed(accountKey, baseUrl, credentials, receiver, store, bindings)
+                ?: return pass(store, accountKey, more = false, degraded = degraded)
+            degraded += seeded.degraded
         }
 
-        val more = pull(accountKey, baseUrl, credentials, receiver, store, bindings)
+        val pulled = pull(accountKey, baseUrl, credentials, receiver, store, bindings)
+        degraded += pulled.degraded
         // After the pull, not before: a `410` re-reads the snapshot, which
         // covers every work bound right now — so a book that arrived between
         // runs must not also be asked for its own head in the same pass.
         markNewBindings(accountKey, store, bindings)
-        retryStaged(accountKey, baseUrl, credentials, receiver, store, bindings, serverDeviceId, arrived)
+        degraded += retryStaged(
+            accountKey,
+            baseUrl,
+            credentials,
+            receiver,
+            store,
+            bindings,
+            serverDeviceId,
+            arrived,
+        )
         push(accountKey, baseUrl, credentials, bindings, skip = arrived)
-        return more
+        return pass(store, accountKey, more = pulled.more, degraded = degraded)
     }
+
+    /** Reads the account's unplaceable stock back from the table. */
+    private suspend fun pass(
+        store: MdSyncStore,
+        accountKey: String,
+        more: Boolean,
+        degraded: Int,
+    ): MdSyncPass = MdSyncPass(
+        more = more,
+        degraded = degraded,
+        skipped = store.eventCount(accountKey, MdSyncEvent.REASON_UNPLACEABLE),
+    )
 
     /**
      * The books this account can sync here, by work id.
@@ -138,7 +182,7 @@ class MdSyncRunner(
         receiver: MdPositionReceiver,
         store: MdSyncStore,
         bindings: Map<String, Binding>,
-    ): Boolean {
+    ): MdReceiveReport? {
         val snapshot = try {
             http.get(
                 LiseurSyncApi.heads(baseUrl),
@@ -148,9 +192,9 @@ class MdSyncRunner(
         } catch (gone: LiseurSyncRejection) {
             // A brand new client cannot be behind the horizon; if a server says
             // so, there is nothing to do but report and try next run.
-            return false
+            return null
         }
-        val seq = MdChangesReader.snapshotSeq(snapshot) ?: return false
+        val seq = MdChangesReader.snapshotSeq(snapshot) ?: return null
         val ops = snapshot.optJSONArray("ops") ?: JSONArray()
         val ordered = JSONArray()
         feed(ops).sortedBy { it.optLong("seq") }.forEach { ordered.put(it) }
@@ -159,15 +203,15 @@ class MdSyncRunner(
                 .put("ops", ordered)
                 .put("high_water", seq)
                 .put("has_more", false),
-        ) ?: return false
-        receiver.receive(account, page)
+        ) ?: return null
+        val report = receiver.receive(account, page)
         // The snapshot said where every bound work stands, so none of them is
         // owed its own head. Revision 0 records "known and seeded, nothing
         // sent yet" without pretending anything was pushed.
         for (binding in bindings.values) {
             store.markPushed(account, binding.bookId, revision = 0, now = now())
         }
-        return true
+        return report
     }
 
     /**
@@ -196,8 +240,9 @@ class MdSyncRunner(
         receiver: MdPositionReceiver,
         store: MdSyncStore,
         bindings: Map<String, Binding>,
-    ): Boolean {
+    ): PullResult {
         var pages = 0
+        var degraded = 0
         while (pages++ < maxPages) {
             val since = store.resumeFrom(account, MdSyncStream.POSITIONS)
             val body = try {
@@ -212,14 +257,17 @@ class MdSyncRunner(
                 // Then carry on in this same pass from the new starting point,
                 // so a resynced account does not have to wait a whole run.
                 receiver.resyncRequired(account)
-                if (!seed(account, baseUrl, credentials, receiver, store, bindings)) return false
+                val seeded = seed(account, baseUrl, credentials, receiver, store, bindings)
+                    ?: return PullResult(more = false, degraded = degraded)
+                degraded += seeded.degraded
                 continue
             }
-            val page = MdChangesReader.page(body) ?: return false
-            receiver.receive(account, page)
-            if (!page.hasMore) return false
+            val page = MdChangesReader.page(body)
+                ?: return PullResult(more = false, degraded = degraded)
+            degraded += receiver.receive(account, page).degraded
+            if (!page.hasMore) return PullResult(more = false, degraded = degraded)
         }
-        return true
+        return PullResult(more = true, degraded = degraded)
     }
 
     /**
@@ -239,8 +287,8 @@ class MdSyncRunner(
         bindings: Map<String, Binding>,
         serverDeviceId: String?,
         arrived: MutableSet<String>,
-    ) {
-        receiver.drain(account)
+    ): Int {
+        val degraded = receiver.drain(account).degraded
         for (seed in store.seeds(account)) {
             val bookId = bindings[seed.workId]?.bookId ?: continue
             val body = try {
@@ -271,7 +319,20 @@ class MdSyncRunner(
             var moved = false
             for (element in ops) {
                 val event = eventOf(account, element) ?: continue
-                if (applier.apply(event, bookId)) moved = true else landed = false
+                when (val outcome = applier.apply(event, bookId)) {
+                    // Same as before: a finished record, including an echo or
+                    // an older op, still projects the book.
+                    MdApplyOutcome.Done -> moved = true
+                    is MdApplyOutcome.Unplaceable -> {
+                        // Terminal for this copy: nothing the head holds will
+                        // ever land here, so the mark is spent. The book did
+                        // not move: no projection, no arrived, not skipped by
+                        // push. One log line, like a staged downgrade; it is
+                        // not a staged row, so it is not counted as one.
+                        logMdPositionDowngrade(event, outcome.reason)
+                    }
+                    MdApplyOutcome.Retry -> landed = false
+                }
             }
             // The shelf is projected from what is stored, and this path writes
             // without going through the receiver's post-commit hook — a seeded
@@ -288,6 +349,7 @@ class MdSyncRunner(
             // there is something to fetch again.
             if (landed) store.seedHandled(account, seed.workId)
         }
+        return degraded
     }
 
     /**
@@ -335,6 +397,9 @@ class MdSyncRunner(
 
     /** A book this pass may sync, and the digest the server knows it by. */
     private data class Binding(val bookId: String, val sha256: String)
+
+    /** What [pull] read, and how many staged rows its pages downgraded. */
+    private data class PullResult(val more: Boolean, val degraded: Int)
 
     /** One record of a feed array, as a staged-shaped event. */
     private fun eventOf(account: String, json: JSONObject): MdSyncEvent? {

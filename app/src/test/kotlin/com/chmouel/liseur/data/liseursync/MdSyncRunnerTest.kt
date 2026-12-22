@@ -168,9 +168,9 @@ class MdSyncRunnerTest {
         // The position that just landed is owed back to the account.
         server.enqueue(MockResponse(code = 200, body = "{}"))
 
-        val more = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+        val pass = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
 
-        assertTrue("the page was the end of it", !more)
+        assertTrue("the page was the end of it", !pass.more)
         // Where the reader is, from the other device's words.
         assertEquals("c_1", md.progress().get(bookId)!!.chapterId)
         assertEquals("b:1:0.5", md.progress().get(bookId)!!.anchor)
@@ -196,9 +196,9 @@ class MdSyncRunnerTest {
         server.enqueue(changes(highWater = 41, ops = listOf(op(41, "ch0.md"))))
         server.enqueue(MockResponse(code = 200, body = "{}"))
 
-        val more = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+        val pass = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
 
-        assertFalseMore(more)
+        assertFalseMore(pass)
         assertEquals("c_0", md.progress().get(bookId)!!.chapterId)
         assertEquals(41L, MdSyncStore(md).resumeFrom(account, MdSyncStream.POSITIONS))
         // 410 first, then the heads, then the feed from the snapshot.
@@ -440,5 +440,151 @@ class MdSyncRunnerTest {
         assertEquals("a catalog id is not a work id", 0, server.requestCount)
     }
 
-    private fun assertFalseMore(more: Boolean) = assertTrue("expected the run to finish: $more", !more)
+    @Test
+    fun `an unplaceable feed position leaves no seed and asks for no work head`() = runBlocking {
+        bind(work)
+        val store = MdSyncStore(md)
+        store.establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        // Already known to the push ledger, so no new-binding seed is planted.
+        store.markPushed(account, bookId, revision = 0, now = 1)
+        server.enqueue(changes(highWater = 5, ops = listOf(op(5, "a.md"))))
+
+        val pass = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertTrue("the page was the end of it", !pass.more)
+        assertEquals(1, pass.degraded)
+        assertEquals(1, pass.skipped)
+        assertTrue("a terminal skip does not ask for the work's head", store.seeds(account).isEmpty())
+        assertEquals(1, server.requestCount)
+        assertEquals("/v1/changes", server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath)
+        val waiting = store.events(account, MdSyncStream.POSITIONS).single()
+        assertEquals(5L, waiting.seq)
+        assertEquals(MdSyncEvent.REASON_UNPLACEABLE, waiting.reason)
+        assertNull(md.progress().get(bookId))
+    }
+
+    @Test
+    fun `an unplaceable head spends its seed and does not ask for the work again`() = runBlocking {
+        bind(work)
+        val store = MdSyncStore(md)
+        store.establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        store.markPushed(account, bookId, revision = 0, now = 1)
+        store.needsSeed(account, work, MdSyncStore.SEED_NEW_BINDING, now = 1)
+        server.enqueue(changes(highWater = 4, ops = emptyList()))
+        server.enqueue(
+            MockResponse(
+                code = 200,
+                body = """{"ops":[${op(4, "a.md")}],"furthest":[],"furthest_floor":0,"status":null}""",
+            ),
+        )
+
+        val pass = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertFalseMore(pass)
+        assertEquals("no staged row was marked: the head is not in the staging table", 0, pass.degraded)
+        assertEquals(0, pass.skipped)
+        assertTrue("the head's terminal op spends the mark", store.seeds(account).isEmpty())
+        assertNull(md.progress().get(bookId))
+        assertEquals(2, server.requestCount)
+        assertEquals("/v1/changes", server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath)
+        assertEquals(
+            "/v1/works/work-a/positions",
+            server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath,
+        )
+
+        // The next pass has no mark left, so it only reads the feed.
+        server.enqueue(changes(highWater = 4, ops = emptyList()))
+        runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+        assertEquals(3, server.requestCount)
+        assertEquals("/v1/changes", server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath)
+    }
+
+    @Test
+    fun `a blocked work still pushes what this device read`() = runBlocking {
+        bind(work)
+        val book2 = "b2"
+        val work2 = "work-b"
+        // A second bound work whose `md_book` row is gone: applying its staged
+        // event hits the book-row race and keeps it pending and blocked.
+        library.bookDao().upsert(
+            Book(
+                url = MdShelfBridge.urlFor(book2),
+                title = "Gone book",
+                author = null,
+                coverPath = null,
+                source = MdShelfBridge.SOURCE,
+                addedAt = 1000,
+                lastOpenedAt = null,
+                downloadState = DownloadState.DOWNLOADED,
+            ),
+        )
+        library.workIdentityDao().upsert(
+            BookFingerprintRow(
+                bookUrl = MdShelfBridge.urlFor(book2),
+                sha256 = "sha-of-b2",
+                partialMd5 = "",
+                fileSize = 0,
+                fileModifiedAt = null,
+                computedAt = 1,
+            ),
+        )
+        library.workIdentityDao().upsert(
+            WorkAlias(
+                bookUrl = MdShelfBridge.urlFor(book2),
+                peerId = account,
+                workId = work2,
+                confidence = WorkAlias.HIGH,
+                resolvedAt = 1,
+            ),
+        )
+        val store = MdSyncStore(md)
+        store.establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        store.markPushed(account, bookId, revision = 0, now = 1)
+        store.markPushed(account, book2, revision = 0, now = 1)
+        md.progress().upsert(MdProgress(bookId, "c_1", "b:2:0.5", updatedAt = 6_000))
+        store.inTransaction { dao ->
+            store.insert(
+                dao,
+                MdSyncEvent(
+                    accountKey = account,
+                    stream = MdSyncStream.POSITIONS.wire,
+                    seq = 5,
+                    workId = work2,
+                    opId = "op-5",
+                    kind = MdSyncEvent.KIND_POSITION,
+                    payload = op(5, "ch1.md", "2026-12-14T00:00:05Z"),
+                    reason = MdSyncEvent.REASON_PENDING,
+                    receivedAt = 1,
+                ),
+            )
+        }
+        server.enqueue(changes(highWater = 4, ops = emptyList()))
+        server.enqueue(MockResponse(code = 200, body = """{"results":[{"status":"applied"}]}"""))
+
+        val pass = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertFalseMore(pass)
+        assertEquals(0, pass.degraded)
+        assertEquals(2, server.requestCount)
+        assertEquals("/v1/changes", server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath)
+        val post = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/v1/ops", post.url.encodedPath)
+        val ops = JSONObject(post.body!!.utf8()).getJSONArray("ops")
+        assertEquals("exactly one op for the one unpushed book", 1, ops.length())
+        val pushed = ops.getJSONObject(0)
+        assertEquals(work, pushed.getString("work_id"))
+        val locator = pushed.getJSONObject("locator")
+        assertEquals("ch1.md", locator.getString("path"))
+        assertEquals("b:2:0.5", locator.getString("anchor"))
+        assertEquals(SyncOps.formatTime(6_000), pushed.getString("client_ts"))
+        assertEquals(6_000L, store.pushedRevision(account, bookId))
+        assertEquals(
+            "the other work's staged row is still blocked and untouched",
+            MdSyncEvent.REASON_PENDING,
+            store.events(account, MdSyncStream.POSITIONS).single().reason,
+        )
+    }
+
+    private fun assertFalseMore(pass: MdSyncPass) =
+        assertTrue("expected the run to finish: ${pass.more}", !pass.more)
 }

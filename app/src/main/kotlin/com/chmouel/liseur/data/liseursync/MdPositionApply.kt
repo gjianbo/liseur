@@ -11,6 +11,42 @@ import com.chmouel.liseur.domain.ReadingStatusChoice
 import org.json.JSONObject
 
 /**
+ * Why a position or status act cannot be placed in this copy of the book.
+ *
+ * The first three are terminal for this build: retrying cannot change the
+ * answer. [StuckAge] is produced only by the receiver, when a retryable event
+ * has waited out its budget.
+ */
+enum class MdUnplaceableReason(val wire: String) {
+    /** The locator names a chapter this copy of the book does not have. */
+    ChapterMissing("chapter_missing"),
+
+    /** The status act carries a choice this build does not know. */
+    UnknownStatus("unknown_status"),
+
+    /** The locator is not one this build can decode. */
+    LocatorUnreadable("locator_unreadable"),
+
+    /** A retryable event stayed unapplicable past the waiting budget. */
+    StuckAge("stuck_age"),
+}
+
+/** The three answers [MdPositionApply.apply] can give for one event. */
+sealed interface MdApplyOutcome {
+    /**
+     * The record is finished with: the position landed, or was deliberately
+     * not landed (our own echo, older than the local place, unreadable time).
+     */
+    data object Done : MdApplyOutcome
+
+    /** The book row is not there right now; try again on a later pass. */
+    data object Retry : MdApplyOutcome
+
+    /** This copy of the book cannot place the event; keep it, stop blocking. */
+    data class Unplaceable(val reason: MdUnplaceableReason) : MdApplyOutcome
+}
+
+/**
  * Puts a position that arrived from another device where this device reads
  * positions from.
  *
@@ -38,51 +74,54 @@ class MdPositionApply(
 ) {
 
     /**
-     * Applies [event] to the book [bookId], answering whether it is finished
-     * with.
+     * Applies [event] to the book [bookId] and says whether the record is
+     * finished with, can be retried, or cannot be placed by this copy.
      *
-     * False keeps the record in the staging table, and every reason for it is
-     * "the book is not in a state where this position means anything yet": the
-     * Markdown book is gone (the shelf row outlived it), the locator is not one
-     * this build reads, or the chapter it names is not in this copy — a
-     * different version of the book, or a partial one. Waiting is right in all
-     * three: the payload is what makes the event applicable later.
+     * [MdApplyOutcome.Retry] is the book row's race: the shelf still names a
+     * book whose `md_book` row is gone. Waiting is right because the payload is
+     * what makes the event applicable later.
      *
-     * True means "this record is done with", which includes events deliberately
-     * not landed: our own op read back off the feed, a status act (M2-04's),
-     * and a payload with no readable time.
+     * [MdApplyOutcome.Unplaceable] is terminal for this build: the locator is
+     * not one this build reads, the chapter it names is not in this copy (a
+     * different version, a partial one), or a status act carries a choice this
+     * build does not know. The payload is kept so a later build can honour it.
+     *
+     * [MdApplyOutcome.Done] also covers events deliberately not landed: our
+     * own op read back off the feed, a replay older than the local place, and
+     * a payload with no readable time.
      */
-    suspend fun apply(event: MdSyncEvent, bookId: String): Boolean {
+    suspend fun apply(event: MdSyncEvent, bookId: String): MdApplyOutcome {
         if (event.kind == MdSyncEvent.KIND_STATUS) return applyStatus(event, bookId)
-        val op = runCatching { JSONObject(event.payload) }.getOrNull() ?: return true
-        if (!op.has("client_ts")) return true
-        val clientTs = SyncOps.parseTime(op.optString("client_ts")) ?: return true
+        val op = runCatching { JSONObject(event.payload) }.getOrNull() ?: return MdApplyOutcome.Done
+        if (!op.has("client_ts")) return MdApplyOutcome.Done
+        val clientTs = SyncOps.parseTime(op.optString("client_ts")) ?: return MdApplyOutcome.Done
         // A payload whose time cannot be read is not landed: writing it would
         // stamp `updated_at` with 1970, and every later position would then
         // look newer and overwrite the reader's place for ever.
-        if (clientTs <= 0L) return true
+        if (clientTs <= 0L) return MdApplyOutcome.Done
         val sender = op.optString("device_id").takeIf { it.isNotEmpty() }
         // Our own op, read back off the feed. The place it describes is already
         // here — this device is where it came from — and writing it back would
         // move `updated_at` for no reason.
-        if (sender != null && deviceKey != null && sender == deviceKey) return true
+        if (sender != null && deviceKey != null && sender == deviceKey) return MdApplyOutcome.Done
 
         val locator = MdLocatorCodec.decode(
             op.opt("locator")?.let { if (it is String) it else it.toString() },
-        ) ?: return false
+        ) ?: return MdApplyOutcome.Unplaceable(MdUnplaceableReason.LocatorUnreadable)
 
         // The book is the foreign key `md_progress` points at, and it lives in
         // the other database: a book deleted between the binding lookup and
         // here would make the upsert throw, which would roll back the whole
         // page and leave the cursor unable to move. Asked inside the same
         // transaction as the write, so nothing can slip in between.
-        if (md.books().get(bookId) == null) return false
-        val chapter = md.chapters().byIdent(bookId, locator.path) ?: return false
+        if (md.books().get(bookId) == null) return MdApplyOutcome.Retry
+        val chapter = md.chapters().byIdent(bookId, locator.path)
+            ?: return MdApplyOutcome.Unplaceable(MdUnplaceableReason.ChapterMissing)
         val current = md.progress().get(bookId)
         if (current != null && current.updatedAt >= clientTs) {
             // Older than what is here, or the same revision replayed: either
             // way the local place is the newer thought and stays.
-            return true
+            return MdApplyOutcome.Done
         }
         md.progress().upsert(
             MdProgress(
@@ -99,7 +138,7 @@ class MdPositionApply(
                 quoteAfter = locator.quote?.after,
             ),
         )
-        return true
+        return MdApplyOutcome.Done
     }
 
     /**
@@ -116,23 +155,24 @@ class MdPositionApply(
      * already recorded is a replay, and a replay must not un-pause a book the
      * reader has since resumed.
      */
-    private suspend fun applyStatus(event: MdSyncEvent, bookId: String): Boolean {
-        val op = runCatching { JSONObject(event.payload) }.getOrNull() ?: return true
-        val raw = op.optString("reading_status").takeIf { it.isNotEmpty() } ?: return true
+    private suspend fun applyStatus(event: MdSyncEvent, bookId: String): MdApplyOutcome {
+        val op = runCatching { JSONObject(event.payload) }.getOrNull() ?: return MdApplyOutcome.Done
+        val raw = op.optString("reading_status").takeIf { it.isNotEmpty() } ?: return MdApplyOutcome.Done
         // A choice this build does not know is kept, not guessed at: it may be
         // one a later version can honour, and the payload is the only copy.
-        val choice = ReadingStatusChoice.fromWire(raw) ?: return false
+        val choice = ReadingStatusChoice.fromWire(raw)
+            ?: return MdApplyOutcome.Unplaceable(MdUnplaceableReason.UnknownStatus)
         val sender = op.optString("device_id").takeIf { it.isNotEmpty() }
-        if (sender != null && deviceKey != null && sender == deviceKey) return true
-        val clientTs = SyncOps.parseTime(op.optString("client_ts")) ?: return true
-        if (clientTs <= 0L) return true
+        if (sender != null && deviceKey != null && sender == deviceKey) return MdApplyOutcome.Done
+        val clientTs = SyncOps.parseTime(op.optString("client_ts")) ?: return MdApplyOutcome.Done
+        if (clientTs <= 0L) return MdApplyOutcome.Done
 
         val current = library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))
         // No row yet is not a reason to drop a choice: "want to read" is made
         // about books that have never been opened. Only a row that is newer
         // means this act has already been superseded.
-        if (current != null && current.updatedAt >= clientTs) return true
+        if (current != null && current.updatedAt >= clientTs) return MdApplyOutcome.Done
         MdShelfProjection.applyStatus(library, bookId, choice, at = clientTs)
-        return true
+        return MdApplyOutcome.Done
     }
 }

@@ -526,6 +526,10 @@
         <item quantity="one">%1$d book holds reading from a different login. That position stays here and won\'t be sent.</item>
         <item quantity="other">%1$d books hold reading from a different login. Those positions stay here and won\'t be sent.</item>
     </plurals>
+    <plurals name="server_md_positions_skipped">
+        <item quantity="one">Markdown position skipped: %1$d (the matching chapter is not in this copy of the book)</item>
+        <item quantity="other">Markdown positions skipped: %1$d (the matching chapter is not in this copy of the book)</item>
+    </plurals>
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>
     <string name="reader_navigate">Navigate</string>

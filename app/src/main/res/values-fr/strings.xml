@@ -504,6 +504,10 @@
         <item quantity="one">%1$d livre contient une lecture d\'un autre compte. Cette position reste ici et ne sera pas envoyée.</item>
         <item quantity="other">%1$d livres contiennent une lecture d\'un autre compte. Ces positions restent ici et ne seront pas envoyées.</item>
     </plurals>
+    <plurals name="server_md_positions_skipped">
+        <item quantity="one">Position Markdown ignorée : %1$d (le chapitre correspondant est absent de cette copie du livre)</item>
+        <item quantity="other">Positions Markdown ignorées : %1$d (le chapitre correspondant est absent de cette copie du livre)</item>
+    </plurals>
     <string name="save">Enregistrer</string>
     <string name="cancel">Annuler</string>
     <string name="reader_navigate">Naviguer</string>

@@ -958,13 +958,17 @@ class LiseurSyncPositionSync(
         if (trouble.unreachable == null) {
             try {
                 timedStage("markdown") {
-                    markdown?.sync(
+                    // FORK(gjianbo/liseur): the Markdown pass returns a small
+                    // report; `.more` schedules the next run and the counts
+                    // say how many positions this copy had to skip.
+                    val pass = markdown?.sync(
                         baseUrl = account.baseUrl,
                         credentials = account.credentials,
                         accountKey = account.peerId,
                         serverDeviceId = account.deviceId,
                         onlyBookUrl = book,
-                    ) == true
+                    )
+                    pass?.more == true
                 }
             } catch (e: CancellationException) {
                 throw e

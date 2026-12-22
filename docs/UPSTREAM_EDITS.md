@@ -175,6 +175,7 @@ and they have to change together:
 |---|---|---|
 | `run()`, the book list | drops `filterNot { it.isMarkdownBook() }` | a Markdown book needs a work name for its sessions to be sent, and the resolve is exact because a bundle is identified by its digest |
 | `land()` | returns early for a `md:` url | without this the same op would be landed twice, and the shelf's Readium-shaped `locator_json` would hold an md locator |
+| `run()`, the Markdown stage | reads `markdown?.sync(...)?.more == true` from the small pass report instead of `markdown?.sync(...) == true` | the runner now returns `MdSyncPass` so a pass can say how many staged positions it skipped; the stage still only asks whether more pages remain |
 | `AppContainer` | registers `MdSyncRunner` | the pass is folded into the run, so it needs the databases it commits through |
 
 The order of the first two matters less than doing both: the filter alone lets
@@ -677,3 +678,27 @@ ids.
 | `hack/ai-stub`, `hack/test-ai-stub`, `docs/PRIVACY.md` | Markdown explanation fixtures and disclosure | Run the existing stub tests and check the documented context against the request. |
 | `ui/settings/ReadingNavigationScreen.kt` | The Chinese–Chinese dictionary card under Define with | Download, verify and remove it; the row disappears when the pack is gone. |
 | `res/values*/strings.xml` | `zidian_*` keys in all nine locales | Switch the app language and open the card. |
+
+### 28. The account card says how many Markdown positions were skipped
+
+A Markdown position this copy of a book cannot place is kept as `unplaceable`
+in `mdbooks.db` and no longer blocks the work. The account card shows the
+count for the connected account, using the same `SyncReport` fields for EPUB
+as before; nothing is added to `SyncReport`, `SettingsIndex` or
+`SyncReporting`.
+
+| File | Where | Change |
+|---|---|---|
+| `data/liseursync/LiseurSyncPositionSync.kt` | `run()`, the Markdown stage | the stage consumes `MdSyncPass.more` (see §6); the counts are logged by the fork-owned Markdown pass, and `SyncReport` is unchanged |
+| `ui/settings/ServerAccountViewModel.kt` | `ServerAccountUiState` | `mdPositionsSkipped: Int = 0` |
+| | constructor | `mdUnplaceableCount: suspend (accountKey: String) -> Int = { 0 }` (defaulted so upstream constructions stay valid) |
+| | `init` + helper | re-reads the count when the server, sync status or sync report changes; clears it when no account is connected |
+| | `Factory` / file end | wires the count to `mdDatabase.sync().eventCountWithReason(accountKey, "unplaceable")`; adds `mdSkippedLineVisible(count)` (`count > 0`) |
+| `ui/settings/ServerAccountScreen.kt` | `ConnectedCard` signature and call site | `mdPositionsSkipped: Int` passed from the state |
+| | inside `if (server.canSync)`, after `describeMovement`'s `DetailLine` | one read-only `DetailLine` with `pluralStringResource(R.plurals.server_md_positions_skipped, n, n)` only when `mdSkippedLineVisible(n)`; no `ServerKind` branch, no line for zero |
+| `res/values*/strings.xml` | nine locales | `<plurals name="server_md_positions_skipped">` |
+
+**Check.** With a liseur-sync account holding at least one `unplaceable` row in
+`md_sync_event`, the account card shows the skipped-positions line with that
+count (and the count follows the account after switching); with zero rows the
+line is absent. The card's EPUB pulled/pushed lines are unchanged.

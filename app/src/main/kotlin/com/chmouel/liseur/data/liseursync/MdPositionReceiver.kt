@@ -1,9 +1,25 @@
 package com.chmouel.liseur.data.liseursync
 
+import android.util.Log
 import com.chmouel.liseur.data.markdown.MdSyncDao
 import com.chmouel.liseur.data.markdown.MdSyncEvent
 import com.chmouel.liseur.data.markdown.MdSyncStore
 import com.chmouel.liseur.data.markdown.MdSyncStream
+
+/**
+ * Same literal as `LiseurSyncPositionSync.TAG`, which is private to that file.
+ * Downgrade lines are filtered with `adb logcat -s liseur-sync-positions`.
+ */
+internal const val MD_POSITION_LOG_TAG = "liseur-sync-positions"
+
+/** One line per staged event this copy of the book had to give up on. */
+internal fun logMdPositionDowngrade(event: MdSyncEvent, reason: MdUnplaceableReason) {
+    Log.i(
+        MD_POSITION_LOG_TAG,
+        "Markdown position downgraded: work_id=${event.workId} seq=${event.seq} " +
+            "kind=${event.kind} reason=${reason.wire}",
+    )
+}
 
 /**
  * Applies the account's position feed to the Markdown books on this device.
@@ -23,7 +39,7 @@ import com.chmouel.liseur.data.markdown.MdSyncStream
 class MdPositionReceiver(
     private val store: MdSyncStore,
     private val bind: suspend (workId: String) -> String?,
-    private val apply: suspend (event: MdSyncEvent, bookId: String) -> Boolean,
+    private val apply: suspend (event: MdSyncEvent, bookId: String) -> MdApplyOutcome,
     private val now: () -> Long = System::currentTimeMillis,
     /**
      * Runs after the page's transaction commits, with the books whose positions
@@ -38,6 +54,19 @@ class MdPositionReceiver(
      */
     private val afterCommit: suspend (books: Set<String>) -> Unit = {},
 ) {
+
+    companion object {
+        /**
+         * How long a `RETRY` may stay unapplied before it is let go.
+         *
+         * Seven days gives a real temporary problem a sync cycle or two, while
+         * staying far below the thirty-day staging retention. `unbound` is not
+         * bounded by this: without the book there is no position to apply.
+         */
+        internal const val STUCK_DAYS = 7
+
+        internal const val STUCK_DAYS_MS = STUCK_DAYS * 24L * 60 * 60 * 1000
+    }
 
     /**
      * Applies one page and advances past it.
@@ -60,6 +89,7 @@ class MdPositionReceiver(
             // the page, and the shelf has to hear about both.
             val earlier = drainLocked(dao, account, moved)
             var applied = earlier.applied
+            var degraded = earlier.degraded
             var fresh = 0
 
             for (op in page.ops) {
@@ -105,10 +135,18 @@ class MdPositionReceiver(
                     // book arrives or a newer build can place it.
                     continue
                 }
-                if (apply(event, bookId)) {
-                    store.drop(dao, event)
-                    applied++
-                    moved += bookId
+                when (val outcome = apply(event, bookId)) {
+                    MdApplyOutcome.Done -> {
+                        store.drop(dao, event)
+                        applied++
+                        moved += bookId
+                    }
+                    is MdApplyOutcome.Unplaceable -> {
+                        if (downgrade(dao, event, outcome.reason)) degraded++
+                    }
+                    // Still the book row's race: the row stays pending and
+                    // keeps blocking this work's later events on later passes.
+                    MdApplyOutcome.Retry -> Unit
                 }
             }
 
@@ -117,7 +155,15 @@ class MdPositionReceiver(
             // Read back rather than counted: the staging table is the answer to
             // "what is still owed", and a sum of the branches above is only a
             // prediction of it.
-            MdReceiveReport(applied, dao.eventCount(account), fresh, page.highWater, page.hasMore)
+            MdReceiveReport(
+                applied = applied,
+                staged = dao.eventCount(account),
+                seen = fresh,
+                highWater = page.highWater,
+                hasMore = page.hasMore,
+                degraded = degraded,
+                unplaceable = store.eventCount(account, MdSyncEvent.REASON_UNPLACEABLE),
+            )
         }
         if (moved.isNotEmpty()) afterCommit(moved)
         return report
@@ -133,7 +179,15 @@ class MdPositionReceiver(
         val moved = mutableSetOf<String>()
         val report = store.inTransaction { dao ->
             val drained = drainLocked(dao, account, moved)
-            MdReceiveReport(drained.applied, drained.remaining, drained.attempted, -1, false)
+            MdReceiveReport(
+                applied = drained.applied,
+                staged = drained.remaining,
+                seen = drained.attempted,
+                highWater = -1,
+                hasMore = false,
+                degraded = drained.degraded,
+                unplaceable = store.eventCount(account, MdSyncEvent.REASON_UNPLACEABLE),
+            )
         }
         if (moved.isNotEmpty()) afterCommit(moved)
         return report
@@ -156,19 +210,40 @@ class MdPositionReceiver(
                 store.events(account, MdSyncStream.POSITIONS, MdSyncEvent.REASON_PENDING)
             ).sortedBy { it.seq }
         var applied = 0
+        var degraded = 0
         val blocked = mutableSetOf<String>()
+        val nowMs = now()
         for (event in waiting) {
             if (event.workId in blocked) continue
             val bookId = bind(event.workId) ?: run {
                 blocked += event.workId
                 continue
             }
-            if (apply(event, bookId)) {
-                store.drop(dao, event)
-                applied++
-                moved += bookId
-            } else {
-                blocked += event.workId
+            when (val outcome = apply(event, bookId)) {
+                MdApplyOutcome.Done -> {
+                    store.drop(dao, event)
+                    applied++
+                    moved += bookId
+                }
+                is MdApplyOutcome.Unplaceable -> {
+                    if (downgrade(dao, event, outcome.reason)) {
+                        degraded++
+                    } else {
+                        blocked += event.workId
+                    }
+                }
+                MdApplyOutcome.Retry -> {
+                    // Only a row that was already pending when it failed ages
+                    // out. An `unbound` row that meets its book and still hits
+                    // the book-row race waits with no clock.
+                    val stuck = event.reason == MdSyncEvent.REASON_PENDING &&
+                        nowMs - event.receivedAt >= STUCK_DAYS_MS
+                    if (stuck && downgrade(dao, event, MdUnplaceableReason.StuckAge)) {
+                        degraded++
+                    } else {
+                        blocked += event.workId
+                    }
+                }
             }
         }
         return Drained(
@@ -176,7 +251,23 @@ class MdPositionReceiver(
             remaining = waiting.count { it.workId in blocked } ,
             blocked = blocked,
             attempted = waiting.size,
+            degraded = degraded,
         )
+    }
+
+    /**
+     * Marks [event] unplaceable in the same transaction and logs exactly one
+     * line when the row actually changed. A row that was already rewritten is
+     * not counted or logged again.
+     */
+    private suspend fun downgrade(
+        dao: MdSyncDao,
+        event: MdSyncEvent,
+        reason: MdUnplaceableReason,
+    ): Boolean {
+        val marked = store.markReason(dao, event, MdSyncEvent.REASON_UNPLACEABLE)
+        if (marked) logMdPositionDowngrade(event, reason)
+        return marked
     }
 
     /**
@@ -206,6 +297,8 @@ class MdPositionReceiver(
         /** Works whose next event must not be applied yet. */
         val blocked: Set<String>,
         val attempted: Int,
+        /** Staged rows this drain marked unplaceable. */
+        val degraded: Int,
     )
 }
 
@@ -215,6 +308,10 @@ class MdPositionReceiver(
  * [applied] is how many events left the staging table, [staged] how many are
  * still there, [seen] how many new rows this pass created. A negative
  * [highWater] means "unchanged": a drain moves no cursor.
+ *
+ * [degraded] is how many staged rows this pass marked `unplaceable`;
+ * [unplaceable] is how many rows of the account currently carry that reason
+ * (a stock read back from the table, not a sum of the pass).
  */
 data class MdReceiveReport(
     val applied: Int,
@@ -222,4 +319,6 @@ data class MdReceiveReport(
     val seen: Int,
     val highWater: Long,
     val hasMore: Boolean,
+    val degraded: Int = 0,
+    val unplaceable: Int = 0,
 )

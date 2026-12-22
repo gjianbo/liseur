@@ -504,6 +504,10 @@
         <item quantity="one">%1$d libro guarda lectura de otro inicio de sesión. Esa posición se queda aquí y no se enviará.</item>
         <item quantity="other">%1$d libros guardan lectura de otro inicio de sesión. Esas posiciones se quedan aquí y no se enviarán.</item>
     </plurals>
+    <plurals name="server_md_positions_skipped">
+        <item quantity="one">Posición de Markdown omitida: %1$d (el capítulo correspondiente no está en esta copia del libro)</item>
+        <item quantity="other">Posiciones de Markdown omitidas: %1$d (el capítulo correspondiente no está en esta copia del libro)</item>
+    </plurals>
     <string name="save">Guardar</string>
     <string name="cancel">Cancelar</string>
     <string name="reader_navigate">Navegar</string>

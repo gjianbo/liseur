@@ -508,6 +508,10 @@
         <item quantity="one">%1$d Buch hält Lesen von einer anderen Anmeldung. Diese Position bleibt hier und wird nicht gesendet.</item>
         <item quantity="other">%1$d Bücher halten Lesen von einer anderen Anmeldung. Diese Positionen bleiben hier und werden nicht gesendet.</item>
     </plurals>
+    <plurals name="server_md_positions_skipped">
+        <item quantity="one">Markdown-Position übersprungen: %1$d (das passende Kapitel fehlt in dieser Kopie des Buchs)</item>
+        <item quantity="other">Markdown-Positionen übersprungen: %1$d (das passende Kapitel fehlt in dieser Kopie des Buchs)</item>
+    </plurals>
     <string name="save">Speichern</string>
     <string name="cancel">Abbrechen</string>
     <string name="reader_navigate">Navigieren</string>

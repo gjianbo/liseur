@@ -32,6 +32,7 @@ import com.chmouel.liseur.data.remote.SyncIdentity
 import com.chmouel.liseur.data.remote.SyncReport
 import com.chmouel.liseur.data.remote.SyncReporting
 import com.chmouel.liseur.data.db.RemoteServer
+import com.chmouel.liseur.data.markdown.MdSyncEvent
 import com.chmouel.liseur.data.remote.ServerKind
 import com.chmouel.liseur.data.settings.AppSettingsRepository
 import com.chmouel.liseur.data.settings.UploadPolicy
@@ -169,6 +170,9 @@ data class ServerAccountUiState(
     val storage: StorageUse = StorageUse(count = 0, bytes = 0),
     val syncStatus: PositionSyncStatus = PositionSyncStatus.Idle,
     val syncReport: SyncReport = SyncReport(),
+    // FORK(gjianbo/liseur): Markdown positions this account's sync gave up on
+    // (`reason = 'unplaceable'` in mdbooks.db); 0 hides the summary line.
+    val mdPositionsSkipped: Int = 0,
     val identity: SyncIdentity? = null,
     val lostToRestore: Boolean = false,
     /** Matches the server was not sure about, waiting on the reader. */
@@ -234,6 +238,9 @@ class ServerAccountViewModel(
     private val kosyncAccount: KosyncAccountRepository,
     private val localNetwork: LocalNetworkAccess,
     private val beginConnection: () -> () -> Unit = { {} },
+    // FORK(gjianbo/liseur): reads the account's unplaceable Markdown positions
+    // from mdbooks.db. Defaulted so upstream constructions stay valid.
+    private val mdUnplaceableCount: suspend (accountKey: String) -> Int = { 0 },
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ServerAccountUiState())
@@ -259,6 +266,7 @@ class ServerAccountViewModel(
                             state.url.isBlank() && state.kosyncUrl.isBlank()
                         ) current.withRestoredSetup(profile) else current
                     }
+                    refreshMdPositionsSkipped(server?.accountKey)
                     offered = profile
                     recheckLocalNetwork(server, peer)
                 }
@@ -279,6 +287,7 @@ class ServerAccountViewModel(
                 // Every settled run can change who owns what and what is
                 // left over, so the answer is re-read rather than cached.
                 refreshDiagnostics()
+                refreshMdPositionsSkipped(_state.value.server?.accountKey)
             }
         }
         viewModelScope.launch {
@@ -299,6 +308,7 @@ class ServerAccountViewModel(
         viewModelScope.launch {
             reporting.report.collect { report ->
                 _state.update { it.copy(syncReport = report) }
+                refreshMdPositionsSkipped(_state.value.server?.accountKey)
             }
         }
         viewModelScope.launch {
@@ -341,6 +351,33 @@ class ServerAccountViewModel(
     private suspend fun refreshDiagnostics() {
         positionSync.refreshUnresolved()
         _state.update { it.copy(identity = positionSync.identity()) }
+    }
+
+    /**
+     * Re-reads how many Markdown positions this account has skipped.
+     *
+     * Read from the table on every account or report change: the stock
+     * outlives a process, and switching accounts must count the new one.
+     */
+    private suspend fun refreshMdPositionsSkipped(accountKey: String?) {
+        if (accountKey == null) {
+            _state.update { it.copy(mdPositionsSkipped = 0) }
+            return
+        }
+        val count = try {
+            mdUnplaceableCount(accountKey)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            0
+        }
+        _state.update { current ->
+            if (current.server?.accountKey == accountKey) {
+                current.copy(mdPositionsSkipped = count)
+            } else {
+                current
+            }
+        }
     }
 
     /** Reconciles reading positions now, for the "Sync now" button. */
@@ -1113,11 +1150,23 @@ class ServerAccountViewModel(
                         val report: () -> Unit = { capture(com.chmouel.liseur.insights.UsageEvent.LIBRARY_CONNECTED) }
                         report
                     },
+                    mdUnplaceableCount = { accountKey ->
+                        container.mdDatabase.sync().eventCountWithReason(
+                            accountKey,
+                            MdSyncEvent.REASON_UNPLACEABLE,
+                        )
+                    },
                 )
             }
         }
     }
 }
+
+/**
+ * FORK(gjianbo/liseur): whether the Markdown skipped-positions line belongs on
+ * the account card. Zero is the ordinary case and gets no line.
+ */
+internal fun mdSkippedLineVisible(count: Int): Boolean = count > 0
 
 /**
  * The address the connect form should hold when it opens over a

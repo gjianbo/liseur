@@ -550,6 +550,12 @@
         <item quantity="many">%1$d книг хранят чтение под другим входом. Эти позиции останутся здесь и не будут отправлены.</item>
         <item quantity="other">%1$d книги хранят чтение под другим входом. Эти позиции останутся здесь и не будут отправлены.</item>
     </plurals>
+    <plurals name="server_md_positions_skipped">
+        <item quantity="one">Пропущена %1$d позиция Markdown (соответствующая глава не найдена в этой копии книги)</item>
+        <item quantity="few">Пропущены %1$d позиции Markdown (соответствующая глава не найдена в этой копии книги)</item>
+        <item quantity="many">Пропущено %1$d позиций Markdown (соответствующая глава не найдена в этой копии книги)</item>
+        <item quantity="other">Пропущено %1$d позиции Markdown (соответствующая глава не найдена в этой копии книги)</item>
+    </plurals>
     <string name="save">Сохранить</string>
     <string name="cancel">Отмена</string>
     <string name="reader_navigate">Навигация</string>
