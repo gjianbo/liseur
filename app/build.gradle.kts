@@ -57,8 +57,8 @@ android {
         applicationId = "com.hnwd.liseur"
         minSdk = 26
         targetSdk = 37
-        versionCode = 132
-        versionName = "0.39.4"
+        versionCode = 133
+        versionName = "0.39.5"
         // FORK(gjianbo/liseur): this build is only ever installed on 64-bit ARM
         // phones, so the x86, x86_64 and armeabi native libraries are dead
         // weight — 44 MB of the APK, most of it ML Kit's translation library.
