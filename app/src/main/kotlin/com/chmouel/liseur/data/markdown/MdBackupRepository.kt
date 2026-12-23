@@ -260,6 +260,7 @@ class MdBackupRepository(
                 quoteHighlight = row.quoteHighlight,
                 quoteAfter = row.quoteAfter,
                 updatedAt = row.updatedAt,
+                chapterFraction = row.chapterFraction,
             )
         }
     }
@@ -317,6 +318,7 @@ class MdBackupRepository(
                     quoteBefore = position.quoteBefore,
                     quoteHighlight = position.quoteHighlight,
                     quoteAfter = position.quoteAfter,
+                    chapterFraction = position.chapterFraction,
                 ),
             )
             PositionRestore.RESTORED

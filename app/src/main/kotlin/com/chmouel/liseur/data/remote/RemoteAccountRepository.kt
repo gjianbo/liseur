@@ -194,6 +194,13 @@ class RemoteAccountRepository(
      * library-sync backend across deactivation and server publication.
      */
     private val switchCoordinator: LibrarySyncSwitchCoordinator = LibrarySyncSwitchCoordinator(),
+    /**
+     * Shared with account-scoped writers (the Markdown sync pass): a commit
+     * captures [AccountWriteGate.epoch] before its request and only writes
+     * through [AccountWriteGate.writing], so it is mutually exclusive with
+     * any account switch, including reconnecting the same account.
+     */
+    private val accountGate: AccountWriteGate? = null,
 ) {
     val server: Flow<RemoteServer?> = dao.observe()
 
@@ -363,11 +370,22 @@ class RemoteAccountRepository(
      * this call believed it was about to write.
      */
     private suspend fun <T> changingAccount(block: suspend () -> T): T {
-        invalidate()
-        return try {
-            block()
-        } finally {
+        val gate = accountGate
+        if (gate == null) {
             invalidate()
+            return try {
+                block()
+            } finally {
+                invalidate()
+            }
+        }
+        return gate.switching {
+            invalidate()
+            try {
+                block()
+            } finally {
+                invalidate()
+            }
         }
     }
 

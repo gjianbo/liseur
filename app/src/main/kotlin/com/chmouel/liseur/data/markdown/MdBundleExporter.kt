@@ -4,7 +4,6 @@ import android.util.Log
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.security.MessageDigest
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -99,24 +98,11 @@ class MdBundleExporter(
         Result.Ok(
             MdBundleOutput(
                 file = target,
-                sha256 = digestOf(target),
+                sha256 = MdBundle.archiveDigest(target),
                 bytes = target.length(),
                 chapters = chapters.size,
             ),
         )
-    }
-
-    private fun digestOf(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private companion object {

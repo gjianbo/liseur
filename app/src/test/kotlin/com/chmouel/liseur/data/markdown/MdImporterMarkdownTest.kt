@@ -47,7 +47,7 @@ class MdImporterMarkdownTest {
         md.close()
     }
 
-    private suspend fun import(files: Map<String, String>): MdImporter.Result.Ok {
+    private suspend fun import(files: Map<String, String>, sourceUrl: String? = null): MdImporter.Result.Ok {
         val archive = File(context.cacheDir, "book-${System.nanoTime()}.zip")
         ZipOutputStream(archive.outputStream()).use { zip ->
             for ((path, content) in files) {
@@ -56,10 +56,31 @@ class MdImporterMarkdownTest {
                 zip.closeEntry()
             }
         }
-        val result = MdImporter(context, library.bookDao(), md).importZip(archive)
+        val result = MdImporter(context, library.bookDao(), md).importZip(archive, sourceUrl = sourceUrl)
         archive.delete()
         assertTrue("import failed: $result", result is MdImporter.Result.Ok)
         return result as MdImporter.Result.Ok
+    }
+
+    @Test
+    fun `refreshing a published GitHub source preserves the old edition`() = runBlocking {
+        val url = "https://github.com/example/book"
+        val files = mapOf("README.md" to "# A book\n\nFirst edition")
+        val changed = mapOf("README.md" to "# A book\n\nSecond edition")
+        val first = import(files, url)
+        val firstBook = requireNotNull(md.books().get(first.bookId)).copy(bundleSha256 = "published-sha")
+        md.books().upsert(firstBook)
+        val chapter = md.chapters().list(first.bookId).single()
+        md.progress().upsert(MdProgress(first.bookId, chapter.chapterId, null))
+
+        assertEquals(first.bookId, import(files, url).bookId)
+        val second = import(changed, url)
+
+        assertTrue(first.bookId != second.bookId)
+        assertEquals(firstBook, md.books().get(first.bookId))
+        assertTrue(md.chapters().list(first.bookId).single().markdown.contains("First edition"))
+        assertEquals(chapter.chapterId, md.progress().get(first.bookId)?.chapterId)
+        assertEquals(second.bookId, import(changed, url).bookId)
     }
 
     @Test

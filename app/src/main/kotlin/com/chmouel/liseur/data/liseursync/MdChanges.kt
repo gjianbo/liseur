@@ -42,10 +42,34 @@ data class MdRemoteOp(
 /** One page of the feed. */
 data class MdChangesPage(
     val ops: List<MdRemoteOp>,
-    /** Advance to this once the page is applied, whatever the ops turned out to be. */
+    /** The server's high-water mark, which is only an advance point on the last page. */
     val highWater: Long,
     val hasMore: Boolean,
-)
+    /**
+     * The largest valid `seq` the raw response carried, before any business
+     * filtering. Null when the response had no op with a usable sequence.
+     */
+    val lastSeq: Long? = null,
+) {
+    /**
+     * Where the cursor may move once this page is applied, or null when this
+     * page must not move it at all.
+     *
+     * On a page with more behind it, the high-water mark is the end of the
+     * whole feed, not the end of this page: advancing to it would skip every
+     * op still queued. So the last valid `seq` in the raw response is the
+     * only safe advance point. A `has_more` page with nothing advanceable in
+     * it is a stall, not progress — the cursor stays put and the caller stops.
+     */
+    val advanceTo: Long? get() = when {
+        !hasMore -> highWater
+        lastSeq != null -> lastSeq
+        else -> null
+    }
+
+    /** Whether the server says there is more and this page can move past itself. */
+    val continues: Boolean get() = hasMore && advanceTo != null
+}
 
 /** Reading `/v1/changes` and `/v1/heads`. */
 object MdChangesReader {
@@ -62,14 +86,18 @@ object MdChangesReader {
         val highWater = body.optLong("high_water", -1)
         if (highWater < 0) return null
         val parsed = ArrayList<MdRemoteOp>(ops.length())
+        var lastSeq: Long? = null
         for (index in 0 until ops.length()) {
             val entry = ops.optJSONObject(index) ?: continue
+            val rawSeq = entry.optLong("seq", -1)
+            if (rawSeq >= 0 && (lastSeq == null || rawSeq > lastSeq)) lastSeq = rawSeq
             parsed += op(entry) ?: continue
         }
         return MdChangesPage(
             ops = parsed,
             highWater = highWater,
             hasMore = body.optBoolean("has_more"),
+            lastSeq = lastSeq,
         )
     }
 

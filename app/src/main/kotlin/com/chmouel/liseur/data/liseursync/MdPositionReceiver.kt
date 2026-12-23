@@ -146,12 +146,17 @@ class MdPositionReceiver(
                     }
                     // Still the book row's race: the row stays pending and
                     // keeps blocking this work's later events on later passes.
-                    MdApplyOutcome.Retry -> Unit
+                    MdApplyOutcome.Retry, MdApplyOutcome.DeferredStatus -> Unit
                 }
             }
 
             store.prune(dao, account, now())
-            store.advance(dao, account, MdSyncStream.POSITIONS, page.highWater, now())
+            // A stalled `has_more` page has no advanceable seq: leaving the
+            // cursor where it is keeps the next run reading from the same
+            // place instead of skipping the head of the feed.
+            page.advanceTo?.let { advance ->
+                store.advance(dao, account, MdSyncStream.POSITIONS, advance, now())
+            }
             // Read back rather than counted: the staging table is the answer to
             // "what is still owed", and a sum of the branches above is only a
             // prediction of it.
@@ -159,8 +164,8 @@ class MdPositionReceiver(
                 applied = applied,
                 staged = dao.eventCount(account),
                 seen = fresh,
-                highWater = page.highWater,
-                hasMore = page.hasMore,
+                highWater = page.advanceTo ?: -1,
+                hasMore = page.continues,
                 degraded = degraded,
                 unplaceable = store.eventCount(account, MdSyncEvent.REASON_UNPLACEABLE),
             )
@@ -244,6 +249,9 @@ class MdPositionReceiver(
                         blocked += event.workId
                     }
                 }
+                // A status debt must not hold a page turn or its own echo
+                // behind it. A later accepted status will supersede it by seq.
+                MdApplyOutcome.DeferredStatus -> Unit
             }
         }
         return Drained(

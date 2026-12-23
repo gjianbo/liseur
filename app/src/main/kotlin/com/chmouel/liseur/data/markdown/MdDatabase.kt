@@ -34,6 +34,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MdSyncEvent::class,
         MdSyncSeed::class,
         MdSyncPushed::class,
+        // FORK(gjianbo/liseur): accounts whose progress baseline was rebuilt.
+        MdSyncBaseline::class,
+        MdDownloadCandidate::class,
+        MdCatalogRescan::class,
+        MdSyncStatus::class,
         // FORK(gjianbo/liseur): Markdown annotation sync state, per account,
         // beside the marks it tracks. No foreign keys: a deleted mark's sync
         // row outlives it as tombstone memory and a removed download keeps
@@ -42,7 +47,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MdAnnotationCursor::class,
         MdAnnotationWork::class,
     ],
-    version = 9,
+    version = 12,
     exportSchema = true,
 )
 abstract class MdDatabase : RoomDatabase() {
@@ -383,9 +388,79 @@ abstract class MdDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Positions remember their source, push records remember what the
+         * server answered, and accounts remember a rebuilt baseline.
+         *
+         * Existing positions are page turns written by this device; existing
+         * push rows are confirmations (or the old revision-0 "seeded" marker),
+         * and existing synced accounts deliberately get no baseline row: they
+         * are exactly the accounts owed one backfill rebuild.
+         */
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `md_progress` ADD COLUMN `origin` TEXT NOT NULL DEFAULT 'page_turn'",
+                )
+                db.execSQL(
+                    "ALTER TABLE `md_sync_pushed` ADD COLUMN `op_id` TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE `md_sync_pushed` ADD COLUMN `state` TEXT NOT NULL DEFAULT 'confirmed'",
+                )
+                db.execSQL(
+                    "UPDATE `md_sync_pushed` SET `state` = 'seeded' WHERE `revision` = 0",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `md_sync_baseline` (" +
+                        "`account_key` TEXT NOT NULL, `rebuilt_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`account_key`))",
+                )
+            }
+        }
+
+        /**
+         * Download candidates become durable, and every account that already
+         * has a Markdown cursor is owed one full catalog walk so candidates
+         * lost by the in-memory version are found again.
+         */
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `md_download_candidate` (" +
+                        "`account_key` TEXT NOT NULL, `remote_id` TEXT NOT NULL, " +
+                        "`sha256` TEXT, `size_bytes` INTEGER, `updated_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`account_key`, `remote_id`))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `md_catalog_rescan` (" +
+                        "`account_key` TEXT NOT NULL, `requested_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`account_key`))",
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO `md_catalog_rescan` (`account_key`, `requested_at`) " +
+                        "SELECT DISTINCT `account_key`, 0 FROM `md_sync_cursor` WHERE `account_key` <> ''",
+                )
+            }
+        }
+
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `md_book` ADD COLUMN `bundle_sha256` TEXT")
+                db.execSQL("ALTER TABLE `md_progress` ADD COLUMN `chapter_fraction` REAL")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `md_sync_status` (" +
+                        "`account_key` TEXT NOT NULL, `work_id` TEXT NOT NULL, `book_id` TEXT NOT NULL, `seq` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`account_key`, `work_id`))",
+                )
+                // Recover statuses that could have been discarded by the old page-turn clock.
+                db.execSQL("DELETE FROM `md_sync_baseline`")
+            }
+        }
+
         internal val MIGRATIONS = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
-            MIGRATION_7_8, MIGRATION_8_9,
+            MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
         )
 
         fun create(context: Context): MdDatabase =

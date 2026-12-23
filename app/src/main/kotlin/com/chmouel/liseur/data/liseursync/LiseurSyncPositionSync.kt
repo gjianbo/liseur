@@ -21,6 +21,7 @@ import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.data.library.FinishedState
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.remote.failureForCode
+import com.chmouel.liseur.data.remote.AccountWriteGate
 import com.chmouel.liseur.data.remote.PositionSync
 import com.chmouel.liseur.data.remote.FurthestDestination
 import com.chmouel.liseur.data.remote.LiveIdentity
@@ -133,6 +134,7 @@ class LiseurSyncPositionSync(
     private val now: () -> Long = System::currentTimeMillis,
     private val inTransaction: suspend (suspend () -> Unit) -> Unit = { it() },
     private val localNetwork: LocalNetworkAccess = LocalNetworkAccess.Unrestricted,
+    private val accountGate: AccountWriteGate? = null,
 ) : PositionSync {
     override val supportsVocabularySync: Boolean get() = vocabulary != null
 
@@ -813,6 +815,7 @@ class LiseurSyncPositionSync(
     // -- The run ----------------------------------------------------------
 
     private suspend fun run(book: String?): SyncOutcome {
+        val markdownEpoch = accountGate?.epoch() ?: 0L
         // FORK(gjianbo/liseur): each early return says so in the log. A run that
         // does nothing used to be silent: the worker reported success, no line
         // was written and the server saw no request, which is indistinguishable
@@ -948,16 +951,17 @@ class LiseurSyncPositionSync(
         // reported. Each is dropped once the server has gone quiet, for
         // the same reason the run gives up above.
         val pushed = if (trouble.unreachable == null) {
-            push(account, pushes, recovered, trouble)
+            push(account, pushes, recovered, trouble, markdownEpoch)
         } else {
             0
         }
 
         // The Markdown pass, before the sessions so that a book read on this
         // device this run is reported with the place it was read at.
+        var moreMarkdown = false
         if (trouble.unreachable == null) {
             try {
-                timedStage("markdown") {
+                moreMarkdown = timedStage("markdown") {
                     // FORK(gjianbo/liseur): the Markdown pass returns a small
                     // report; `.more` schedules the next run and the counts
                     // say how many positions this copy had to skip.
@@ -967,7 +971,10 @@ class LiseurSyncPositionSync(
                         accountKey = account.peerId,
                         serverDeviceId = account.deviceId,
                         onlyBookUrl = book,
+                        epoch = markdownEpoch,
                     )
+                    pass?.annotationFailure?.let { trouble.failed(it, reasonFor(it)) }
+                    pass?.positionFailure?.let { trouble.failed(it, reasonFor(it)) }
                     pass?.more == true
                 }
             } catch (e: CancellationException) {
@@ -976,6 +983,7 @@ class LiseurSyncPositionSync(
                 trouble.failed(e, reasonFor(e))
             } catch (e: Exception) {
                 Log.w(TAG, "Markdown sync failed: ${e.javaClass.simpleName}")
+                trouble.refused(SyncFailure.Malformed)
             }
         }
 
@@ -1064,7 +1072,11 @@ class LiseurSyncPositionSync(
 
         return if (firstFailure == null) {
             // A fresh stamp would hold off the foreground sync that finishes the catch-up
-            val allCaughtUp = caughtUp && !moreEvaluations && !moreMetadataOverrides && !moreVocabulary
+            // A Markdown pass that ran out of its page or reconcile budget is
+            // not caught up either: reporting Synced here would hide the
+            // remaining pages behind a finished-looking run.
+            val allCaughtUp = caughtUp && !moreMarkdown && !moreEvaluations &&
+                !moreMetadataOverrides && !moreVocabulary
             if (allCaughtUp) forAccount(account) { serverDao.setPositionSyncedAt(at, account.serverId) }
             reporting.report(PositionSyncStatus.Synced(at))
             if (allCaughtUp) named.outcome() else SyncOutcome.Incomplete
@@ -2141,6 +2153,7 @@ class LiseurSyncPositionSync(
         pushes: List<PendingPush>,
         recovered: MutableSet<String>,
         trouble: Trouble,
+        markdownEpoch: Long,
     ): Int {
         var pushed = 0
         val prepared = mutableListOf<PendingPush>()
@@ -2212,6 +2225,11 @@ class LiseurSyncPositionSync(
                 when (val status = statuses[index]) {
                     in ACCEPTED -> {
                         pushed++
+                        val acceptedSeq = answer.optJSONArray("results")
+                            ?.optJSONObject(index)
+                            ?.takeIf { it.optString("op_id") == item.op.opId }
+                            ?.optLong("seq", 0L)
+                            ?: 0L
                         forAccount(account) {
                             if (item.op.isStatus) {
                                 peerStateDao.settleStatus(
@@ -2240,6 +2258,15 @@ class LiseurSyncPositionSync(
                             if (local != null && carriesPeak(local, item)) furthestDao?.acknowledge(PeakDelivery(
                                 account.peerId, item.bookUrl, item.alias.workId, item.revision, true,
                             ))
+                        }
+                        if (item.op.isStatus) {
+                            markdown?.recordLocalStatusAccepted(
+                                accountKey = account.peerId,
+                                bookUrl = item.bookUrl,
+                                workId = item.alias.workId,
+                                seq = acceptedSeq,
+                                epoch = markdownEpoch,
+                            )
                         }
                     }
 

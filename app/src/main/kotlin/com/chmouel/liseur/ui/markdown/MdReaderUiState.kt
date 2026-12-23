@@ -29,6 +29,8 @@ data class MdReaderUiState(
     val marks: List<String> = emptyList(),
     val anchoredMarks: List<MdVisualMark> = emptyList(),
     val jumpAnchor: String? = null,
+    /** Saved position within the chapter, used when restoring without a usable anchor. */
+    val resumeChapterFraction: Double? = null,
     val position: Double = 0.0,
     /**
      * A passage the page should scroll to, once.

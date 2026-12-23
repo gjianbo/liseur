@@ -2,6 +2,7 @@ package com.chmouel.liseur.data.liseursync
 
 import com.chmouel.liseur.data.markdown.MdDatabase
 import com.chmouel.liseur.data.markdown.MdLocatorCodec
+import com.chmouel.liseur.data.markdown.MdProgress
 
 /**
  * Builds the op that sends this device's place to the account.
@@ -33,9 +34,15 @@ object MdPositionPush {
         workId: String,
         editionSha: String?,
         deviceKey: String,
+        /**
+         * The snapshot the caller is about to upload. The request and the
+         * confirmation must name the same bytes, so a page turn landing while
+         * the request is on the wire must not leak into the op being built.
+         */
+        snapshot: MdProgress? = null,
     ): SyncOp? {
         if (workId.isBlank()) return null
-        val progress = md.progress().get(bookId) ?: return null
+        val progress = snapshot ?: md.progress().get(bookId) ?: return null
         val chapters = md.chapters().list(bookId)
         val index = chapters.indexOfFirst { it.chapterId == progress.chapterId }
         if (index < 0) return null

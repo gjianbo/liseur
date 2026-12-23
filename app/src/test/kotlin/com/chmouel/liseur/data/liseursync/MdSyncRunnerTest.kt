@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.BookFingerprintRow
+import com.chmouel.liseur.data.db.ReadingProgress
 import com.chmouel.liseur.data.db.WorkAlias
 import com.chmouel.liseur.data.db.DownloadState
 import com.chmouel.liseur.data.db.LiseurDatabase
@@ -15,6 +16,9 @@ import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdSyncEvent
 import com.chmouel.liseur.data.markdown.MdSyncStore
 import com.chmouel.liseur.data.markdown.MdSyncStream
+import com.chmouel.liseur.data.markdown.MdSyncPushed
+import com.chmouel.liseur.data.markdown.MdSyncStatus
+import com.chmouel.liseur.data.remote.AccountWriteGate
 import com.chmouel.liseur.data.remote.RemoteCredentials
 import com.chmouel.liseur.domain.FinishedOverride
 import java.util.concurrent.TimeUnit
@@ -48,6 +52,7 @@ class MdSyncRunnerTest {
     private lateinit var library: LiseurDatabase
     private lateinit var server: MockWebServer
     private lateinit var runner: MdSyncRunner
+    private lateinit var accountGate: AccountWriteGate
 
     private val account = "acct-1"
     private val work = "work-a"
@@ -82,6 +87,7 @@ class MdSyncRunnerTest {
             ),
         )
         server = MockWebServer().apply { start() }
+        accountGate = AccountWriteGate()
         runner = MdSyncRunner(
             http = LiseurSyncHttp(),
             md = md,
@@ -90,6 +96,7 @@ class MdSyncRunnerTest {
             identityDao = library.workIdentityDao(),
             deviceKey = { "device-1" },
             now = { 9_000 },
+            gate = accountGate,
         )
     }
 
@@ -154,11 +161,47 @@ class MdSyncRunnerTest {
             )
             .toString()
 
+    private fun statusOp(seq: Long, status: String): String =
+        JSONObject()
+            .put("seq", seq)
+            .put("op_id", "status-$seq")
+            .put("work_id", work)
+            .put("device_id", "phone-b")
+            .put("client_ts", "2026-12-14T00:00:05Z")
+            .put("progression", 0.4)
+            .put("kind", "status")
+            .put("reading_status", status)
+            .toString()
+
+    /** An account whose cursor was already established by a previous build. */
+    private suspend fun established(seq: Long) {
+        val store = MdSyncStore(md)
+        store.establish(account, MdSyncStream.POSITIONS, seq = seq, now = 1)
+        store.markBaseline(account, 1)
+    }
+
+    private fun applied(workId: String, revision: Long, status: String = "applied") = MockResponse(
+        code = 200,
+        body = """{"results":[{"op_id":"${SyncOps.opIdFor("device-1", workId, revision)}","status":"$status"}]}""",
+    )
+
     private fun changes(highWater: Long, ops: List<String>, hasMore: Boolean = false) = MockResponse(
         code = 200,
         body = """{"ops":[${ops.joinToString(",")}],"high_water":$highWater,
                   "has_more":$hasMore,"furthest_floors":{}}""",
     )
+
+    @Test
+    fun `a reconnect invalidates the epoch captured before the Markdown stage`() = runBlocking {
+        bind(work)
+        val oldEpoch = accountGate.epoch()
+        accountGate.switching {}
+
+        runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null, epoch = oldEpoch)
+
+        assertEquals(0, server.requestCount)
+        assertNull(md.sync().cursor(account, MdSyncStream.POSITIONS.wire))
+    }
 
     @Test
     fun `a fresh account starts from the snapshot and then reads one page`() = runBlocking {
@@ -190,7 +233,7 @@ class MdSyncRunnerTest {
     fun `a compacted cursor is rebuilt from the snapshot rather than replayed`() = runBlocking {
         bind(work)
         // A cursor planted far behind what the server still holds.
-        MdSyncStore(md).establish(account, MdSyncStream.POSITIONS, seq = 3, now = 1)
+        established(3)
         server.enqueue(MockResponse(code = 410, body = """{"error":"resync_required"}"""))
         server.enqueue(heads(snapshotSeq = 40))
         server.enqueue(changes(highWater = 41, ops = listOf(op(41, "ch0.md"))))
@@ -222,7 +265,7 @@ class MdSyncRunnerTest {
     fun `a position this device already sent is not sent again`() = runBlocking {
         bind(work)
         md.progress().upsert(MdProgress(bookId, "c_0", "b:0:0.1", updatedAt = 5_000))
-        MdSyncStore(md).establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        established(4)
         MdSyncStore(md).markPushed(account, bookId, revision = 5_000, now = 5_000)
         server.enqueue(changes(highWater = 4, ops = emptyList()))
 
@@ -234,10 +277,72 @@ class MdSyncRunnerTest {
     }
 
     @Test
+    fun `an unknown work on push clears the stale alias and keeps the local checkpoint`() = runBlocking {
+        bind(work)
+        established(4)
+        val store = MdSyncStore(md)
+        store.seedIfUnwritten(account, bookId, 1)
+        md.progress().upsert(MdProgress(bookId, "c_1", "b:0:0.1", updatedAt = 6_000))
+        server.enqueue(changes(highWater = 4, ops = emptyList()))
+        server.enqueue(MockResponse(code = 400, body = """{"code":"unknown_work","work_id":"$work"}"""))
+
+        val result = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, null)
+
+        assertTrue(result.more)
+        assertNull(library.workIdentityDao().alias(MdShelfBridge.urlFor(bookId), account))
+        assertNull(store.pushedRevision(account, bookId))
+        assertEquals(6_000L, md.progress().get(bookId)?.updatedAt)
+    }
+
+    @Test
+    fun `a missing work head requests a fresh binding without pushing to it`() = runBlocking {
+        bind(work)
+        established(4)
+        md.progress().upsert(MdProgress(bookId, "c_1", null, updatedAt = 6_000))
+        server.enqueue(changes(highWater = 4, ops = emptyList()))
+        server.enqueue(MockResponse(code = 404, body = """{"error":"work not found"}"""))
+
+        val result = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, null)
+
+        assertTrue(result.more)
+        assertNull(library.workIdentityDao().alias(MdShelfBridge.urlFor(bookId), account))
+        assertEquals(6_000L, md.progress().get(bookId)?.updatedAt)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a generic 404 does not invalidate the cached work`() = runBlocking {
+        bind(work)
+        established(4)
+        server.enqueue(changes(highWater = 4, ops = emptyList()))
+        server.enqueue(MockResponse(code = 404, body = "404 page not found"))
+
+        val result = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, null)
+
+        assertTrue("the refused head is reported", result.positionFailure is LiseurSyncRejection)
+        assertEquals(work, library.workIdentityDao().alias(MdShelfBridge.urlFor(bookId), account)?.workId)
+        assertTrue(MdSyncStore(md).seeds(account).any { it.workId == work })
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a stalled position page does not advance or report success`() = runBlocking {
+        bind(work)
+        established(4)
+        server.enqueue(MockResponse(code = 200, body = """{"ops":[],"high_water":30,"has_more":true}"""))
+
+        val result = runCatching { runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, null) }
+
+        assertTrue(result.exceptionOrNull() is java.io.IOException)
+        assertEquals(4L, MdSyncStore(md).resumeFrom(account, MdSyncStream.POSITIONS))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun `a new revision is pushed and remembered`() = runBlocking {
         bind(work)
         md.progress().upsert(MdProgress(bookId, "c_1", "b:2:0.5", updatedAt = 6_000))
-        MdSyncStore(md).establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        established(4)
         server.enqueue(changes(highWater = 4, ops = emptyList()))
         // Bound after the snapshot, so its own head is read first.
         server.enqueue(
@@ -246,7 +351,7 @@ class MdSyncRunnerTest {
                 body = """{"ops":[],"furthest":[],"furthest_floor":0,"status":null}""",
             ),
         )
-        server.enqueue(MockResponse(code = 200, body = """{"results":[{"status":"applied"}]}"""))
+        server.enqueue(applied(work, 6_000))
 
         runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
 
@@ -266,7 +371,7 @@ class MdSyncRunnerTest {
         bind(work)
         // The account's cursor is already established, so the snapshot that
         // would have covered this book has long gone by.
-        MdSyncStore(md).establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        established(4)
         server.enqueue(changes(highWater = 4, ops = emptyList()))
         server.enqueue(
             MockResponse(
@@ -294,7 +399,7 @@ class MdSyncRunnerTest {
     @Test
     fun `a seed reads the work's status acts and its ops newest first`() = runBlocking {
         bind(work)
-        MdSyncStore(md).establish(account, MdSyncStream.POSITIONS, seq = 10, now = 1)
+        established(10)
         server.enqueue(changes(highWater = 10, ops = emptyList()))
         // The real shape: `status` is an array of acts, `ops` arrives newest
         // first. A seed that read `status` as an object would drop the choice,
@@ -326,7 +431,7 @@ class MdSyncRunnerTest {
     @Test
     fun `a book is seeded once, not on every run`() = runBlocking {
         bind(work)
-        MdSyncStore(md).establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        established(4)
         server.enqueue(changes(highWater = 4, ops = emptyList()))
         server.enqueue(
             MockResponse(
@@ -347,7 +452,7 @@ class MdSyncRunnerTest {
     @Test
     fun `a position that arrived this pass is not said back`() = runBlocking {
         bind(work)
-        MdSyncStore(md).establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        established(4)
         // Already seeded: this test is only about the echo.
         MdSyncStore(md).markPushed(account, bookId, revision = 0, now = 1)
         server.enqueue(changes(highWater = 5, ops = listOf(op(5, "ch1.md"))))
@@ -363,9 +468,43 @@ class MdSyncRunnerTest {
     }
 
     @Test
+    fun `an older feed entry does not block pushing a newer local checkpoint`() = runBlocking {
+        bind(work)
+        established(4)
+        MdSyncStore(md).seedIfUnwritten(account, bookId, 1)
+        md.progress().upsert(MdProgress(bookId, "c_1", "b:0:0.1", updatedAt = 6_000))
+        server.enqueue(changes(highWater = 5, ops = listOf(op(5, "ch0.md", clientTs = "1970-01-01T00:00:05Z"))))
+        server.enqueue(applied(work, 6_000))
+
+        runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertEquals("c_1", md.progress().get(bookId)?.chapterId)
+        assertEquals(6_000L, MdSyncStore(md).pushedRevision(account, bookId))
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `an empty feed repairs a checkpoint committed before shelf projection`() = runBlocking {
+        bind(work)
+        established(4)
+        MdSyncStore(md).seedIfUnwritten(account, bookId, 1)
+        md.progress().upsert(
+            MdProgress(bookId, "c_1", "b:0:0.2", updatedAt = 6_000, origin = MdProgress.ORIGIN_REMOTE, chapterFraction = 0.5),
+        )
+        server.enqueue(changes(highWater = 4, ops = emptyList()))
+
+        runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        val projected = library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!
+        assertEquals(0.75, projected.totalProgression!!, 0.001)
+        assertEquals(6_000L, projected.readAt)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun `a position drained from the staging table is not said back`() = runBlocking {
         bind(work)
-        MdSyncStore(md).establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        established(4)
         MdSyncStore(md).markPushed(account, bookId, revision = 0, now = 1)
         // An op that arrived while the book was still unbound, so the receiver
         // staged it. This pass is the one that drains it — and what it lands is
@@ -444,7 +583,7 @@ class MdSyncRunnerTest {
     fun `an unplaceable feed position leaves no seed and asks for no work head`() = runBlocking {
         bind(work)
         val store = MdSyncStore(md)
-        store.establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        established(4)
         // Already known to the push ledger, so no new-binding seed is planted.
         store.markPushed(account, bookId, revision = 0, now = 1)
         server.enqueue(changes(highWater = 5, ops = listOf(op(5, "a.md"))))
@@ -467,7 +606,7 @@ class MdSyncRunnerTest {
     fun `an unplaceable head spends its seed and does not ask for the work again`() = runBlocking {
         bind(work)
         val store = MdSyncStore(md)
-        store.establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        established(4)
         store.markPushed(account, bookId, revision = 0, now = 1)
         store.needsSeed(account, work, MdSyncStore.SEED_NEW_BINDING, now = 1)
         server.enqueue(changes(highWater = 4, ops = emptyList()))
@@ -538,7 +677,7 @@ class MdSyncRunnerTest {
             ),
         )
         val store = MdSyncStore(md)
-        store.establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        established(4)
         store.markPushed(account, bookId, revision = 0, now = 1)
         store.markPushed(account, book2, revision = 0, now = 1)
         md.progress().upsert(MdProgress(bookId, "c_1", "b:2:0.5", updatedAt = 6_000))
@@ -559,7 +698,7 @@ class MdSyncRunnerTest {
             )
         }
         server.enqueue(changes(highWater = 4, ops = emptyList()))
-        server.enqueue(MockResponse(code = 200, body = """{"results":[{"status":"applied"}]}"""))
+        server.enqueue(applied(work, 6_000))
 
         val pass = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
 
@@ -583,6 +722,264 @@ class MdSyncRunnerTest {
             MdSyncEvent.REASON_PENDING,
             store.events(account, MdSyncStream.POSITIONS).single().reason,
         )
+    }
+
+    @Test
+    fun `a page with more behind it resumes from its own last sequence`() = runBlocking {
+        bind(work)
+        established(10)
+        server.enqueue(
+            changes(highWater = 100, ops = listOf(op(11, "ch0.md"), op(12, "ch1.md")), hasMore = true),
+        )
+        server.enqueue(changes(highWater = 13, ops = listOf(op(13, "ch1.md"))))
+        server.enqueue(applied(work, 9_000))
+
+        val pass = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertFalseMore(pass)
+        assertEquals(13L, MdSyncStore(md).resumeFrom(account, MdSyncStream.POSITIONS))
+        assertEquals("/v1/changes", server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath)
+        val second = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/v1/changes", second.url.encodedPath)
+        assertEquals("the next page starts at this page's last seq, not the feed's end", "12", second.url.queryParameter("since"))
+    }
+
+    @Test
+    fun `a book-scoped run still applies another bound book's op`() = runBlocking {
+        bind(work)
+        val otherWork = "work-b"
+        val otherBook = "b2"
+        md.books().upsert(MdBook(otherBook, "Another book", "", "ZIP", rootPath = "/tmp/b2", chapterCount = 1))
+        md.chapters().upsertAll(
+            listOf(
+                MdChapter("c_b0", otherBook, orderSort = 0, ident = "other.md", title = "Other",
+                    markdown = "", html = "", anchor = "ob0"),
+            ),
+        )
+        library.bookDao().upsert(
+            Book(
+                url = MdShelfBridge.urlFor(otherBook),
+                title = "Another book",
+                author = null,
+                coverPath = null,
+                source = MdShelfBridge.SOURCE,
+                addedAt = 1000,
+                lastOpenedAt = null,
+                downloadState = DownloadState.DOWNLOADED,
+            ),
+        )
+        library.workIdentityDao().upsert(
+            BookFingerprintRow(
+                bookUrl = MdShelfBridge.urlFor(otherBook), sha256 = "sha-other", partialMd5 = "",
+                fileSize = 0, fileModifiedAt = null, computedAt = 1,
+            ),
+        )
+        library.workIdentityDao().upsert(
+            WorkAlias(
+                bookUrl = MdShelfBridge.urlFor(otherBook), peerId = account, workId = otherWork,
+                confidence = WorkAlias.HIGH, resolvedAt = 1,
+            ),
+        )
+        established(10)
+        val store = MdSyncStore(md)
+        store.seedIfUnwritten(account, bookId, 1)
+        store.seedIfUnwritten(account, otherBook, 1)
+        val otherOp = JSONObject(op(11, "other.md")).put("work_id", otherWork).toString()
+        server.enqueue(changes(highWater = 11, ops = listOf(otherOp)))
+
+        runner.sync(
+            baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null,
+            onlyBookUrl = MdShelfBridge.urlFor(bookId),
+        )
+
+        // The signal names one book, but the account cursor moved past every
+        // work's seq: the other bound book's place must have been applied.
+        assertEquals("c_b0", md.progress().get(otherBook)?.chapterId)
+    }
+
+    @Test
+    fun `an upgrade rebuilds the baseline and keeps a confirmed push`() = runBlocking {
+        bind(work)
+        val store = MdSyncStore(md)
+        // A cursor written by the buggy build: no baseline marker.
+        store.establish(account, MdSyncStream.POSITIONS, seq = 4, now = 1)
+        store.confirmPushed(account, bookId, revision = 5_000, opId = "op-old", now = 5_000)
+        server.enqueue(heads(snapshotSeq = 20))
+        server.enqueue(changes(highWater = 20, ops = emptyList()))
+
+        runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertEquals("/v1/heads", server.takeRequest(5, TimeUnit.SECONDS)!!.url.encodedPath)
+        assertTrue(store.baselineRebuilt(account))
+        // Revision 0 used to be written over every seeded book; a real
+        // confirmation is not something a rebuild may erase.
+        val kept = store.pushed(account, bookId)!!
+        assertEquals(5_000L, kept.revision)
+        assertEquals("op-old", kept.opId)
+        assertEquals(MdSyncPushed.STATE_CONFIRMED, kept.state)
+    }
+
+    @Test
+    fun `a conflict is retried under a fresh op id after the work head`() = runBlocking {
+        bind(work)
+        md.progress().upsert(MdProgress(bookId, "c_1", "b:2:0.5", updatedAt = 6_000))
+        val store = MdSyncStore(md)
+        established(4)
+        val originalId = SyncOps.opIdFor("device-1", work, 6_000)
+        server.enqueue(changes(highWater = 4, ops = emptyList()))
+        server.enqueue(MockResponse(code = 200, body = """{"ops":[],"status":null}"""))
+        server.enqueue(
+            MockResponse(
+                code = 200,
+                body = """{"results":[{"op_id":"$originalId","status":"conflict"}]}""",
+            ),
+        )
+
+        val first = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertTrue("a conflict asks for another run", first.more)
+        assertEquals(MdSyncPushed.STATE_CONFLICT, store.pushed(account, bookId)!!.state)
+
+        // Next pass: the work head settles the conflict and the same position
+        // is sent under a fresh op id, because the refused id is taken.
+        val retryId = SyncOps.opIdFor("md-retry:$originalId", work, 6_000)
+        server.enqueue(changes(highWater = 4, ops = emptyList()))
+        server.enqueue(MockResponse(code = 200, body = """{"ops":[],"status":null}"""))
+        server.enqueue(
+            MockResponse(
+                code = 200,
+                body = """{"results":[{"op_id":"$retryId","status":"applied"}]}""",
+            ),
+        )
+        val second = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertFalseMore(second)
+        val recorded = store.pushed(account, bookId)!!
+        assertEquals(MdSyncPushed.STATE_CONFIRMED, recorded.state)
+        assertEquals(retryId, recorded.opId)
+        assertEquals(6_000L, recorded.revision)
+
+        val requests = generateSequence { server.takeRequest(200, TimeUnit.MILLISECONDS) }.toList()
+        assertEquals(2, requests.count { it.url.encodedPath == "/v1/changes" })
+        assertEquals(2, requests.count { it.url.encodedPath == "/v1/works/work-a/positions" })
+        val ops = requests
+            .filter { it.url.encodedPath == "/v1/ops" }
+            .map { JSONObject(it.body!!.utf8()).getJSONArray("ops").getJSONObject(0) }
+        assertEquals(2, ops.size)
+        assertEquals(originalId, ops[0].getString("op_id"))
+        assertEquals(retryId, ops[1].getString("op_id"))
+        for (field in listOf("work_id", "edition_sha", "client_ts", "progression")) {
+            assertEquals(ops[0].opt(field), ops[1].opt(field))
+        }
+        assertEquals(ops[0].getJSONObject("locator").toString(), ops[1].getJSONObject("locator").toString())
+    }
+
+    @Test
+    fun `a status act waits in staging until the local choice settles`() = runBlocking {
+        bind(work)
+        established(4)
+        val store = MdSyncStore(md)
+        store.seedIfUnwritten(account, bookId, 1)
+        val url = MdShelfBridge.urlFor(bookId)
+        library.readingProgressDao().upsert(
+            ReadingProgress(
+                url, "{}", 0.4, updatedAt = 5_000,
+                finishedOverride = FinishedOverride.WANT_TO_READ.ordinal,
+                statusRevision = 1,
+            ),
+        )
+        server.enqueue(changes(highWater = 5, ops = listOf(statusOp(5, "paused"))))
+
+        val first = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertFalseMore(first)
+        assertEquals(
+            FinishedOverride.WANT_TO_READ.ordinal,
+            library.readingProgressDao().get(url)!!.finishedOverride,
+        )
+        assertNull(md.sync().appliedStatus(account, work))
+        val staged = store.events(account, MdSyncStream.POSITIONS)
+        assertEquals(1, staged.size)
+        assertEquals(MdSyncEvent.KIND_STATUS, staged.single().kind)
+
+        library.syncPeerStateDao().settleStatus(url, account, 1)
+        server.enqueue(changes(highWater = 5, ops = emptyList()))
+        val second = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertFalseMore(second)
+        assertEquals(
+            FinishedOverride.PAUSED.ordinal,
+            library.readingProgressDao().get(url)!!.finishedOverride,
+        )
+        assertTrue(store.events(account, MdSyncStream.POSITIONS).isEmpty())
+        assertEquals(5L, md.sync().appliedStatus(account, work)?.seq)
+    }
+
+    @Test
+    fun `a lower snapshot resets the old sequence space and uploads the local position again`() = runBlocking {
+        bind(work)
+        established(40)
+        val store = MdSyncStore(md)
+        store.confirmPushed(account, bookId, revision = 6_000, opId = "old-op", now = 1)
+        md.progress().upsert(MdProgress(bookId, "c_1", "b:2:0.5", updatedAt = 6_000))
+        val url = MdShelfBridge.urlFor(bookId)
+        library.readingProgressDao().upsert(
+            ReadingProgress(
+                url, "{}", 0.4, updatedAt = 6_000,
+                finishedOverride = FinishedOverride.PAUSED.ordinal,
+                statusRevision = 2,
+            ),
+        )
+        library.syncPeerStateDao().settleStatus(url, account, 2)
+        store.inTransaction { dao ->
+            store.insert(
+                dao,
+                MdSyncEvent(
+                    accountKey = account,
+                    stream = MdSyncStream.POSITIONS.wire,
+                    seq = 39,
+                    workId = work,
+                    opId = "old",
+                    kind = MdSyncEvent.KIND_POSITION,
+                    payload = "{}",
+                    reason = MdSyncEvent.REASON_PENDING,
+                    receivedAt = 1,
+                ),
+            )
+        }
+        md.sync().putAppliedStatus(MdSyncStatus(account, work, bookId, 39))
+        server.enqueue(changes(highWater = 10, ops = emptyList()))
+        server.enqueue(heads(snapshotSeq = 10))
+        server.enqueue(changes(highWater = 10, ops = emptyList()))
+        server.enqueue(applied(work, 6_000))
+
+        val pass = runner.sync(baseUrl(), RemoteCredentials.Anonymous, account, serverDeviceId = null)
+
+        assertFalseMore(pass)
+        assertEquals(10L, store.resumeFrom(account, MdSyncStream.POSITIONS))
+        assertTrue(store.events(account, MdSyncStream.POSITIONS).isEmpty())
+        assertNull(md.sync().appliedStatus(account, work))
+        assertEquals(0L, library.syncPeerStateDao().get(url, account)?.ackedStatusRevision ?: 0L)
+        val pushed = store.pushed(account, bookId)!!
+        assertEquals(MdSyncPushed.STATE_CONFIRMED, pushed.state)
+        assertEquals(6_000L, pushed.revision)
+        assertEquals(0.5, md.progress().get(bookId)!!.chapterFraction!!, 1e-9)
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test
+    fun `a locally accepted status records its server sequence`() = runBlocking {
+        bind(work)
+
+        runner.recordLocalStatusAccepted(
+            accountKey = account,
+            bookUrl = MdShelfBridge.urlFor(bookId),
+            workId = work,
+            seq = 12,
+            epoch = accountGate.epoch(),
+        )
+
+        assertEquals(12L, md.sync().appliedStatus(account, work)?.seq)
     }
 
     private fun assertFalseMore(pass: MdSyncPass) =

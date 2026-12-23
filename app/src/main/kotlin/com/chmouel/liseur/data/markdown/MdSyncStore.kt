@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Upsert
 import androidx.room.withTransaction
 
 /** The two feeds a Markdown book rides, kept apart because they compact apart. */
@@ -141,8 +142,21 @@ abstract class MdSyncDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun putPushed(pushed: MdSyncPushed)
 
+    /** Plants the baseline marker for a book without overwriting a real confirmation. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun seedPushed(pushed: MdSyncPushed): Long
+
     @Query("DELETE FROM md_sync_pushed WHERE account_key = :account")
     abstract suspend fun dropPushed(account: String)
+
+    @Query("SELECT * FROM md_sync_baseline WHERE account_key = :account")
+    abstract suspend fun baseline(account: String): MdSyncBaseline?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun putBaseline(baseline: MdSyncBaseline)
+
+    @Query("DELETE FROM md_sync_baseline WHERE account_key = :account")
+    abstract suspend fun dropBaselines(account: String)
 
     /**
      * Forgets what was sent for books that are no longer here.
@@ -155,12 +169,34 @@ abstract class MdSyncDao {
     @Query("DELETE FROM md_sync_pushed WHERE book_id IN (:bookIds)")
     abstract suspend fun dropPushedFor(bookIds: List<String>)
 
+    @Query("DELETE FROM md_sync_pushed WHERE account_key = :account AND book_id = :bookId")
+    abstract suspend fun dropPushedBook(account: String, bookId: String)
+
+    @Query("SELECT * FROM md_sync_status WHERE account_key = :account AND work_id = :workId")
+    abstract suspend fun appliedStatus(account: String, workId: String): MdSyncStatus?
+
+    @Upsert
+    abstract suspend fun putAppliedStatus(status: MdSyncStatus)
+
+    @Query("DELETE FROM md_sync_status WHERE book_id IN (:bookIds)")
+    abstract suspend fun dropStatusesFor(bookIds: List<String>)
+
+    @Query("DELETE FROM md_sync_status WHERE account_key = :account")
+    abstract suspend fun dropStatuses(account: String)
+
+    @Query("UPDATE md_sync_status SET account_key = :to WHERE account_key = :from")
+    abstract suspend fun rekeyStatuses(from: String, to: String)
+
     /** Every M2 sync row belonging to [account] across the four tables. */
     @Query(
         "SELECT (SELECT COUNT(*) FROM md_sync_cursor WHERE account_key = :account) + " +
             "(SELECT COUNT(*) FROM md_sync_event WHERE account_key = :account) + " +
             "(SELECT COUNT(*) FROM md_sync_seed WHERE account_key = :account) + " +
-            "(SELECT COUNT(*) FROM md_sync_pushed WHERE account_key = :account)",
+            "(SELECT COUNT(*) FROM md_sync_pushed WHERE account_key = :account) + " +
+            "(SELECT COUNT(*) FROM md_sync_baseline WHERE account_key = :account) + " +
+            "(SELECT COUNT(*) FROM md_download_candidate WHERE account_key = :account) + " +
+            "(SELECT COUNT(*) FROM md_catalog_rescan WHERE account_key = :account) + " +
+            "(SELECT COUNT(*) FROM md_sync_status WHERE account_key = :account)",
     )
     abstract suspend fun accountRowCount(account: String): Int
 
@@ -175,6 +211,33 @@ abstract class MdSyncDao {
 
     @Query("UPDATE md_sync_pushed SET account_key = :to WHERE account_key = :from")
     abstract suspend fun rekeyPushed(from: String, to: String)
+
+    @Query("UPDATE md_sync_baseline SET account_key = :to WHERE account_key = :from")
+    abstract suspend fun rekeyBaselines(from: String, to: String)
+
+    @Query("SELECT * FROM md_download_candidate WHERE account_key = :account ORDER BY remote_id")
+    abstract suspend fun candidates(account: String): List<MdDownloadCandidate>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun putCandidates(candidates: List<MdDownloadCandidate>)
+
+    @Query("DELETE FROM md_download_candidate WHERE account_key = :account")
+    abstract suspend fun dropCandidates(account: String)
+
+    @Query("UPDATE md_download_candidate SET account_key = :to WHERE account_key = :from")
+    abstract suspend fun rekeyCandidates(from: String, to: String)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM md_catalog_rescan WHERE account_key = :account AND requested_at > 0)")
+    abstract suspend fun catalogRescanCompleted(account: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun putRescan(rescan: MdCatalogRescan)
+
+    @Query("DELETE FROM md_catalog_rescan WHERE account_key = :account")
+    abstract suspend fun clearRescan(account: String)
+
+    @Query("UPDATE md_catalog_rescan SET account_key = :to WHERE account_key = :from")
+    abstract suspend fun rekeyRescan(from: String, to: String)
 }
 
 /**
@@ -246,7 +309,60 @@ class MdSyncStore(private val db: MdDatabase) {
 
     /** Records that [revision] has been accepted by the server for [bookId]. */
     suspend fun markPushed(account: String, bookId: String, revision: Long, now: Long) {
-        dao.putPushed(MdSyncPushed(account, bookId, revision, now))
+        dao.putPushed(
+            MdSyncPushed(
+                account, bookId, revision, now,
+                state = if (revision == 0L) MdSyncPushed.STATE_SEEDED else MdSyncPushed.STATE_CONFIRMED,
+            ),
+        )
+    }
+
+    /** Records a baseline marker only when no confirmation or conflict exists yet. */
+    suspend fun seedIfUnwritten(account: String, bookId: String, now: Long) {
+        dao.seedPushed(MdSyncPushed(account, bookId, 0L, now, state = MdSyncPushed.STATE_SEEDED))
+    }
+
+    /** Records a server `applied`/`duplicate` answer for one exact op. */
+    suspend fun confirmPushed(account: String, bookId: String, revision: Long, opId: String, now: Long) {
+        dao.putPushed(MdSyncPushed(account, bookId, revision, now, opId = opId, state = MdSyncPushed.STATE_CONFIRMED))
+    }
+
+    /** Records that the server refused this exact op; it must not be replayed verbatim. */
+    suspend fun markConflict(account: String, bookId: String, revision: Long, opId: String, now: Long) {
+        dao.putPushed(MdSyncPushed(account, bookId, revision, now, opId = opId, state = MdSyncPushed.STATE_CONFLICT))
+    }
+
+    suspend fun pushed(account: String, bookId: String): MdSyncPushed? = dao.pushedFor(account, bookId)
+
+    suspend fun retryConflict(account: String, bookId: String, opId: String, now: Long) {
+        val row = dao.pushedFor(account, bookId) ?: return
+        if (row.state == MdSyncPushed.STATE_CONFLICT) {
+            dao.putPushed(row.copy(opId = opId, pushedAt = now, state = MdSyncPushed.STATE_RETRY))
+        }
+    }
+
+    /** Records the server sequence of a locally accepted status act for [workId]. */
+    suspend fun recordLocalStatusAccepted(account: String, workId: String, bookId: String, seq: Long) {
+        db.withTransaction {
+            val existing = dao.appliedStatus(account, workId)
+            if (existing != null && existing.bookId == bookId && existing.seq >= seq) return@withTransaction
+            dao.putAppliedStatus(MdSyncStatus(account, workId, bookId, maxOf(existing?.seq ?: 0L, seq)))
+        }
+    }
+
+    /** A lower authoritative snapshot replaces the old sequence space. */
+    suspend fun resetReceivedPositions(account: String) {
+        dao.dropEvents(account)
+        dao.dropSeeds(account)
+        dao.dropPushed(account)
+        dao.dropStatuses(account)
+    }
+
+    /** Whether this account's baseline was rebuilt; a cursor without one is owed a rebuild. */
+    suspend fun baselineRebuilt(account: String): Boolean = dao.baseline(account) != null
+
+    suspend fun markBaseline(account: String, now: Long) {
+        dao.putBaseline(MdSyncBaseline(account, now))
     }
 
     /**
@@ -262,7 +378,10 @@ class MdSyncStore(private val db: MdDatabase) {
         dao.insertEvent(event) != -1L
 
     suspend fun advance(dao: MdSyncDao, account: String, stream: MdSyncStream, seq: Long, now: Long) {
-        dao.putCursor(MdSyncCursor(account, stream.wire, seq, now))
+        // Never backwards: a short page's last seq may sit below a cursor a
+        // previous pass already reached.
+        val current = dao.cursor(account, stream.wire)?.seq ?: 0L
+        dao.putCursor(MdSyncCursor(account, stream.wire, maxOf(current, seq), now))
     }
 
     suspend fun drop(dao: MdSyncDao, event: MdSyncEvent) =
@@ -311,6 +430,10 @@ class MdSyncStore(private val db: MdDatabase) {
             dao.dropEvents(account)
             dao.dropSeeds(account)
             dao.dropPushed(account)
+            dao.dropBaselines(account)
+            dao.dropCandidates(account)
+            dao.clearRescan(account)
+            dao.dropStatuses(account)
             // The annotation stream's per-account state goes with the
             // position stream's. The marks themselves stay on the device;
             // signing in again treats them as never-confirmed creates.
@@ -341,6 +464,10 @@ class MdSyncStore(private val db: MdDatabase) {
             dao.rekeyEvents(from, to)
             dao.rekeySeeds(from, to)
             dao.rekeyPushed(from, to)
+            dao.rekeyBaselines(from, to)
+            dao.rekeyCandidates(from, to)
+            dao.rekeyRescan(from, to)
+            dao.rekeyStatuses(from, to)
             annotations.rekeySync(from, to)
             annotations.rekeyCursor(from, to)
             annotations.rekeyWorks(from, to)
@@ -430,6 +557,7 @@ class MdSyncStore(private val db: MdDatabase) {
         const val SEED_DOWNLOAD_REMOVED = "download_removed"
         const val SEED_RESYNC = "resync_required"
         const val SEED_NEW_BINDING = "new_binding"
+        const val SEED_CONFLICT = "conflict"
 
         private const val PRUNE_BATCH = 100
     }

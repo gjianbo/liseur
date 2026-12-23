@@ -788,6 +788,14 @@ class MdAnnotationInboundTest {
         h.md.annotationSync().putWork(com.chmouel.liseur.data.markdown.MdAnnotationWork(h.account, "work-b", h.clock))
         val noteA = h.seedNote(noteId = "h_a", bookId = "b1", chapterId = "c1", anchor = "r:1:2", selected = "passage a")
         val noteB = h.seedNote(noteId = "h_b", bookId = "b2", chapterId = "c1_b2", anchor = "r:1:2", selected = "passage b")
+        // The position stream is account-wide too: a synced cursor reads its
+        // feed even when the signal names a book that is not bound here.
+        val positions = MdSyncStore(h.md)
+        positions.establish(h.account, MdSyncStream.POSITIONS, seq = 10, now = 1)
+        positions.markBaseline(h.account, 1)
+        positions.seedIfUnwritten(h.account, "b1", 1)
+        positions.seedIfUnwritten(h.account, "b2", 1)
+        h.queue.addLast(h.json("""{"ops":[],"high_water":10,"has_more":false}"""))
         h.feedQueue.addLast(
             h.json(
                 h.changesBody(
@@ -824,8 +832,12 @@ class MdAnnotationInboundTest {
         assertTrue(h.deleteRequests().isEmpty())
         assertNull(h.md.annotationSync().syncRow(h.account, noteA.wireId!!))
         assertNull(h.md.annotationSync().syncRow(h.account, noteB.wireId!!))
-        // The position pass had nothing narrowed to do, so no position request went out.
-        assertTrue(h.snapshot().all { it.url.encodedPath.startsWith("/v1/annotations") })
+        // The position pass read the account feed once and, with nothing bound
+        // to this signal, uploaded nothing.
+        assertTrue(h.snapshot().all {
+            it.url.encodedPath.startsWith("/v1/annotations") || it.url.encodedPath == "/v1/changes"
+        })
+        assertTrue(h.snapshot().none { it.url.encodedPath == "/v1/ops" })
     }
 
     @Test
@@ -930,6 +942,19 @@ class MdAnnotationInboundTest {
         assertEquals("a quiet follow-up round trusts the fresh reconciliation", 1, h.liveSetRequests().size)
         assertEquals(setOf(noteA.noteId, noteB.noteId), h.md.notes().list("b1").map { it.noteId }.toSet())
         assertTrue(h.md.bookmarks().list("b1").isEmpty())
+    }
+
+    @Test
+    fun `a failed annotation feed is reported by the Markdown runner`() = runBlocking {
+        h.queue.addLast(h.json("""{"ops":[],"snapshot_seq":1}"""))
+        h.queue.addLast(h.json("""{"ops":[],"high_water":1,"has_more":false}"""))
+        h.seedCursor(highWater = 10, nextSince = 10, reconciledAt = h.clock, workReconciledAt = h.clock)
+        h.feedQueue.addLast(MockResponse(code = 503, body = "{}"))
+
+        val pass = h.runner().sync(h.baseUrl(), RemoteCredentials.Anonymous, h.account, null)
+
+        assertNotNull(pass.annotationFailure)
+        assertEquals(10L, h.md.annotationSync().cursor(h.account)?.nextSince)
     }
 
     @Test

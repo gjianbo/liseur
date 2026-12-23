@@ -77,13 +77,14 @@ class MdReadingStateTest {
             scope,
         )
 
-        state.record("c1", "r:1:2", 0.5, MdAnchorRef(selector = "body > p", highlight = "passage"))
+        state.record("c1", "r:1:2", 0.5, 0.3, MdAnchorRef(selector = "body > p", highlight = "passage"))
         delay(200)
         assertNotNull(md.progress().get("b1"))
+        org.junit.Assert.assertEquals(0.3, md.progress().get("b1")!!.chapterFraction!!, 1e-9)
 
         // The reader deletes the book, and a checkpoint is already in flight.
         md.books().delete("b1")
-        state.record("c1", "r:3:4", 0.6)
+        state.record("c1", "r:3:4", 0.6, 0.4)
         delay(200)
 
         state.close()

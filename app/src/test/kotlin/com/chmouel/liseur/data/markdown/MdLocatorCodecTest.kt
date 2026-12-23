@@ -160,11 +160,12 @@ class MdLocatorCodecTest {
         val progress = MdProgress(
             bookId = "b1",
             chapterId = "c_1",
-            anchor = "b:21:0.375000",
+            anchor = "b:21:0.9",
             selector = "p:nth-child(3)",
             quoteBefore = "前",
             quoteHighlight = "选中",
             quoteAfter = "后",
+            chapterFraction = 0.375,
         )
         val built = MdLocatorCodec.of(progress, "chapter/02.md")
         assertEquals("chapter/02.md", built.path)
@@ -180,6 +181,14 @@ class MdLocatorCodecTest {
         assertNull(built.quote)
         // The anchor itself still travels: it is what opens the chapter.
         assertEquals("h:intro", built.anchor)
+    }
+
+    @Test
+    fun `a legacy position without a fraction falls back to its block anchor`() {
+        val progress = MdProgress(bookId = "b", chapterId = "c", anchor = "b:7:0.5")
+
+        assertEquals(0.5, MdLocatorCodec.legacyChapterFraction(progress), 1e-9)
+        assertEquals(0.5, MdLocatorCodec.of(progress, "a.md").chapterFraction, 1e-9)
     }
 
     @Test

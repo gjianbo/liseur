@@ -19,6 +19,7 @@ internal class MdReadingState(
         val chapter: String,
         val anchor: String?,
         val progress: Double,
+        val chapterFraction: Double,
         val at: Long,
         /** The words at that place, so a re-rendered chapter still opens here. */
         val ref: MdAnchorRef,
@@ -35,9 +36,10 @@ internal class MdReadingState(
         chapter: String,
         anchor: String?,
         progression: Double,
+        chapterFraction: Double,
         ref: MdAnchorRef = MdAnchorRef(),
     ) {
-        checkpoints.trySend(Checkpoint(chapter, anchor, progression, System.currentTimeMillis(), ref))
+        checkpoints.trySend(Checkpoint(chapter, anchor, progression, chapterFraction, System.currentTimeMillis(), ref))
         session.onPageTurned(progression)
     }
 
@@ -61,6 +63,7 @@ internal class MdReadingState(
                     quoteBefore = event.ref.before,
                     quoteHighlight = event.ref.highlight,
                     quoteAfter = event.ref.after,
+                    chapterFraction = event.chapterFraction,
                 ),
             )
         } catch (_: SQLiteConstraintException) {

@@ -38,6 +38,29 @@ class DeviceVoicesTest {
     }
 
     @Test
+    fun oneEngineNameProducesOneChoiceAcrossLocaleAliases() {
+        val voices = DeviceVoices.offline(
+            listOf(
+                engine("chinese", "zh-Hant"),
+                engine("chinese", "zh-Hans"),
+                engine("chinese", "zh"),
+                engine("chinese", "zh-TW", network = true),
+                engine("other-chinese", "zh-Hans"),
+            ),
+        )
+
+        assertEquals(listOf("chinese", "other-chinese"), voices.map { it.id })
+        val chosen = DeviceVoices.pick(voices, "chinese", null, Locale.SIMPLIFIED_CHINESE)
+        assertEquals(setOf("zh", "zh-Hans", "zh-Hant"), chosen?.languages)
+        assertEquals("zh", chosen?.language)
+        val settingsRows = DeviceVoices.grouped(voices, Locale.SIMPLIFIED_CHINESE).flatMap { it.second }
+        assertEquals(1, settingsRows.count { it.id == chosen?.id })
+        val playbackRows = voices.map { CatalogueVoice(it.id, it.languages) }.filter { it.speaks("zh") }
+        assertEquals(2, playbackRows.size)
+        assertEquals(1, playbackRows.count { it.id == chosen?.id })
+    }
+
+    @Test
     fun deviceSpeechNeedsAtLeastOneUsableOfflineVoice() {
         assertTrue(deviceSpeechConfigured(Result.success(listOf(DeviceVoice("en", "en-US", 1)))))
         assertFalse(deviceSpeechConfigured(Result.success(emptyList())))

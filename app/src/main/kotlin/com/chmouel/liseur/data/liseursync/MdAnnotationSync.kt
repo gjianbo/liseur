@@ -1,5 +1,8 @@
 package com.chmouel.liseur.data.liseursync
 
+import com.chmouel.liseur.data.remote.RemoteHttpFailure
+import com.chmouel.liseur.data.remote.SyncFailure
+
 import android.util.Log
 import androidx.room.withTransaction
 import com.chmouel.liseur.data.db.BookDao
@@ -16,6 +19,7 @@ import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdWireId
 import com.chmouel.liseur.data.markdown.MdAnnotationSync as SyncRow
 import com.chmouel.liseur.data.markdown.isMarkdownBook
+import com.chmouel.liseur.data.remote.AccountWriteGate
 import com.chmouel.liseur.data.remote.RemoteCredentials
 import java.io.IOException
 import org.json.JSONArray
@@ -68,6 +72,7 @@ data class MdAnnotationReport(
     val hasMore: Boolean = false,
     /** A write or delete is still waiting for its answer. */
     val pending: Boolean = false,
+    val failure: IOException? = null,
 )
 
 /**
@@ -104,6 +109,8 @@ class MdAnnotationSync(
      * makes; tests that do not open a server row say so here.
      */
     private val stillOurs: (suspend (String, RemoteCredentials) -> Boolean)? = null,
+    /** The account switch gate: a pass started before a switch cannot write after it. */
+    private val gate: AccountWriteGate? = null,
 ) {
 
     /**
@@ -118,7 +125,8 @@ class MdAnnotationSync(
         credentials: RemoteCredentials,
         accountKey: String,
         onlyBookUrl: String? = null,
-    ): MdAnnotationReport = run(baseUrl, credentials, accountKey, onlyBookUrl, settleOnly = false)
+        epoch: Long = gate?.epoch() ?: 0L,
+    ): MdAnnotationReport = run(baseUrl, credentials, accountKey, onlyBookUrl, settleOnly = false, epoch = epoch)
 
     /**
      * Replays this account's pending writes and deletes and nothing else.
@@ -132,7 +140,8 @@ class MdAnnotationSync(
         baseUrl: String,
         credentials: RemoteCredentials,
         accountKey: String,
-    ): MdAnnotationReport = run(baseUrl, credentials, accountKey, onlyBookUrl = null, settleOnly = true)
+        epoch: Long = gate?.epoch() ?: 0L,
+    ): MdAnnotationReport = run(baseUrl, credentials, accountKey, onlyBookUrl = null, settleOnly = true, epoch = epoch)
 
     private suspend fun run(
         baseUrl: String,
@@ -140,6 +149,7 @@ class MdAnnotationSync(
         accountKey: String,
         onlyBookUrl: String?,
         settleOnly: Boolean,
+        epoch: Long,
     ): MdAnnotationReport {
         val device = runCatching { deviceKey() }.getOrNull()?.takeIf { it.isNotBlank() }
         val all = mdWorkBindings(bookDao, identityDao, accountKey, null)
@@ -151,9 +161,11 @@ class MdAnnotationSync(
             at = now(),
             deviceKey = device,
             bindings = all,
+            writeEpoch = epoch,
         )
         state.wireKey = device
         state.reconcileBudget = MAX_RECONCILES_PER_RUN
+        if (!stillOurs(state)) return report(state)
         settle(state)
         if (settleOnly || state.unreachable || all.isEmpty() || !stillOurs(state)) return report(state)
         pull(state)
@@ -171,8 +183,12 @@ class MdAnnotationSync(
     private suspend fun report(state: State): MdAnnotationReport = MdAnnotationReport(
         pulled = state.pulled,
         pushed = state.pushed,
-        hasMore = state.hasMore,
+        // Either the feed still has pages or a work was left out of its
+        // reconcile budget: both mean there is work this pass could do again
+        // straight away, and neither is a network failure.
+        hasMore = state.hasMore || state.reconcileDeferred,
         pending = state.store.pending(state.accountKey).isNotEmpty(),
+        failure = state.failure,
     )
 
     // -- State of one pass -------------------------------------------------
@@ -185,12 +201,16 @@ class MdAnnotationSync(
         val at: Long,
         val deviceKey: String?,
         val bindings: Map<String, MdWorkBinding>,
+        val writeEpoch: Long,
     ) {
         var wireKey: String? = null
         var pulled = 0
         var pushed = 0
         var hasMore = false
-        var unreachable = false
+        /** A due reconcile was skipped because the round's budget was spent. */
+        var reconcileDeferred = false
+        var failure: IOException? = null
+        val unreachable: Boolean get() = failure != null
         var reconcileBudget = 0
         val agreed = mutableSetOf<String>()
         val seen = mutableSetOf<String>()
@@ -222,11 +242,31 @@ class MdAnnotationSync(
         }
     }
 
+    /**
+     * Runs one landing transaction under the same account gate the switch
+     * takes. A pass whose epoch went stale commits nothing, outside the
+     * gate's mutex; the outer `stillOurs` stays as a second answer for
+     * callers that have no gate wired (tests).
+     */
+    private suspend fun accountTx(state: State, block: suspend () -> Unit) {
+        val g = gate
+        if (g == null) {
+            md.withTransaction { block() }
+            return
+        }
+        g.writing(state.writeEpoch) { md.withTransaction { block() } }
+    }
+
     /** A mark takes part in [account]'s pass when it belongs to it or is unowned. */
     private fun LocalMark.visibleTo(account: String): Boolean =
         ownerAccount == null || ownerAccount == account
 
     private suspend fun stillOurs(state: State): Boolean {
+        // Same-account reconnect keeps the account key and credentials-looking
+        // row shape, so the epoch captured at the start of the pass is the
+        // only answer that distinguishes the old session from the new one.
+        val g = gate
+        if (g != null && g.epoch() != state.writeEpoch) return false
         val override = stillOurs
         if (override != null) return override(state.accountKey, state.credentials)
         val connected = library.remoteServerDao().get() ?: return false
@@ -360,7 +400,7 @@ class MdAnnotationSync(
             Answer.BatchRefused
         } catch (e: IOException) {
             Log.i(TAG, "Could not send Markdown annotations", e)
-            state.unreachable = true
+            state.failure = e
             Answer.Unreachable
         }
     }
@@ -378,11 +418,11 @@ class MdAnnotationSync(
 
             Answer.BatchRefused -> {
                 if (batch.size == 1) {
-                    md.withTransaction {
-                        if (!stillOurs(state)) return@withTransaction
+                    accountTx(state) {
+                        if (!stillOurs(state)) return@accountTx
                         val sent = batch[0]
-                        val stored = state.store.row(state.accountKey, sent.wireId) ?: return@withTransaction
-                        val row = stored.takeIf { sameRequest(it, sent) } ?: return@withTransaction
+                        val stored = state.store.row(state.accountKey, sent.wireId) ?: return@accountTx
+                        val row = stored.takeIf { sameRequest(it, sent) } ?: return@accountTx
                         state.store.put(
                             row.clearPendingLocal(rejected = row.pendingFingerprint).copy(updatedAt = now()),
                         )
@@ -399,8 +439,8 @@ class MdAnnotationSync(
     private suspend fun applyResults(state: State, rows: List<SyncRow>, results: JSONArray): Int {
         val byId = rows.associateBy { it.wireId }
         var settled = 0
-        md.withTransaction {
-            if (!stillOurs(state)) return@withTransaction
+        accountTx(state) {
+            if (!stillOurs(state)) return@accountTx
             for (i in 0 until results.length()) {
                 val result = results.optJSONObject(i) ?: continue
                 val sent = byId[result.optString("id")] ?: continue
@@ -581,7 +621,7 @@ class MdAnnotationSync(
                 ) ?: return
             } catch (e: IOException) {
                 Log.i(TAG, "Could not read what Markdown annotations changed", e)
-                state.unreachable = true
+                state.failure = e
                 return
             }
             val array = page.optJSONArray("annotations")
@@ -596,8 +636,12 @@ class MdAnnotationSync(
             } else {
                 null
             }
-            val fallback = reach ?: maxOf(since, highWater)
+            val fallback = if (hasMore) reach ?: since else maxOf(reach ?: since, highWater)
             val next = maxOf(explicitNext ?: fallback, since)
+            if (hasMore && next == since) {
+                state.failure = RemoteHttpFailure(SyncFailure.Malformed)
+                return
+            }
             if (!landPage(state, records, next, highWater)) return
             if (!hasMore) return
         }
@@ -611,12 +655,9 @@ class MdAnnotationSync(
      * the caller stops and the cursor stays where it was.
      */
     private suspend fun landPage(state: State, records: List<MdAnnotationWire.Record>, next: Long, highWater: Long): Boolean {
-        var landed = true
-        md.withTransaction {
-            if (!stillOurs(state)) {
-                landed = false
-                return@withTransaction
-            }
+        var landed = false
+        accountTx(state) {
+            if (!stillOurs(state)) return@accountTx
             // State, not history: an id edited twice mid-page arrives twice,
             // and the newest by seq is the one that counts.
             val newest = records.groupBy { it.id }.mapNotNull { (_, all) -> all.maxByOrNull { it.seq } }
@@ -632,6 +673,7 @@ class MdAnnotationSync(
                     reconciledAt = old?.reconciledAt ?: 0L,
                 ),
             )
+            landed = true
         }
         return landed
     }
@@ -650,7 +692,7 @@ class MdAnnotationSync(
             )
         } catch (e: IOException) {
             Log.i(TAG, "Could not read the Markdown annotation high water", e)
-            state.unreachable = true
+            state.failure = e
             return false
         }
         // Only the counter reading is taken; whatever annotations the probe
@@ -660,7 +702,10 @@ class MdAnnotationSync(
         val at = state.at
         for (binding in all.values.sortedBy { it.workId }) {
             if (state.unreachable || !stillOurs(state)) return false
-            if (state.reconcileBudget <= 0) break
+            if (state.reconcileBudget <= 0) {
+                state.reconcileDeferred = true
+                break
+            }
             state.reconcileBudget--
             val asked = askedFor(state, binding.workId)
             val live = fetchLiveSet(state, binding) ?: continue
@@ -670,16 +715,21 @@ class MdAnnotationSync(
                 state.reconciledThisRound += binding.workId
             }
         }
-        if (state.unreachable || !stillOurs(state)) return false
-        state.store.putCursor(
-            MdAnnotationCursor(
-                accountKey = state.accountKey,
-                highWater = maxOf(old?.highWater ?: 0L, highWater),
-                nextSince = highWater,
-                reconciledAt = at,
-            ),
-        )
-        return true
+        if (state.unreachable) return false
+        var initialized = false
+        accountTx(state) {
+            if (!stillOurs(state)) return@accountTx
+            state.store.putCursor(
+                MdAnnotationCursor(
+                    accountKey = state.accountKey,
+                    highWater = maxOf(old?.highWater ?: 0L, highWater),
+                    nextSince = highWater,
+                    reconciledAt = at,
+                ),
+            )
+            initialized = true
+        }
+        return initialized
     }
 
     /**
@@ -693,7 +743,10 @@ class MdAnnotationSync(
         val fresh = all.values.filter { it.workId !in known }.sortedBy { it.workId }
         for (binding in fresh) {
             if (state.unreachable || !stillOurs(state)) return
-            if (state.reconcileBudget <= 0) return
+            if (state.reconcileBudget <= 0) {
+                state.reconcileDeferred = true
+                return
+            }
             state.reconcileBudget--
             val asked = askedFor(state, binding.workId)
             val live = fetchLiveSet(state, binding) ?: continue
@@ -720,11 +773,11 @@ class MdAnnotationSync(
                 identityDao.deleteAliasIfStale(binding.bookUrl, state.accountKey, binding.workId)
                 return null
             }
-            state.unreachable = true
+            state.failure = gone
             return null
         } catch (e: IOException) {
             Log.i(TAG, "Could not read the annotations on ${binding.workId}", e)
-            state.unreachable = true
+            state.failure = e
             return null
         }
         val array = page.optJSONArray("annotations")
@@ -761,8 +814,8 @@ class MdAnnotationSync(
         asked: Map<String, Long?>,
     ): Boolean {
         var written = false
-        md.withTransaction {
-            if (!stillOurs(state)) return@withTransaction
+        accountTx(state) {
+            if (!stillOurs(state)) return@accountTx
             for (record in live) {
                 if (record.workId != null && record.workId != binding.workId) continue
                 if (land(state, record, onlyWork = binding.workId)) state.pulled++
@@ -818,7 +871,10 @@ class MdAnnotationSync(
                 state.agreed += binding.workId
                 continue
             }
-            if (state.reconcileBudget <= 0) continue
+            if (state.reconcileBudget <= 0) {
+                state.reconcileDeferred = true
+                continue
+            }
             state.reconcileBudget--
             val asked = askedFor(state, binding.workId)
             val live = fetchLiveSet(state, binding) ?: continue
@@ -935,8 +991,8 @@ class MdAnnotationSync(
             val marked = batch.map { it.row }
             val claims = batch.mapNotNull { it.claim }
             var written = false
-            md.withTransaction {
-                if (!stillOurs(state)) return@withTransaction
+            accountTx(state) {
+                if (!stillOurs(state)) return@accountTx
                 state.store.putAll(marked)
                 claims.forEach { claim -> claimOwner(state, claim) }
                 written = true
@@ -961,7 +1017,9 @@ class MdAnnotationSync(
             if (row.rev < 1) {
                 // Never acknowledged: rev 0 is not a delete the server takes,
                 // and reconciling settles whether it was ever stored.
-                state.store.remove(state.accountKey, row.wireId)
+                accountTx(state) {
+                    if (stillOurs(state)) state.store.remove(state.accountKey, row.wireId)
+                }
                 continue
             }
             // No URL names a dot segment, so this mark cannot be addressed by
@@ -980,8 +1038,8 @@ class MdAnnotationSync(
                 updatedAt = state.at,
             )
             var written = false
-            md.withTransaction {
-                if (!stillOurs(state)) return@withTransaction
+            accountTx(state) {
+                if (!stillOurs(state)) return@accountTx
                 state.store.put(marked)
                 written = true
             }
@@ -1003,20 +1061,20 @@ class MdAnnotationSync(
             return
         } catch (e: IOException) {
             Log.i(TAG, "Could not delete Markdown annotation ${row.wireId}", e)
-            state.unreachable = true
+            state.failure = e
             return
         }
         val tombstoneRev = answer.optLong("rev", rev)
         val seq = answer.optLong("seq", row.seq)
         var settled = false
-        md.withTransaction {
-            if (!stillOurs(state)) return@withTransaction
-            val stored = state.store.row(state.accountKey, row.wireId) ?: return@withTransaction
-            val current = stored.takeIf { sameRequest(it, row) } ?: return@withTransaction
+        accountTx(state) {
+            if (!stillOurs(state)) return@accountTx
+            val stored = state.store.row(state.accountKey, row.wireId) ?: return@accountTx
+            val current = stored.takeIf { sameRequest(it, row) } ?: return@accountTx
             settled = true
             if (localOf(state, row.wireId) == null) {
                 state.store.remove(state.accountKey, row.wireId)
-                return@withTransaction
+                return@accountTx
             }
             // Rebuilt while the delete was in the air: keeping the tombstone's
             // rev lets the next push land as a deliberate revival.
@@ -1033,10 +1091,10 @@ class MdAnnotationSync(
     }
 
     private suspend fun settleRefusedDelete(state: State, row: SyncRow, refused: LiseurSyncRejection) {
-        md.withTransaction {
-            if (!stillOurs(state)) return@withTransaction
-            val stored = state.store.row(state.accountKey, row.wireId) ?: return@withTransaction
-            val current = stored.takeIf { sameRequest(it, row) } ?: return@withTransaction
+        accountTx(state) {
+            if (!stillOurs(state)) return@accountTx
+            val stored = state.store.row(state.accountKey, row.wireId) ?: return@accountTx
+            val current = stored.takeIf { sameRequest(it, row) } ?: return@accountTx
             when (refused.code) {
                 LiseurSyncHttp.NOT_FOUND -> state.store.remove(state.accountKey, row.wireId)
 
@@ -1045,7 +1103,7 @@ class MdAnnotationSync(
                     val record = (outcome as? MdAnnotationWire.RecordOutcome.Accepted)?.record
                     if (record == null || record.deleted) {
                         state.store.remove(state.accountKey, row.wireId)
-                        return@withTransaction
+                        return@accountTx
                     }
                     val workId = record.workId ?: current.workId
                     val binding = state.bindings[workId] ?: syntheticBinding(state, current, workId)

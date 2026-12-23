@@ -12,6 +12,7 @@ import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.db.ReadingProgress
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdSyncEvent
+import com.chmouel.liseur.data.markdown.MdSyncStore
 import com.chmouel.liseur.domain.FinishedOverride
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -89,6 +90,7 @@ class MdPositionApplyTest {
         highlight: String = "the words",
         kind: String = MdSyncEvent.KIND_POSITION,
         status: String? = null,
+        seq: Long = 11L,
     ): MdSyncEvent {
         val locator = JSONObject()
             .put("type", "md")
@@ -104,7 +106,7 @@ class MdPositionApplyTest {
             )
         }
         val payload = JSONObject()
-            .put("seq", 11)
+            .put("seq", seq)
             .put("op_id", "op-11")
             .put("work_id", "work-a")
             .put("device_id", deviceId)
@@ -118,7 +120,7 @@ class MdPositionApplyTest {
         return MdSyncEvent(
             accountKey = "acct",
             stream = "positions",
-            seq = 11,
+            seq = seq,
             workId = "work-a",
             opId = "op-11",
             kind = kind,
@@ -143,6 +145,32 @@ class MdPositionApplyTest {
         assertEquals("後", stored.quoteAfter)
         // The sender's clock: the next comparison is between two senders.
         assertEquals(2_000L, stored.updatedAt)
+    }
+
+    @Test
+    fun `a bare fraction resumes only on the verified edition`() = runBlocking {
+        val book = requireNotNull(md.books().get(bookId))
+        md.books().upsert(book.copy(bundleSha256 = "verified-sha"))
+        val apply = MdPositionApply(md, library, deviceKey = null)
+        val original = event()
+        val payload = JSONObject(original.payload).apply {
+            remove("locator")
+            put("edition_sha", "other-sha")
+            put("progression", 0.6)
+        }
+
+        assertEquals(
+            MdApplyOutcome.Unplaceable(MdUnplaceableReason.EditionMismatch),
+            apply.apply(original.copy(payload = payload.toString()), bookId),
+        )
+        assertNull(md.progress().get(bookId))
+
+        payload.put("edition_sha", "verified-sha")
+        assertEquals(MdApplyOutcome.Done, apply.apply(original.copy(payload = payload.toString()), bookId))
+        val position = requireNotNull(md.progress().get(bookId))
+        assertEquals(md.chapters().list(bookId)[1].chapterId, position.chapterId)
+        assertNull(position.anchor)
+        assertEquals(0.2, position.chapterFraction!!, 1e-9)
     }
 
     @Test
@@ -212,17 +240,95 @@ class MdPositionApplyTest {
     }
 
     @Test
-    fun `a status act older than the shelf row is a replay`() = runBlocking {
+    fun `a pause missed before a later page turn still lands`() = runBlocking {
         val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        // The reader turned a page here at 1000, after the other device paused
+        // at 900. That page turn is not an explicit choice and must not hide
+        // the pause the upgrade backfill just recovered.
+        library.readingProgressDao().upsert(
+            ReadingProgress(
+                MdShelfBridge.urlFor(bookId), "{}", 0.4, updatedAt = 1_000,
+                finishedOverride = FinishedOverride.WANT_TO_READ.ordinal,
+                statusRevision = 1,
+            ),
+        )
+        library.syncPeerStateDao().settleStatus(MdShelfBridge.urlFor(bookId), "acct", 1)
 
         assertEquals(
             MdApplyOutcome.Done,
-            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused", clientTs = 500), bookId),
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused", clientTs = 900), bookId),
         )
 
-        // The row was written at 1000; an act from before it changes nothing.
-        assertEquals(FinishedOverride.NONE.ordinal,
-            library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!.finishedOverride)
+        assertEquals(
+            FinishedOverride.PAUSED.ordinal,
+            library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!.finishedOverride,
+        )
+    }
+
+    @Test
+    fun `a status act waits while a local choice is still unsent`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        library.readingProgressDao().upsert(
+            ReadingProgress(
+                MdShelfBridge.urlFor(bookId), "{}", 0.4, updatedAt = 5_000,
+                finishedOverride = FinishedOverride.WANT_TO_READ.ordinal,
+                statusRevision = 1,
+            ),
+        )
+
+        assertEquals(
+            MdApplyOutcome.DeferredStatus,
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused", clientTs = 2_000), bookId),
+        )
+
+        assertEquals(
+            FinishedOverride.WANT_TO_READ.ordinal,
+            library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!.finishedOverride,
+        )
+        assertNull(md.sync().appliedStatus("acct", "work-a"))
+    }
+
+    @Test
+    fun `a remote status older than an accepted local act leaves the local choice`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+        val url = MdShelfBridge.urlFor(bookId)
+        library.readingProgressDao().upsert(
+            ReadingProgress(
+                url, "{}", 0.4, updatedAt = 5_000,
+                finishedOverride = FinishedOverride.WANT_TO_READ.ordinal,
+                statusRevision = 1,
+            ),
+        )
+        library.syncPeerStateDao().settleStatus(url, "acct", 1)
+        MdSyncStore(md).recordLocalStatusAccepted("acct", "work-a", bookId, seq = 10)
+
+        assertEquals(
+            MdApplyOutcome.Done,
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "paused", clientTs = 2_000, seq = 9), bookId),
+        )
+        assertEquals(
+            FinishedOverride.WANT_TO_READ.ordinal,
+            library.readingProgressDao().get(url)!!.finishedOverride,
+        )
+
+        assertEquals(
+            MdApplyOutcome.Done,
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "finished", clientTs = 3_000, seq = 11), bookId),
+        )
+        assertEquals(
+            FinishedOverride.FINISHED.ordinal,
+            library.readingProgressDao().get(url)!!.finishedOverride,
+        )
+        assertEquals(11L, md.sync().appliedStatus("acct", "work-a")?.seq)
+    }
+
+    @Test
+    fun `a landed remote position remembers it came from the account`() = runBlocking {
+        val apply = MdPositionApply(md, library, deviceKey = "phone-b")
+
+        assertEquals(MdApplyOutcome.Done, apply.apply(event(), bookId))
+
+        assertEquals(MdProgress.ORIGIN_REMOTE, md.progress().get(bookId)!!.origin)
     }
 
     @Test
@@ -378,7 +484,7 @@ class MdPositionApplyTest {
 
         assertEquals(
             MdApplyOutcome.Done,
-            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "finished", clientTs = 4_000), bookId),
+            apply.apply(event(kind = MdSyncEvent.KIND_STATUS, status = "finished", clientTs = 6_000, seq = 10), bookId),
         )
 
         val after = library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))!!

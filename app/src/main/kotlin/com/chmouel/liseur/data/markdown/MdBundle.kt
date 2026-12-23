@@ -33,6 +33,21 @@ internal object MdBundle {
     const val SUMMARY = "SUMMARY.md"
     const val MEDIA_TYPE = "application/vnd.liseur.gitbook+zip"
 
+    suspend fun archiveDigest(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val coroutine = currentCoroutineContext()
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                coroutine.ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     /**
      * 1980-01-01T00:00:00Z, the earliest timestamp a ZIP can hold.
      *

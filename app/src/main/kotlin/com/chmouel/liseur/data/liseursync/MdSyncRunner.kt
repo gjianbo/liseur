@@ -1,14 +1,23 @@
 package com.chmouel.liseur.data.liseursync
 
+import androidx.room.withTransaction
 import com.chmouel.liseur.data.db.BookDao
 import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.data.markdown.MdDatabase
+import com.chmouel.liseur.data.markdown.MdProgress
+import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdShelfProjection
 import com.chmouel.liseur.data.markdown.MdSyncEvent
+import com.chmouel.liseur.data.markdown.MdSyncPushed
 import com.chmouel.liseur.data.markdown.MdSyncStore
 import com.chmouel.liseur.data.markdown.MdSyncStream
+import com.chmouel.liseur.data.remote.AccountWriteGate
 import com.chmouel.liseur.data.remote.RemoteCredentials
+import com.chmouel.liseur.data.remote.RemoteHttpFailure
+import com.chmouel.liseur.data.remote.SyncFailure
+import com.chmouel.liseur.data.remote.serverAnswered
+import java.io.IOException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -28,6 +37,8 @@ data class MdSyncPass(
     val annotationsPulled: Int = 0,
     /** Writes and deletes the annotation pass saw settled by the server. */
     val annotationsPushed: Int = 0,
+    val annotationFailure: IOException? = null,
+    val positionFailure: IOException? = null,
 )
 
 /**
@@ -59,6 +70,12 @@ class MdSyncRunner(
      * Markdown stage.
      */
     private val annotations: MdAnnotationSync? = null,
+    /**
+     * Shared with the account repository. Requests run outside it; each
+     * commit re-checks the epoch captured at the start of the pass, so an
+     * account switch or a same-account reconnect makes the answer stale.
+     */
+    private val gate: AccountWriteGate? = null,
 ) {
 
     /** One page is the server's own maximum; asking for more is ignored. */
@@ -83,71 +100,60 @@ class MdSyncRunner(
         accountKey: String,
         serverDeviceId: String?,
         onlyBookUrl: String? = null,
+        epoch: Long = gate?.epoch() ?: 0L,
     ): MdSyncPass {
         val store = MdSyncStore(md)
-        val bindings = bindings(accountKey, onlyBookUrl)
+        val stale = MdSyncPass(more = false, degraded = 0, skipped = 0)
+        if (gate != null && gate.epoch() != epoch) return stale
+        // Reading and applying are account-wide: the cursor is per account,
+        // and advancing it while skipping other bound books would lose their
+        // ops for good. `onlyBookUrl` narrows what this pass *uploads*, never
+        // what it reads.
+        val bindings = bindings(accountKey, null)
+        val uploadScope = if (onlyBookUrl == null) bindings else bindings(accountKey, onlyBookUrl)
         // Nothing on this shelf to sync: the cursor is deliberately untouched,
         // so the first book to arrive seeds from the snapshot instead of
         // re-reading an account's whole history. Annotation requests already in
         // flight are still settled first: removing a download keeps its marks
         // and the bytes that were sent for them, and those must finish landing.
         if (bindings.isEmpty()) {
-            // A book-scoped signal narrows the position bindings, but it must
-            // not narrow the annotation pull: only an account with no bound
-            // Markdown work at all settles and stops. If other works are bound,
-            // the annotation pass still pulls the account's feed (and skips
-            // reconcile/push/deletes because this scope is empty).
-            val accountWide = mdWorkBindings(bookDao, identityDao, accountKey, null)
-            if (accountWide.isEmpty()) {
-                val settled = annotations?.settleOnly(baseUrl, credentials, accountKey)
-                return pass(store, accountKey, more = false, degraded = 0, annotationReport = settled)
-            }
-            val annotated = annotations?.sync(baseUrl, credentials, accountKey, onlyBookUrl)
-            return pass(
-                store,
-                accountKey,
-                more = annotated?.hasMore == true,
-                degraded = 0,
-                annotationReport = annotated,
-            )
+            val settled = annotations?.settleOnly(baseUrl, credentials, accountKey, epoch)
+            return pass(store, accountKey, more = false, degraded = 0, annotationReport = settled)
         }
 
         val applier = MdPositionApply(md, library, serverDeviceId)
-        // Books whose place came *from* the account this pass. Saying it back
-        // would be an echo: a new op id on our device carrying the other
-        // device's position and its clock, which the server would keep and
-        // hand to them as news.
-        val arrived = mutableSetOf<String>()
         val receiver = MdPositionReceiver(
             store = store,
             bind = { work -> bindings[work]?.bookId },
             apply = applier::apply,
             now = now,
-            afterCommit = { books ->
-                arrived += books
-                books.forEach { MdShelfProjection.fromStored(md, library, it) }
-            },
         )
 
         var degraded = 0
-        if (store.resumeFrom(accountKey, MdSyncStream.POSITIONS) == 0L) {
+        val firstRun = store.resumeFrom(accountKey, MdSyncStream.POSITIONS) == 0L
+        // A cursor that predates the baseline rebuild is not trusted on its
+        // own: the old pass could advance past events it never applied. One
+        // `/v1/heads` snapshot re-establishes the current place of every work,
+        // and only a snapshot that landed is recorded as rebuilt.
+        val rebuildOwed = !firstRun && !store.baselineRebuilt(accountKey)
+        if (firstRun || rebuildOwed) {
             // First run for this account: the snapshot is the baseline, and the
             // cursor starts at its sequence rather than at zero.
-            val seeded = seed(accountKey, baseUrl, credentials, receiver, store, bindings)
+            val seeded = seed(accountKey, baseUrl, credentials, receiver, store, bindings, epoch)
                 ?: run {
-                    val annotated = annotations?.sync(baseUrl, credentials, accountKey, onlyBookUrl)
+                    val annotated = annotations?.sync(baseUrl, credentials, accountKey, onlyBookUrl, epoch)
                     return pass(store, accountKey, more = false, degraded = degraded, annotationReport = annotated)
                 }
             degraded += seeded.degraded
         }
 
-        val pulled = pull(accountKey, baseUrl, credentials, receiver, store, bindings)
+        val pulled = pull(accountKey, baseUrl, credentials, receiver, store, bindings, epoch)
         degraded += pulled.degraded
         // After the pull, not before: a `410` re-reads the snapshot, which
         // covers every work bound right now — so a book that arrived between
         // runs must not also be asked for its own head in the same pass.
-        markNewBindings(accountKey, store, bindings)
-        degraded += retryStaged(
+        commit(epoch) { markNewBindings(accountKey, store, bindings) } ?: return stale
+        val retried = retryStaged(
             accountKey,
             baseUrl,
             credentials,
@@ -155,19 +161,42 @@ class MdSyncRunner(
             store,
             bindings,
             serverDeviceId,
-            arrived,
+            epoch,
         )
-        push(accountKey, baseUrl, credentials, bindings, skip = arrived)
+        degraded += retried.degraded
+        // The cursor may already have committed when a previous run stopped
+        // before reaching the shelf. Repair from the durable remote position
+        // even when this run has no fresh events.
+        commit(epoch) {
+            for (binding in bindings.values) {
+                MdShelfProjection.fromStored(md, library, binding.bookId, remoteOnly = true)
+            }
+        } ?: return stale
+        val pushed = push(accountKey, baseUrl, credentials, uploadScope - retried.staleWorks, epoch = epoch)
         // Markdown annotations ride the same stage, after the positions, so a
         // work bound by this pass is already usable to them.
-        val annotated = annotations?.sync(baseUrl, credentials, accountKey, onlyBookUrl)
+        val annotated = annotations?.sync(baseUrl, credentials, accountKey, onlyBookUrl, epoch)
         return pass(
             store,
             accountKey,
-            more = pulled.more || annotated?.hasMore == true,
+            more = pulled.more || pushed.more || retried.staleWorks.isNotEmpty() || annotated?.hasMore == true,
             degraded = degraded,
             annotationReport = annotated,
+            positionFailure = retried.failure ?: pushed.failure,
         )
+    }
+
+    /** Records the server sequence of a locally accepted Markdown status act. */
+    suspend fun recordLocalStatusAccepted(
+        accountKey: String,
+        bookUrl: String,
+        workId: String,
+        seq: Long,
+        epoch: Long = gate?.epoch() ?: 0L,
+    ) {
+        if (seq <= 0L || workId.isBlank() || !MdShelfBridge.isMarkdownUrl(bookUrl)) return
+        val bookId = bookUrl.removePrefix(MdShelfBridge.URL_PREFIX)
+        commit(epoch) { MdSyncStore(md).recordLocalStatusAccepted(accountKey, workId, bookId, seq) }
     }
 
     /** Reads the account's unplaceable stock back from the table. */
@@ -177,12 +206,15 @@ class MdSyncRunner(
         more: Boolean,
         degraded: Int,
         annotationReport: MdAnnotationReport? = null,
+        positionFailure: IOException? = null,
     ): MdSyncPass = MdSyncPass(
         more = more,
         degraded = degraded,
         skipped = store.eventCount(accountKey, MdSyncEvent.REASON_UNPLACEABLE),
         annotationsPulled = annotationReport?.pulled ?: 0,
         annotationsPushed = annotationReport?.pushed ?: 0,
+        annotationFailure = annotationReport?.failure,
+        positionFailure = positionFailure,
     )
 
     /**
@@ -208,20 +240,11 @@ class MdSyncRunner(
         receiver: MdPositionReceiver,
         store: MdSyncStore,
         bindings: Map<String, Binding>,
+        epoch: Long,
     ): MdReceiveReport? {
-        val snapshot = try {
-            http.get(
-                LiseurSyncApi.heads(baseUrl),
-                credentials,
-                expected = setOf(LiseurSyncHttp.GONE),
-            )
-        } catch (gone: LiseurSyncRejection) {
-            // A brand new client cannot be behind the horizon; if a server says
-            // so, there is nothing to do but report and try next run.
-            return null
-        }
-        val seq = MdChangesReader.snapshotSeq(snapshot) ?: return null
-        val ops = snapshot.optJSONArray("ops") ?: JSONArray()
+        val snapshot = http.get(LiseurSyncApi.heads(baseUrl), credentials)
+        val seq = MdChangesReader.snapshotSeq(snapshot) ?: throw RemoteHttpFailure(SyncFailure.Malformed)
+        val ops = snapshot.optJSONArray("ops") ?: throw RemoteHttpFailure(SyncFailure.Malformed)
         val ordered = JSONArray()
         feed(ops).sortedBy { it.optLong("seq") }.forEach { ordered.put(it) }
         val page = MdChangesReader.page(
@@ -230,14 +253,34 @@ class MdSyncRunner(
                 .put("high_water", seq)
                 .put("has_more", false),
         ) ?: return null
-        val report = receiver.receive(account, page)
-        // The snapshot said where every bound work stands, so none of them is
-        // owed its own head. Revision 0 records "known and seeded, nothing
-        // sent yet" without pretending anything was pushed.
-        for (binding in bindings.values) {
-            store.markPushed(account, binding.bookId, revision = 0, now = now())
+        return commit(epoch) {
+            md.withTransaction {
+                if (seq < store.resumeFrom(account, MdSyncStream.POSITIONS)) {
+                    store.resetReceivedPositions(account)
+                    val urls = bindings.values.map { MdShelfBridge.urlFor(it.bookId) }.distinct()
+                    if (urls.isNotEmpty()) {
+                        library.withTransaction {
+                            urls.chunked(900).forEach { chunk ->
+                                library.syncPeerStateDao().resetStatusAcknowledgements(account, chunk)
+                            }
+                        }
+                    }
+                }
+                // An authoritative baseline may be lower after a server restore.
+                // Ordinary pages still use the monotonic cursor update.
+                store.establish(account, MdSyncStream.POSITIONS, seq, now())
+                val report = receiver.receive(account, page)
+            // The snapshot said where every bound work stands, so none of them
+            // is owed its own head. Seeded records "known, nothing sent yet"
+            // without pretending anything was pushed — and without overwriting
+            // a real confirmation the account already holds.
+                for (binding in bindings.values) {
+                    store.seedIfUnwritten(account, binding.bookId, now = now())
+                }
+                store.markBaseline(account, now())
+                report
+            }
         }
-        return report
     }
 
     /**
@@ -255,7 +298,7 @@ class MdSyncRunner(
         for ((work, binding) in bindings) {
             if (store.pushedRevision(account, binding.bookId) != null) continue
             store.needsSeed(account, work, MdSyncStore.SEED_NEW_BINDING, now())
-            store.markPushed(account, binding.bookId, revision = 0, now = now())
+            store.seedIfUnwritten(account, binding.bookId, now = now())
         }
     }
 
@@ -266,6 +309,7 @@ class MdSyncRunner(
         receiver: MdPositionReceiver,
         store: MdSyncStore,
         bindings: Map<String, Binding>,
+        epoch: Long,
     ): PullResult {
         var pages = 0
         var degraded = 0
@@ -282,16 +326,31 @@ class MdSyncRunner(
                 // replaying a history the server has already compacted away.
                 // Then carry on in this same pass from the new starting point,
                 // so a resynced account does not have to wait a whole run.
-                receiver.resyncRequired(account)
-                val seeded = seed(account, baseUrl, credentials, receiver, store, bindings)
+                val seeded = seed(account, baseUrl, credentials, receiver, store, bindings, epoch)
                     ?: return PullResult(more = false, degraded = degraded)
                 degraded += seeded.degraded
                 continue
             }
-            val page = MdChangesReader.page(body)
+            val page = MdChangesReader.page(body) ?: throw RemoteHttpFailure(SyncFailure.Malformed)
+            if (!page.hasMore && page.highWater < since) {
+                // The server moved to an older sequence space (a restore or a
+                // replacement instance): rebuild from its snapshot instead of
+                // keeping a cursor no future page can reach past.
+                val seeded = seed(account, baseUrl, credentials, receiver, store, bindings, epoch)
+                    ?: return PullResult(more = false, degraded = degraded)
+                degraded += seeded.degraded
+                continue
+            }
+            if (page.hasMore && page.advanceTo?.let { it > since } != true) {
+                throw RemoteHttpFailure(SyncFailure.Malformed)
+            }
+            val applied = commit(epoch) { receiver.receive(account, page) }
                 ?: return PullResult(more = false, degraded = degraded)
-            degraded += receiver.receive(account, page).degraded
-            if (!page.hasMore) return PullResult(more = false, degraded = degraded)
+            degraded += applied.degraded
+            // A `has_more` page with no advanceable seq is a stall: stopping
+            // and leaving the cursor in place is the only safe answer, and it
+            // is not "more" work the coordinator may immediately retry.
+            if (!page.continues) return PullResult(more = false, degraded = degraded)
         }
         return PullResult(more = true, degraded = degraded)
     }
@@ -312,21 +371,32 @@ class MdSyncRunner(
         store: MdSyncStore,
         bindings: Map<String, Binding>,
         serverDeviceId: String?,
-        arrived: MutableSet<String>,
-    ): Int {
-        val degraded = receiver.drain(account).degraded
+        epoch: Long,
+    ): SeedRetry {
+        val staleWorks = mutableSetOf<String>()
+        var failure: IOException? = null
+        val degraded = (commit(epoch) { receiver.drain(account) }
+            ?: return SeedRetry(0, staleWorks)).degraded
         for (seed in store.seeds(account)) {
+            if (gate != null && gate.epoch() != epoch) break
             val bookId = bindings[seed.workId]?.bookId ?: continue
             val body = try {
                 http.get(
                     LiseurSyncApi.url(baseUrl, "/v1/works/${seed.workId}/positions"),
                     credentials,
-                    expected = setOf(LiseurSyncHttp.GONE, LiseurSyncHttp.NOT_FOUND),
+                    expected = setOf(LiseurSyncHttp.NOT_FOUND),
                 )
             } catch (gone: LiseurSyncRejection) {
-                // A work the server no longer holds, or one this token cannot
-                // see: the mark is spent, there is nothing to recover.
-                store.seedHandled(account, seed.workId)
+                if (gone.error == "work not found") {
+                    forgetStaleBinding(account, seed.workId, bookId, epoch)
+                    staleWorks += seed.workId
+                } else {
+                    failure = failure ?: gone
+                }
+                continue
+            } catch (e: IOException) {
+                if (!e.serverAnswered()) throw e
+                failure = failure ?: e
                 continue
             }
             val applier = MdPositionApply(md, library, serverDeviceId)
@@ -342,40 +412,30 @@ class MdSyncRunner(
             }
             val ops = (statuses + feed(body.optJSONArray("ops"))).sortedBy { it.optLong("seq") }
             var landed = true
-            var moved = false
-            for (element in ops) {
-                val event = eventOf(account, element) ?: continue
-                when (val outcome = applier.apply(event, bookId)) {
-                    // Same as before: a finished record, including an echo or
-                    // an older op, still projects the book.
-                    MdApplyOutcome.Done -> moved = true
-                    is MdApplyOutcome.Unplaceable -> {
-                        // Terminal for this copy: nothing the head holds will
-                        // ever land here, so the mark is spent. The book did
-                        // not move: no projection, no arrived, not skipped by
-                        // push. One log line, like a staged downgrade; it is
-                        // not a staged row, so it is not counted as one.
-                        logMdPositionDowngrade(event, outcome.reason)
+            commit(epoch) { md.withTransaction {
+                for (element in ops) {
+                    val event = eventOf(account, element) ?: continue
+                    when (val outcome = applier.apply(event, bookId)) {
+                        MdApplyOutcome.Done -> Unit
+                        is MdApplyOutcome.Unplaceable -> logMdPositionDowngrade(event, outcome.reason)
+                        MdApplyOutcome.Retry -> landed = false
+                        MdApplyOutcome.DeferredStatus -> store.inTransaction { dao -> store.insert(dao, event) }
                     }
-                    MdApplyOutcome.Retry -> landed = false
                 }
-            }
-            // The shelf is projected from what is stored, and this path writes
-            // without going through the receiver's post-commit hook — a seeded
-            // book would otherwise keep showing its old fraction until it was
-            // opened.
-            if (moved) {
-                MdShelfProjection.fromStored(md, library, bookId)
-                // A place that came from the work's own head is still the
-                // account's, not this device's: saying it back would be an echo.
-                arrived += bookId
-            }
-            // A head that could not be placed leaves the mark standing: the
-            // payload is gone, and the mark is the only thing that remembers
-            // there is something to fetch again.
-            if (landed) store.seedHandled(account, seed.workId)
+                // A head that could not be placed leaves the mark standing: the
+                // payload is gone, and the mark is the only thing that remembers
+                // there is something to fetch again.
+                if (landed) {
+                    val conflict = store.pushed(account, bookId)
+                    if (conflict?.state == MdSyncPushed.STATE_CONFLICT) {
+                        val retryId = SyncOps.opIdFor("md-retry:${conflict.opId}", seed.workId, conflict.revision)
+                        store.retryConflict(account, bookId, retryId, now())
+                    }
+                    store.seedHandled(account, seed.workId)
+                }
+            } } ?: break
         }
-        return degraded
+        return SeedRetry(degraded, staleWorks, failure)
     }
 
     /**
@@ -390,35 +450,96 @@ class MdSyncRunner(
         baseUrl: String,
         credentials: RemoteCredentials,
         bindings: Map<String, Binding>,
-        skip: Set<String>,
-    ) {
+        epoch: Long,
+    ): WorkPush {
         val store = MdSyncStore(md)
         val key = deviceKey()
-        if (key.isBlank()) return
+        if (key.isBlank()) return WorkPush()
+        var more = false
+        var failure: IOException? = null
         for ((work, binding) in bindings) {
-            // Arrived this pass: the account already knows.
-            if (binding.bookId in skip) continue
+            if (gate != null && gate.epoch() != epoch) return WorkPush()
             val progress = md.progress().get(binding.bookId) ?: continue
-            if (store.pushedRevision(account, binding.bookId) == progress.updatedAt) continue
-            val op = MdPositionPush.op(
+            // A place that came from the account (or a status act's echo) is
+            // not this device's to say back.
+            if (progress.origin == MdProgress.ORIGIN_REMOTE) continue
+            val settled = store.pushed(account, binding.bookId)
+            val matching = settled?.takeIf { it.revision == progress.updatedAt }
+            if (matching?.state == MdSyncPushed.STATE_CONFIRMED || matching?.state == MdSyncPushed.STATE_CONFLICT) continue
+            val snapshot = (if (progress.chapterFraction == null) {
+                commit(epoch) { MdShelfProjection.freezeLegacyFraction(md, library, progress) }
+            } else progress) ?: continue
+            val currentOp = MdPositionPush.op(
                 md, binding.bookId, work, editionSha = binding.sha256, deviceKey = key,
+                snapshot = snapshot,
             ) ?: continue
+            val op = if (matching?.state == MdSyncPushed.STATE_RETRY) currentOp.copy(opId = matching.opId) else currentOp
             val body = JSONObject().put("ops", JSONArray().put(SyncOps.toJson(op)))
-            try {
+            val answer = try {
                 http.post(
                     LiseurSyncApi.url(baseUrl, LiseurSyncApi.OPS),
                     credentials,
                     body,
+                    expected = setOf(LiseurSyncHttp.BAD_REQUEST),
                 )
-            } catch (gone: LiseurSyncRejection) {
-                // A refusal is about this book's payload, and repeating it every
-                // run would never turn into an acceptance. The place stays
-                // stored locally; the next checkpoint names a new revision. The
-                // other books are still owed their own push.
+            } catch (refused: LiseurSyncRejection) {
+                if (refused.isStaleIdentity && (refused.workId == null || refused.workId == work) &&
+                    (refused.opId == null || refused.opId == op.opId)
+                ) {
+                    if (forgetStaleBinding(account, work, binding.bookId, epoch)) more = true
+                } else {
+                    failure = failure ?: refused
+                }
+                continue
+            } catch (e: IOException) {
+                if (!e.serverAnswered()) throw e
+                failure = failure ?: e
                 continue
             }
-            store.markPushed(account, binding.bookId, progress.updatedAt, now())
+            // Only the server's per-op answer for this exact op settles the
+            // snapshot it was built from. A lost response leaves it owed; the
+            // retry sends the same bytes, so the server calls it a duplicate.
+            when (opStatus(answer, op.opId)) {
+                "applied", "duplicate" -> commit(epoch) {
+                    store.confirmPushed(account, binding.bookId, progress.updatedAt, op.opId, now())
+                }
+                "conflict" -> {
+                    val saved = commit(epoch) { md.withTransaction {
+                        store.markConflict(account, binding.bookId, progress.updatedAt, op.opId, now())
+                        store.needsSeed(account, work, MdSyncStore.SEED_CONFLICT, now())
+                    } }
+                    if (saved != null) more = true
+                }
+                else -> failure = failure ?: RemoteHttpFailure(SyncFailure.Malformed)
+            }
         }
+        return WorkPush(more, failure)
+    }
+
+    private suspend fun forgetStaleBinding(account: String, work: String, bookId: String, epoch: Long): Boolean =
+        commit(epoch) {
+            val url = MdShelfBridge.urlFor(bookId)
+            if (identityDao.alias(url, account)?.workId != work) return@commit false
+            md.withTransaction {
+                md.sync().dropPushedBook(account, bookId)
+                MdSyncStore(md).seedHandled(account, work)
+            }
+            identityDao.deleteAliasIfStale(url, account, work)
+            true
+        } == true
+
+    /** Runs a write only while the pass's epoch still stands; null means stale. */
+    private suspend fun <T> commit(epoch: Long, block: suspend () -> T): T? =
+        if (gate == null) block() else gate.writing(epoch, block)
+
+    /** The server's verdict for [opId], or null when it did not name that op. */
+    private fun opStatus(answer: JSONObject, opId: String): String? {
+        val results = answer.optJSONArray("results") ?: return null
+        for (index in 0 until results.length()) {
+            val item = results.optJSONObject(index) ?: continue
+            if (item.optString("op_id") == opId) return item.optString("status").takeIf { it.isNotEmpty() }
+        }
+        return null
     }
 
     /** A book this pass may sync, and the digest the server knows it by. */
@@ -426,6 +547,9 @@ class MdSyncRunner(
 
     /** What [pull] read, and how many staged rows its pages downgraded. */
     private data class PullResult(val more: Boolean, val degraded: Int)
+
+    private data class SeedRetry(val degraded: Int, val staleWorks: Set<String>, val failure: IOException? = null)
+    private data class WorkPush(val more: Boolean = false, val failure: IOException? = null)
 
     /** One record of a feed array, as a staged-shaped event. */
     private fun eventOf(account: String, json: JSONObject): MdSyncEvent? {

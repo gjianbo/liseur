@@ -6,8 +6,15 @@ import java.nio.ByteOrder
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** A voice of the device's speech engine as offered: its engine name, its language, and its number within it. */
-internal data class DeviceVoice(val id: String, val language: String, val number: Int)
+/** One engine voice, numbered within its display language and possibly listed under other locales too. */
+internal data class DeviceVoice(
+    val id: String,
+    val language: String,
+    val number: Int,
+    val languageTags: Set<String> = setOf(language),
+) {
+    val languages: Set<String>? = languageTags.mapNotNull(SpeechLanguage::normalize).toSet().ifEmpty { null }
+}
 
 /** What the engine says of one of its voices. */
 internal data class EngineVoice(
@@ -37,14 +44,16 @@ internal object DeviceVoices {
 
     /**
      * The [voices] that speak without a network, so no text leaves the
-     * device, numbered within their language by name. Engines name voices
-     * with codes nobody can read, which is why they get numbers.
+     * device. Android selects by name, so locale aliases of that name share
+     * one row and one number. Use the first sorted tag as its display group.
      */
     fun offline(voices: Collection<EngineVoice>): List<DeviceVoice> = voices
         .filter { !it.needsNetwork && it.installed }
-        .groupBy { it.language }
+        .groupBy({ it.name }, { it.language })
+        .mapValues { (_, tags) -> tags.toSortedSet() }
+        .entries.groupBy { it.value.first() }
         .flatMap { (language, same) ->
-            same.map { it.name }.distinct().sorted().mapIndexed { i, name -> DeviceVoice(name, language, i + 1) }
+            same.sortedBy { it.key }.mapIndexed { i, (id, tags) -> DeviceVoice(id, language, i + 1, tags) }
         }
 
     /**
@@ -57,7 +66,9 @@ internal object DeviceVoices {
         voices.firstOrNull { it.id == stored }
             ?: voices.firstOrNull { it.id == PREFERRED[locale.language] }
             ?: voices.firstOrNull { it.id == default }
-            ?: voices.firstOrNull { Locale.forLanguageTag(it.language).language == locale.language }
+            ?: voices.firstOrNull { voice ->
+                voice.languageTags.any { Locale.forLanguageTag(it).language == locale.language }
+            }
             ?: voices.firstOrNull()
 
     /** [voices] by language, those of [locale]'s language first, then by language tag. */

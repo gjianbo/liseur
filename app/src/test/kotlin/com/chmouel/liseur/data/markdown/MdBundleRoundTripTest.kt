@@ -157,7 +157,7 @@ class MdBundleRoundTripTest {
     }
 
     @Test
-    fun `the identity is the fingerprint, so a second import adopts the first`() = runBlocking {
+    fun `a second import of the same archive adopts the first`() = runBlocking {
         val root = File(context.filesDir, "bundle-${System.nanoTime()}").apply { mkdirs() }
         val archive = File(root, "book.zip")
         MdBundleWriter.write(seeds(), archive)
@@ -173,6 +173,36 @@ class MdBundleRoundTripTest {
             md.chapters().list(first.bookId).map { it.chapterId }.sorted(),
             md.chapters().list(second.bookId).map { it.chapterId }.sorted(),
         )
+    }
+
+    @Test
+    fun `rerendering the same source imports a separate publication`() = runBlocking {
+        val original = seeds()
+        val firstZip = File(context.cacheDir, "first-edition.zip")
+        val secondZip = File(context.cacheDir, "second-edition.zip")
+        MdBundleWriter.write(original, firstZip)
+        MdBundleWriter.write(
+            original.copy(chapters = original.chapters.map { it.copy(html = it.html + "<p>New render</p>") }),
+            secondZip,
+        )
+        md.books().insert(original.book)
+        val importer = importer(md, library)
+        val first = importer.importBundle(firstZip) as MdImporter.Result.Ok
+        assertEquals("the first bundle adopts an unbound local source", original.book.bookId, first.bookId)
+        val oldBook = requireNotNull(md.books().get(first.bookId))
+        val oldChapter = md.chapters().list(first.bookId).first()
+        md.progress().upsert(MdProgress(first.bookId, oldChapter.chapterId, "h:intro", chapterFraction = 0.3))
+
+        val second = importer.importBundle(secondZip) as MdImporter.Result.Ok
+        assertTrue(first.bundleSha256 != second.bundleSha256)
+        assertTrue(first.bookId != second.bookId)
+        assertEquals(oldBook.sourceFingerprint, md.books().get(second.bookId)?.sourceFingerprint)
+        assertEquals(oldBook, md.books().get(first.bookId))
+        assertEquals(oldChapter.html, md.chapters().list(first.bookId).first().html)
+        assertTrue(File(oldBook.rootPath).isDirectory)
+        assertEquals(oldChapter.chapterId, md.progress().get(first.bookId)?.chapterId)
+        assertEquals(null, md.progress().get(second.bookId))
+        assertEquals(first.bookId, (importer.importBundle(firstZip) as MdImporter.Result.Ok).bookId)
     }
 
     @Test

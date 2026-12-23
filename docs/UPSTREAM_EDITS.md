@@ -647,12 +647,12 @@ through `MdBundleDownloadWorker` with no batch.
 |---|---|---|
 | `data/remote/RemoteCatalogRepository.kt` | constructor | `bundleAutoFetch: BundleAutoFetch? = null` |
 | | `refreshLocked()` short-circuit + walk page callback | collects `isMarkdownBundle` candidates; queues only after a completed, account-guarded success |
-| | beside `unownedBundles()` | `unheldBundles()` (the one criterion), `autoFetchBundles()`, `bundleAutoFetchSelection()`, `BUNDLE_AUTO_FETCH_MAX_BOOKS` / `BUNDLE_AUTO_FETCH_MAX_BYTES`, `carriedBundleCandidates` (switch-off / cap overflow) |
+| | beside `unownedBundles()` | `stageBundles()` durably saves candidates before the catalog cursor moves; `unheldBundles()` and `bundleAutoFetchSelection()` select what to queue, and `autoFetchBundles()` removes acknowledged candidates |
 | `data/settings/AppSettings.kt` | `AppSettings`, `Keys`, `settings`, setters, `APP_BACKUP_TYPES` | `bundle_auto_fetch` (default true), `bundle_auto_fetch_last`, `bundle_auto_fetch_account` |
 | `ui/settings/SettingsScreen.kt` | Library group after the server row | the switch and the "last automatic fetch" line |
 | `ui/settings/search/SettingsIndex.kt` | `SettingsEntries` | the `bundle_auto_fetch` entry |
 | `MainActivity.kt` | `SettingsScreen(...)` | `onSetBundleAutoFetch` |
-| `AppContainer.kt` | `remoteCatalog` construction | the `BundleAutoFetch` wiring |
+| `AppContainer.kt` | `remoteCatalog` construction | the `BundleAutoFetch` wiring, including WorkManager enqueue acknowledgement and candidates in `mdbooks.db` |
 | `res/values*/strings.xml` | nine locales | `settings_bundle_auto_fetch`, `_detail`, `_last` |
 | `ui/library/UploadDestination.kt`, `ui/library/LibraryScreen.kt` | `bookActionUploadState` / `BookActionsSheet` | B's upload fields split out so B-2 is testable without Compose |
 
@@ -751,6 +751,10 @@ calls those hooks where it already drops or carries a liseur-sync peer's state.
 | `RemoteAccountRepository.kt` | `carryPeerState`, the `occupied` sum | `+ (if (markdownPeerOccupied?.invoke(to) == true) 1 else 0)` — the main-database counts cannot see `mdbooks.db`, so the target key is asked about where both databases are visible |
 | `RemoteAccountRepository.kt` | `carryPeerState`, after `rekeyTranslationPeer` | `rekeyMarkdownPeer?.invoke(from, to)` |
 | `RemoteAccountRepository.kt` | `forgetSyncPeer`, after `forgetTranslationPeer` | `forgetMarkdownPeer?.invoke(server.accountKey)` |
+| `AppContainer.kt`, `RemoteAccountRepository.kt`, `LiseurSyncPositionSync.kt` | account construction and `run()` | the shared `AccountWriteGate`; capture the epoch before reading credentials and pass it through to Markdown positions and annotations |
+| `AppContainer.kt`, `LiseurSyncPositionSync.kt` | importer registration and Markdown sync outcome | give the importer the existing shelf digest for older publications and feed Markdown annotation I/O failures into the shared sync result |
+| `LiseurSyncPositionSync.kt` | `push()` accepted status branch | pass `markdownEpoch` into `push`, and after a locally accepted status op write its server `seq` into `md_sync_status` through `markdown?.recordLocalStatusAccepted(...)` so older remote status acts cannot overwrite it |
+| `data/db/SyncPeerState.kt` | beside `forgetPeer` | new `resetStatusAcknowledgements(peerId, bookUrls)` query used only by the Markdown pass when a lower server snapshot replaces the sequence space |
 
 **Why.** Highlights, paragraph notes and bookmarks for Markdown books sync to
 liseur-sync's annotation API (ADR-0028) over state kept in `mdbooks.db`
@@ -808,3 +812,26 @@ ids, the main annotations table is untouched and the persisted run after a
 rebuilt instance still sends nothing. `LiseurSyncAnnotationsTest`,
 `LiseurSyncPositionSyncTest` and the existing EPUB annotation suite remain
 green.
+
+### 32. Offline engine voices are deduplicated across locale aliases
+
+Android's speech engine can list the same offline voice under several locale
+aliases (for example `zh`, `zh-Hans` and `zh-Hant`). The settings sheet
+showed those as separate rows with colliding numbers.
+
+| File | Where | Change |
+|---|---|---|
+| `tts/DeviceVoices.kt` | `DeviceVoice` | carries the raw `languageTags` set and exposes normalized `languages` |
+| `tts/DeviceVoices.kt` | `offline` | group engine voices by engine name, keep all alias tags, number once within the first sorted tag |
+| `tts/DeviceVoices.kt` | `pick`, `grouped` | match locale language against any alias tag; group by the display language |
+| `tts/DeviceSpeechService.kt` | `setVoice`, `catalogue`, `voiceLabel`, `voiceName`, `deviceVoiceLabel` | use `DeviceVoice.languages`, and append the locale display name when two voices share a number and language |
+
+**Why.** The engine selects by voice name, so alias locale rows address one
+voice; listing them separately lets a reader pick a duplicate that resolves to
+the same underlying voice. Playback and settings rows should agree on one
+choice while locale matching still accepts every alias tag.
+
+**Check.** `DeviceVoicesTest.oneEngineNameProducesOneChoiceAcrossLocaleAliases`
+feeds three aliases plus a network-only alias and a second voice: one row per
+engine name, the chosen voice carries all normalized tags, and the second voice
+stays selectable.

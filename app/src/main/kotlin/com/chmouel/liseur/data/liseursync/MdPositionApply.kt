@@ -1,14 +1,18 @@
 package com.chmouel.liseur.data.liseursync
 
+import androidx.room.withTransaction
 import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.markdown.MdDatabase
+import com.chmouel.liseur.data.markdown.MdLocator
 import com.chmouel.liseur.data.markdown.MdLocatorCodec
 import com.chmouel.liseur.data.markdown.MdProgress
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdShelfProjection
 import com.chmouel.liseur.data.markdown.MdSyncEvent
+import com.chmouel.liseur.data.markdown.MdSyncStatus
 import com.chmouel.liseur.domain.ReadingStatusChoice
 import org.json.JSONObject
+import kotlin.math.floor
 
 /**
  * Why a position or status act cannot be placed in this copy of the book.
@@ -27,6 +31,9 @@ enum class MdUnplaceableReason(val wire: String) {
     /** The locator is not one this build can decode. */
     LocatorUnreadable("locator_unreadable"),
 
+    /** The reported position belongs to different bytes than the local book. */
+    EditionMismatch("edition_mismatch"),
+
     /** A retryable event stayed unapplicable past the waiting budget. */
     StuckAge("stuck_age"),
 }
@@ -41,6 +48,9 @@ sealed interface MdApplyOutcome {
 
     /** The book row is not there right now; try again on a later pass. */
     data object Retry : MdApplyOutcome
+
+    /** An outstanding local status must settle before this remote act can land. */
+    data object DeferredStatus : MdApplyOutcome
 
     /** This copy of the book cannot place the event; keep it, stop blocking. */
     data class Unplaceable(val reason: MdUnplaceableReason) : MdApplyOutcome
@@ -105,16 +115,33 @@ class MdPositionApply(
         // move `updated_at` for no reason.
         if (sender != null && deviceKey != null && sender == deviceKey) return MdApplyOutcome.Done
 
-        val locator = MdLocatorCodec.decode(
-            op.opt("locator")?.let { if (it is String) it else it.toString() },
-        ) ?: return MdApplyOutcome.Unplaceable(MdUnplaceableReason.LocatorUnreadable)
-
         // The book is the foreign key `md_progress` points at, and it lives in
         // the other database: a book deleted between the binding lookup and
         // here would make the upsert throw, which would roll back the whole
         // page and leave the cursor unable to move. Asked inside the same
         // transaction as the write, so nothing can slip in between.
-        if (md.books().get(bookId) == null) return MdApplyOutcome.Retry
+        val book = md.books().get(bookId) ?: return MdApplyOutcome.Retry
+        val edition = (op.opt("edition_sha") as? String)?.takeIf { it.isNotBlank() }
+        val localEdition = book.bundleSha256
+            ?: library.workIdentityDao().fingerprint(MdShelfBridge.urlFor(bookId))?.sha256?.takeIf { it.isNotBlank() }
+        if (edition != null && localEdition != null && !edition.equals(localEdition, ignoreCase = true)) {
+            return MdApplyOutcome.Unplaceable(MdUnplaceableReason.EditionMismatch)
+        }
+        val locator = if (op.isNull("locator")) {
+            // A sender may omit an oversized locator and keep only its whole-book
+            // fraction. Chapter order is safe to infer only for the exact edition.
+            if (edition == null || localEdition == null) null else {
+                val fraction = (op.opt("progression") as? Number)?.toDouble()
+                val chapters = md.chapters().list(bookId)
+                if (fraction == null || fraction !in 0.0..1.0 || chapters.isEmpty()) null else {
+                    val offset = fraction * chapters.size
+                    val index = floor(offset).toInt().coerceAtMost(chapters.lastIndex)
+                    MdLocator(chapters[index].ident, chapterFraction = offset - index)
+                }
+            }
+        } else {
+            MdLocatorCodec.decode(op.opt("locator")?.toString())
+        } ?: return MdApplyOutcome.Unplaceable(MdUnplaceableReason.LocatorUnreadable)
         val chapter = md.chapters().byIdent(bookId, locator.path)
             ?: return MdApplyOutcome.Unplaceable(MdUnplaceableReason.ChapterMissing)
         val current = md.progress().get(bookId)
@@ -136,6 +163,10 @@ class MdPositionApply(
                 quoteBefore = locator.quote?.before,
                 quoteHighlight = locator.quote?.highlight,
                 quoteAfter = locator.quote?.after,
+                // The place now stands as the account's, not as this device's
+                // own reading: the next push must not echo it back as news.
+                origin = MdProgress.ORIGIN_REMOTE,
+                chapterFraction = locator.chapterFraction,
             ),
         )
         return MdApplyOutcome.Done
@@ -151,9 +182,8 @@ class MdPositionApply(
      * the retry lands the same choice again, which is why this is idempotent
      * by construction rather than by bookkeeping.
      *
-     * The guard is the same one positions use: an act older than what the row
-     * already recorded is a replay, and a replay must not un-pause a book the
-     * reader has since resumed.
+     * Status acts follow server sequence, with any unsent local choice taking
+     * precedence until it is appended. Page-turn timestamps do not order acts.
      */
     private suspend fun applyStatus(event: MdSyncEvent, bookId: String): MdApplyOutcome {
         val op = runCatching { JSONObject(event.payload) }.getOrNull() ?: return MdApplyOutcome.Done
@@ -163,16 +193,27 @@ class MdPositionApply(
         val choice = ReadingStatusChoice.fromWire(raw)
             ?: return MdApplyOutcome.Unplaceable(MdUnplaceableReason.UnknownStatus)
         val sender = op.optString("device_id").takeIf { it.isNotEmpty() }
-        if (sender != null && deviceKey != null && sender == deviceKey) return MdApplyOutcome.Done
         val clientTs = SyncOps.parseTime(op.optString("client_ts")) ?: return MdApplyOutcome.Done
         if (clientTs <= 0L) return MdApplyOutcome.Done
 
-        val current = library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))
-        // No row yet is not a reason to drop a choice: "want to read" is made
-        // about books that have never been opened. Only a row that is newer
-        // means this act has already been superseded.
-        if (current != null && current.updatedAt >= clientTs) return MdApplyOutcome.Done
-        MdShelfProjection.applyStatus(library, bookId, choice, at = clientTs)
-        return MdApplyOutcome.Done
+        return md.withTransaction {
+            val sync = md.sync()
+            val applied = sync.appliedStatus(event.accountKey, event.workId)
+            if (applied?.bookId == bookId && applied.seq >= event.seq) return@withTransaction MdApplyOutcome.Done
+            val url = MdShelfBridge.urlFor(bookId)
+            val recorded = library.withTransaction shelf@{
+                if (library.bookDao().getByUrl(url) == null) return@shelf MdApplyOutcome.Retry
+                val current = library.readingProgressDao().get(url)
+                val acknowledged = library.syncPeerStateDao().get(url, event.accountKey)?.ackedStatusRevision ?: 0L
+                val localOwed = current != null && !current.statusRetired && current.statusRevision > acknowledged
+                if (sender != null && sender == deviceKey) return@shelf MdApplyOutcome.Done
+                if (localOwed) return@shelf MdApplyOutcome.DeferredStatus
+                MdShelfProjection.applyStatus(library, bookId, choice, at = clientTs)
+                MdApplyOutcome.Done
+            }
+            if (recorded != MdApplyOutcome.Done) return@withTransaction recorded
+            sync.putAppliedStatus(MdSyncStatus(event.accountKey, event.workId, bookId, event.seq))
+            MdApplyOutcome.Done
+        }
     }
 }

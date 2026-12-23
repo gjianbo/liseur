@@ -58,7 +58,7 @@ class MdPositionPushTest {
 
     private suspend fun storePosition(
         chapter: Int = 1,
-        anchor: String = "b:7:0.5",
+        anchor: String = "b:7:0.1",
         updatedAt: Long = 3_000,
         highlight: String = "the words",
     ) {
@@ -72,6 +72,7 @@ class MdPositionPushTest {
                 quoteBefore = "前",
                 quoteHighlight = highlight,
                 quoteAfter = "後",
+                chapterFraction = 0.5,
             ),
         )
     }
@@ -97,7 +98,8 @@ class MdPositionPushTest {
         assertEquals(0.375, op.progression, 1e-9)
         val locator = MdLocatorCodec.decode(op.locatorJson)!!
         assertEquals("ch1.md", locator.path)
-        assertEquals("b:7:0.5", locator.anchor)
+        assertEquals("b:7:0.1", locator.anchor)
+        assertEquals(0.5, locator.chapterFraction, 1e-9)
         assertEquals("the words", locator.quote?.highlight)
     }
 

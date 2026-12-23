@@ -77,9 +77,8 @@ object MdLocatorCodec {
      * beside the passage go first, then the passage shortens, then the CSS
      * selector goes. What must survive is `path` — without it the other device
      * cannot tell which chapter — and `anchor`, which is what actually opens the
-     * book in the right place. If even that does not fit, the position is not
-     * sent: a truncated path would land the reader in a different chapter, which
-     * is worse than not moving them at all.
+     * book in the right place. If even that does not fit, the caller can send
+     * just the whole-book fraction for devices holding the exact same edition.
      */
     fun encode(locator: MdLocator, maxBytes: Int = MAX_BYTES): String? {
         if (locator.path.isBlank()) return null
@@ -147,11 +146,22 @@ object MdLocatorCodec {
         return ((chapterIndex.coerceAtLeast(0) + inside) / chapterCount).coerceIn(0.0, 1.0)
     }
 
+    /**
+     * The chapter fraction of a stored position, including rows saved before
+     * the explicit fraction existed and an old anchor carried a block offset.
+     */
+    fun legacyChapterFraction(progress: MdProgress): Double {
+        progress.chapterFraction?.let { return it }
+        val parts = (progress.anchor ?: return 0.0).split(':')
+        if (parts.size != 3 || parts[0] != "b") return 0.0
+        return parts[2].toDoubleOrNull()?.coerceIn(0.0, 1.0) ?: 0.0
+    }
+
     /** A stored position, said as a locator, once its chapter's path is known. */
     fun of(progress: MdProgress, path: String): MdLocator = MdLocator(
         path = path,
         anchor = progress.anchor,
-        chapterFraction = progress.fractionFromAnchor(),
+        chapterFraction = legacyChapterFraction(progress),
         selector = progress.selector,
         quote = progress.anchorRef().let { ref ->
             if (!ref.hasQuote) null else MdLocatorQuote(
@@ -161,19 +171,6 @@ object MdLocatorCodec {
             )
         },
     )
-
-    /**
-     * How far into its chapter a position is.
-     *
-     * The stored anchor is `b:<block>:<fraction>` and the number after the second
-     * colon is the only per-chapter progress recorded; an anchor that is not a
-     * block (a heading, a selection) says nothing about it and starts the chapter.
-     */
-    private fun MdProgress.fractionFromAnchor(): Double {
-        val parts = (anchor ?: return 0.0).split(':')
-        if (parts.size != 3 || parts[0] != "b") return 0.0
-        return parts[2].toDoubleOrNull()?.coerceIn(0.0, 1.0) ?: 0.0
-    }
 
     /**
      * The same position with less and less in it.

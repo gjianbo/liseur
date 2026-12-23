@@ -24,6 +24,28 @@ import com.chmouel.liseur.domain.readingStatusFor
 internal object MdShelfProjection {
 
     /**
+     * Upgraded checkpoints may recover their fraction from the matching shelf
+     * revision. Freeze that value before the first upload so changes to the
+     * shelf cannot alter the payload of a retry.
+     */
+    suspend fun freezeLegacyFraction(md: MdDatabase, library: LiseurDatabase, snapshot: MdProgress): MdProgress? {
+        val shelf = library.readingProgressDao().get(MdShelfBridge.urlFor(snapshot.bookId))
+        return md.withTransaction {
+            val current = md.progress().get(snapshot.bookId)?.takeIf { it.updatedAt == snapshot.updatedAt }
+                ?: return@withTransaction null
+            if (current.chapterFraction != null) return@withTransaction current
+            val chapters = md.chapters().list(current.bookId)
+            val index = chapters.indexOfFirst { it.chapterId == current.chapterId }
+            if (index < 0) return@withTransaction null
+            val fraction = shelf?.totalProgression
+                ?.takeIf { shelf.readAt == current.updatedAt && it in 0.0..1.0 }
+                ?.let { (it * chapters.size - index).coerceIn(0.0, 1.0) }
+                ?: MdLocatorCodec.legacyChapterFraction(current)
+            current.copy(chapterFraction = fraction).also { md.progress().upsert(it) }
+        }
+    }
+
+    /**
      * Projects [progression] for [bookId] as of [at].
      *
      * [progression] is the whole-book fraction, not the chapter's: the shelf
@@ -35,6 +57,7 @@ internal object MdShelfProjection {
         bookId: String,
         progression: Double,
         at: Long,
+        onlyIfNewer: Boolean = false,
     ) {
         library.withTransaction {
             val url = MdShelfBridge.urlFor(bookId)
@@ -42,12 +65,13 @@ internal object MdShelfProjection {
             val book = bookDao.getByUrl(url) ?: return@withTransaction
             val progressDao = library.readingProgressDao()
             val current = progressDao.get(url)
+            if (onlyIfNewer && current?.readAt?.let { it >= at } == true) return@withTransaction
             val override = FinishedOverride.fromStored(current?.finishedOverride)
             val status = readingStatusFor(progression, override)
             progressDao.upsert(
                 (current ?: ReadingProgress(url, "{}", null, updatedAt = at)).copy(
                     totalProgression = progression,
-                    updatedAt = at,
+                    updatedAt = maxOf(current?.updatedAt ?: at, at),
                     readAt = at,
                     // A remote position can be behind the local one — the reader
                     // turned back — and the furthest a book was ever read is not
@@ -93,22 +117,23 @@ internal object MdShelfProjection {
             val current = progressDao.get(url)
                 ?: ReadingProgress(url, "{}", null, updatedAt = at)
             val override = choice.override
+            val status = readingStatusFor(current.totalProgression, override)
             progressDao.upsert(
                 current.copy(
                     // The column is the enum's ordinal — see
                     // `FinishedOverride.fromStored`, which reads it back the
                     // same way.
                     finishedOverride = override.ordinal,
-                    updatedAt = at,
+                    status = status.wireName,
+                    updatedAt = maxOf(current.updatedAt, at),
                 ),
             )
             // No "only when nothing overrides it" clause here, unlike the
             // projection: this *is* the override, and an explicit "read" is
             // exactly the case the stamp exists for.
-            if (!book.finished &&
-                readingStatusFor(current.totalProgression, override) == ReadingStatus.FINISHED
-            ) {
-                bookDao.setFinishedAt(url, at)
+            when {
+                !book.finished && status == ReadingStatus.FINISHED -> bookDao.setFinishedAt(url, at)
+                book.finished && status != ReadingStatus.FINISHED -> bookDao.setFinishedAt(url, null)
             }
         }
     }
@@ -122,8 +147,16 @@ internal object MdShelfProjection {
      * as often as a retry needs. A book with no stored position is left alone —
      * there is nothing to say about it.
      */
-    suspend fun fromStored(md: MdDatabase, library: LiseurDatabase, bookId: String) {
+    suspend fun fromStored(md: MdDatabase, library: LiseurDatabase, bookId: String, remoteOnly: Boolean = false) {
         val progress = md.progress().get(bookId) ?: return
+        if (remoteOnly && progress.origin != MdProgress.ORIGIN_REMOTE) return
+        if (remoteOnly || progress.chapterFraction == null) {
+            val projected = library.readingProgressDao().get(MdShelfBridge.urlFor(bookId))
+            if (remoteOnly && projected?.readAt?.let { it >= progress.updatedAt } == true) return
+            if (progress.chapterFraction == null &&
+                projected?.readAt == progress.updatedAt && projected?.totalProgression != null
+            ) return
+        }
         val chapters = md.chapters().list(bookId)
         if (chapters.isEmpty()) return
         val index = chapters.indexOfFirst { it.chapterId == progress.chapterId }
@@ -134,6 +167,7 @@ internal object MdShelfProjection {
             bookId = bookId,
             progression = MdLocatorCodec.progression(locator, index, chapters.size),
             at = progress.updatedAt,
+            onlyIfNewer = remoteOnly,
         )
     }
 }

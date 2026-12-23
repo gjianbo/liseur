@@ -86,6 +86,34 @@ class RemoteBundleAutoFetchTest {
     }
 
     @Test
+    fun `candidates are persisted before the cursor and removed entries are dropped`() = runTest {
+        connect()
+        val first = bundle("bundle-kept", sha = "aa11")
+        val removed = bundle("bundle-removed", sha = "bb22")
+        val catalog = CountingCatalog(changes = CatalogChanges("c1", false, listOf(first, removed), emptyList()))
+        var enabled = false
+        var saved = emptyList<RemoteBook>()
+        val queued = mutableListOf<String>()
+        val autoFetch = BundleAutoFetch(
+            enabled = { enabled },
+            enqueue = { id, _, _ -> queued += id },
+            loadCandidates = { saved },
+            saveCandidates = { _, candidates ->
+                if (!enabled) assertEquals(null, db.remoteServerDao().get()!!.catalogCursor)
+                saved = candidates
+            },
+        )
+        assertTrue(repository(catalog, autoFetch).refresh().completed)
+        assertEquals("c1", db.remoteServerDao().get()!!.catalogCursor)
+
+        catalog.changes = CatalogChanges("c2", false, emptyList(), listOf(removed.remoteId))
+        enabled = true
+        assertTrue(repository(catalog, autoFetch).refresh().completed)
+        assertEquals(listOf(first.remoteId), queued)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
     fun `a full walk reads the catalog once and queues the bundle it saw`() = runTest {
         connect(ServerKind.LISEUR_SYNC)
         val bundle = bundle("bundle-1", sha = "aa11", size = 1024)
@@ -304,10 +332,13 @@ class RemoteBundleAutoFetchTest {
         val catalog = CountingCatalog(changes = CatalogChanges("c1", false, listOf(bundle), emptyList()))
         var enabled = false
         val capture = QueueCapture()
+        var saved: List<RemoteBook> = emptyList()
         val autoFetch = BundleAutoFetch(
             enabled = { enabled },
             enqueue = { bookId, accountKey, sha256 -> capture.queued += Queued(bookId, accountKey, sha256) },
             record = { _, queued -> capture.records += queued },
+            loadCandidates = { saved },
+            saveCandidates = { _, candidates -> saved = candidates },
         )
         val repo = repository(catalog, autoFetch)
 
@@ -428,7 +459,7 @@ class RemoteBundleAutoFetchTest {
         repository(CountingCatalog(pages = listOf(listOf(bundle))), autoFetch).refresh()
 
         val workManager = WorkManager.getInstance(context)
-        assertEquals(1, workManager.getWorkInfosForUniqueWork("md-bundle-bundle-a7").get().size)
+        assertEquals(1, workManager.getWorkInfosForUniqueWork("md-bundle-${db.remoteServerDao().get()!!.accountKey}-bundle-a7").get().size)
 
         val store = BulkDownloadStore(context)
         val downloads = BookDownloadRepository(
@@ -443,7 +474,7 @@ class RemoteBundleAutoFetchTest {
             bundles = listOf(BulkBundle("bundle-a7", "aa11", 1024)),
         )
 
-        assertEquals(1, workManager.getWorkInfosForUniqueWork("md-bundle-bundle-a7").get().size)
+        assertEquals(1, workManager.getWorkInfosForUniqueWork("md-bundle-${db.remoteServerDao().get()!!.accountKey}-bundle-a7").get().size)
         val batch = store.current()
         if (batch != null) {
             val tagged = workManager.getWorkInfosByTag(BookDownloadRepository.batchTag(batch.id)).get().size
@@ -489,7 +520,7 @@ class RemoteBundleAutoFetchTest {
         )
         repository(CountingCatalog(pages = listOf(listOf(bundle))), autoFetch).refresh()
 
-        assertEquals(1, workManager.getWorkInfosForUniqueWork("md-bundle-bundle-a7b").get().size)
+        assertEquals(1, workManager.getWorkInfosForUniqueWork("md-bundle-${db.remoteServerDao().get()!!.accountKey}-bundle-a7b").get().size)
         assertEquals(batch.total, workManager.getWorkInfosByTag(BookDownloadRepository.batchTag(batch.id)).get().size)
     }
 
@@ -500,11 +531,14 @@ class RemoteBundleAutoFetchTest {
     private class QueueCapture {
         val queued = mutableListOf<Queued>()
         val records = mutableListOf<Int>()
+        var saved: List<RemoteBook> = emptyList()
 
         fun autoFetch(enabled: Boolean = true) = BundleAutoFetch(
             enabled = { enabled },
             enqueue = { bookId, accountKey, sha256 -> queued += Queued(bookId, accountKey, sha256) },
             record = { _, queued -> records += queued },
+            loadCandidates = { saved },
+            saveCandidates = { _, candidates -> saved = candidates },
         )
     }
 

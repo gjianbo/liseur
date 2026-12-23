@@ -499,7 +499,7 @@ internal fun MdReaderScreen(
                     web.load(current.currentChapterId, html, current.assetDir, current.theme, current.typography,
                         current.marks, current.anchoredMarks, current.jumpToText, current.jumpAnchor, auto,
                         current.jumpRef, current.jumpOccurrence, current.imageDim, current.spokenRef,
-                        current.jumpExact)
+                        current.jumpExact, current.resumeChapterFraction)
                     loaded = current.pageKey
                     web.setAutoScroll(auto)
                 }

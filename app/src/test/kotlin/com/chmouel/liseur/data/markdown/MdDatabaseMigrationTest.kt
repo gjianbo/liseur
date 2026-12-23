@@ -178,6 +178,43 @@ class MdDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun `position confirmations survive the upgrade and old cursors owe a rebuild`() {
+        helper.createDatabase(TEST_DB, 9).use { old ->
+            book(old)
+            old.execSQL("INSERT INTO md_progress (book_id, chapter_id, updated_at) VALUES ('b1', 'c1', 3000)")
+            old.execSQL("INSERT INTO md_sync_pushed VALUES ('acct', 'b1', 3000, 4000), ('acct', 'b2', 0, 4000)")
+            old.execSQL("INSERT INTO md_sync_cursor VALUES ('acct', 'positions', 5, 4000)")
+        }
+
+        helper.runMigrationsAndValidate(TEST_DB, 12, true, *MdDatabase.MIGRATIONS).use { db ->
+            db.query("SELECT origin, chapter_fraction FROM md_progress WHERE book_id = 'b1'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(MdProgress.ORIGIN_PAGE_TURN, it.getString(0))
+                assertTrue(it.isNull(1))
+            }
+            db.query("SELECT revision, state FROM md_sync_pushed ORDER BY book_id").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(3000L, it.getLong(0))
+                assertEquals("confirmed", it.getString(1))
+                assertTrue(it.moveToNext())
+                assertEquals("seeded", it.getString(1))
+            }
+            db.query("SELECT COUNT(*) FROM md_sync_baseline WHERE account_key = 'acct'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+            db.query("SELECT requested_at FROM md_catalog_rescan WHERE account_key = 'acct'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0L, it.getLong(0))
+            }
+            db.query("SELECT COUNT(*) FROM md_sync_status").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+        }
+    }
+
     private companion object {
         const val TEST_DB = "mdbooks-migration-test.db"
     }

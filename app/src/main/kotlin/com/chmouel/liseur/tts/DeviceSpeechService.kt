@@ -119,10 +119,10 @@ internal class DeviceSpeechService(
     /** Saves [voice], also as the one for its language, or the one being read when the engine does not say. */
     suspend fun setVoice(voice: String) {
         val before = settings.settings.first()
-        val language = listed.value?.firstOrNull { it.id == voice }?.let(::languagesOf)
+        val languages = listed.value?.firstOrNull { it.id == voice }?.languages
         val scope = scope()
         val remembered = scope != null &&
-            remember(scope, VoiceResolver.settingsLanguage(language, control.sessionLanguage(this)), voice)
+            remember(scope, VoiceResolver.settingsLanguage(languages, control.sessionLanguage(this)), voice)
         if (!remembered) settings.setDeviceVoice(voice)
         if (settings.settings.first() != before) control.switchVoice()
     }
@@ -134,7 +134,7 @@ internal class DeviceSpeechService(
         val scope = scope() ?: return null
         return VoiceCatalogue(
             scope = scope,
-            voices = voices.map { CatalogueVoice(it.id, languagesOf(it)) },
+            voices = voices.map { CatalogueVoice(it.id, it.languages) },
             default = defaultVoice.value,
             global = s.deviceVoice,
             defaults = DeviceVoices.preferred(voices),
@@ -155,23 +155,26 @@ internal class DeviceSpeechService(
     override fun voiceLabel(voice: String): String {
         val listed by listed.collectAsStateWithLifecycle()
         LaunchedEffect(Unit) { if (listed == null) voices() }
-        return listed?.firstOrNull { it.id == voice }?.let { deviceVoiceLabel(it) } ?: voice
+        val voices = listed.orEmpty()
+        return voices.firstOrNull { it.id == voice }?.let { deviceVoiceLabel(it, voices) } ?: voice
     }
 
     /** The voice reading: the saved one, else the one last used, else the one a session would pick. */
     @Composable
-    private fun current(): DeviceVoice? {
+    private fun current(listing: List<DeviceVoice>?): DeviceVoice? {
         val stored by voice.collectAsStateWithLifecycle("")
         val used by used.collectAsStateWithLifecycle()
-        val listed by listed.collectAsStateWithLifecycle()
         val default by defaultVoice.collectAsStateWithLifecycle()
         val locale = LocalConfiguration.current.locales[0]
-        LaunchedEffect(Unit) { if (listed == null) voices() }
-        return DeviceVoices.pick(listed.orEmpty(), stored.ifBlank { used }, default, locale)
+        LaunchedEffect(Unit) { if (listing == null) voices() }
+        return DeviceVoices.pick(listing.orEmpty(), stored.ifBlank { used }, default, locale)
     }
 
     @Composable
-    override fun voiceName(): String = current()?.let { deviceVoiceLabel(it) }.orEmpty()
+    override fun voiceName(): String {
+        val voices by listed.collectAsStateWithLifecycle()
+        return current(voices)?.let { deviceVoiceLabel(it, voices.orEmpty()) }.orEmpty()
+    }
 
     @Composable
     override fun SettingsRows(feature: SpeechReadAloud, onManageServices: () -> Unit) = DeviceRows(feature, this)
@@ -181,8 +184,17 @@ internal fun deviceSpeechConfigured(voices: Result<List<DeviceVoice>>): Boolean 
     voices.getOrNull()?.isNotEmpty() == true
 
 @Composable
-private fun deviceVoiceLabel(voice: DeviceVoice): String =
-    stringResource(R.string.read_aloud_settings_device_voice_number, voice.number)
+private fun deviceVoiceLabel(voice: DeviceVoice, voices: List<DeviceVoice>): String {
+    val name = stringResource(R.string.read_aloud_settings_device_voice_number, voice.number)
+    val primaries = voice.languages.orEmpty().map(SpeechLanguage::primary)
+    val sharesNumber = voices.any { other ->
+        other.id != voice.id && other.number == voice.number &&
+            other.languages.orEmpty().any { SpeechLanguage.primary(it) in primaries }
+    }
+    if (!sharesNumber) return name
+    val locale = LocalConfiguration.current.locales[0]
+    return "$name · ${Locale.forLanguageTag(voice.language).getDisplayName(locale)}"
+}
 
 private sealed interface DeviceListing {
     data object Loading : DeviceListing
@@ -238,7 +250,7 @@ private fun DeviceRows(feature: SpeechReadAloud, service: DeviceSpeechService) {
                     DeviceVoices.grouped(l.voices, locale).forEach { (language, voices) ->
                         LanguageHeader(language, locale)
                         voices.forEach { voice ->
-                            val label = deviceVoiceLabel(voice)
+                            val label = deviceVoiceLabel(voice, l.voices)
                             VoiceChoiceRow(
                                 label = label,
                                 previewName = label,
@@ -443,6 +455,3 @@ private class DeviceTts(private val context: Context) {
         const val IDLE_MILLIS = 60_000L
     }
 }
-
-/** What the engine says [voice] speaks, normalized; null when its tag is not a language. */
-private fun languagesOf(voice: DeviceVoice): Set<String>? = SpeechLanguage.normalize(voice.language)?.let(::setOf)

@@ -10,6 +10,15 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.withTransaction
 
+/** Last applied status act of one account's work, ordered by the server. */
+@Entity(tableName = "md_sync_status", primaryKeys = ["account_key", "work_id"])
+data class MdSyncStatus(
+    @ColumnInfo(name = "account_key") val accountKey: String,
+    @ColumnInfo(name = "work_id") val workId: String,
+    @ColumnInfo(name = "book_id") val bookId: String,
+    val seq: Long,
+)
+
 /**
  * What this device still owes the account's Markdown sync: where it got to, and
  * which events it has not applied yet.
@@ -92,12 +101,18 @@ data class MdSyncEvent(
 }
 
 /**
- * The last revision of a book this device sent out.
+ * What this device last settled with the server for one book.
  *
  * A push is idempotent — the op id is derived from the revision — so this is
  * not correctness, it is not asking the server to compare a payload it has
  * already accepted on every run. It also answers "is anything owed?" without a
  * request, which is what lets a quiet run cost nothing.
+ *
+ * [state] keeps three answers apart that used to share one shape:
+ * [STATE_CONFIRMED] means the server answered `applied` or `duplicate` for
+ * [opId]; [STATE_SEEDED] is the baseline marker planted for a book the snapshot
+ * already described, which confirms nothing; [STATE_CONFLICT] is the server
+ * refusing this exact op, which must not be retried byte for byte.
  */
 @Entity(tableName = "md_sync_pushed", primaryKeys = ["account_key", "book_id"])
 data class MdSyncPushed(
@@ -106,6 +121,29 @@ data class MdSyncPushed(
     /** The `updated_at` of the `md_progress` row that was sent. */
     val revision: Long,
     @ColumnInfo(name = "pushed_at") val pushedAt: Long,
+    /** The `op_id` the server answered for, empty for a seeded or migrated row. */
+    @ColumnInfo(name = "op_id") val opId: String = "",
+    val state: String = STATE_CONFIRMED,
+) {
+    companion object {
+        const val STATE_CONFIRMED = "confirmed"
+        const val STATE_SEEDED = "seeded"
+        const val STATE_CONFLICT = "conflict"
+        const val STATE_RETRY = "retry"
+    }
+}
+
+/**
+ * An account whose Markdown progress baseline has been rebuilt.
+ *
+ * Written only after a `/v1/heads` snapshot was applied successfully. An
+ * account with a cursor but no row here predates the rebuild upgrade and is
+ * owed one full baseline read before its cursor is trusted again.
+ */
+@Entity(tableName = "md_sync_baseline", primaryKeys = ["account_key"])
+data class MdSyncBaseline(
+    @ColumnInfo(name = "account_key") val accountKey: String,
+    @ColumnInfo(name = "rebuilt_at") val rebuiltAt: Long,
 )
 
 /**
@@ -121,5 +159,28 @@ data class MdSyncSeed(
     @ColumnInfo(name = "account_key") val accountKey: String,
     @ColumnInfo(name = "work_id") val workId: String,
     val reason: String,
+    @ColumnInfo(name = "requested_at") val requestedAt: Long,
+)
+
+
+/**
+ * A Markdown bundle a catalog refresh saw but has not yet handed to a
+ * downloader that accepted it. Account-scoped, written in the same step as
+ * the candidates are reconciled so a process death between refresh and
+ * enqueue does not forget them.
+ */
+@Entity(tableName = "md_download_candidate", primaryKeys = ["account_key", "remote_id"])
+data class MdDownloadCandidate(
+    @ColumnInfo(name = "account_key") val accountKey: String,
+    @ColumnInfo(name = "remote_id") val remoteId: String,
+    val sha256: String?,
+    @ColumnInfo(name = "size_bytes") val sizeBytes: Long?,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+)
+
+/** A positive [requestedAt] records a completed catalog walk; zero is the legacy rescan marker. */
+@Entity(tableName = "md_catalog_rescan", primaryKeys = ["account_key"])
+data class MdCatalogRescan(
+    @ColumnInfo(name = "account_key") val accountKey: String,
     @ColumnInfo(name = "requested_at") val requestedAt: Long,
 )

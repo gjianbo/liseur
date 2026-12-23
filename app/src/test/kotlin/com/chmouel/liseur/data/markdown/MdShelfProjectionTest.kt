@@ -103,7 +103,7 @@ class MdShelfProjectionTest {
     @Test
     fun `whatever is stored projects to the same fraction the reader uses`() = runBlocking {
         md.progress().upsert(
-            MdProgress("b1", "c_2", "b:3:0.5", updatedAt = 7_000),
+            MdProgress("b1", "c_2", "b:3:0.2", updatedAt = 7_000, chapterFraction = 0.5),
         )
 
         MdShelfProjection.fromStored(md, db, "b1")
@@ -148,6 +148,9 @@ class MdShelfProjectionTest {
 
         assertEquals(FinishedOverride.FINISHED.ordinal, db.readingProgressDao().get(url)!!.finishedOverride)
         assertEquals(6_000L, db.bookDao().getByUrl(url)!!.finishedAt)
+
+        MdShelfProjection.applyStatus(db, "b1", ReadingStatusChoice.PAUSED, at = 7_000)
+        assertEquals(null, db.bookDao().getByUrl(url)!!.finishedAt)
     }
 
     @Test

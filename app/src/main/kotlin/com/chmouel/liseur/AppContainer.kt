@@ -1,10 +1,15 @@
 package com.chmouel.liseur
 
 import android.content.Context
+import com.chmouel.liseur.data.markdown.MdBundle
+import com.chmouel.liseur.data.markdown.MdCatalogRescan
+import com.chmouel.liseur.data.markdown.MdDownloadCandidate
+import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdShelfProjection
 import android.util.Log
 import androidx.room.Room
 import androidx.room.withTransaction
+import androidx.work.await
 import com.chmouel.liseur.companion.CompanionDatabase
 import com.chmouel.liseur.companion.CompanionStore
 import com.chmouel.liseur.data.AndroidNetworkAvailability
@@ -47,9 +52,11 @@ import com.chmouel.liseur.data.liseursync.LiseurSyncSettings
 import com.chmouel.liseur.data.liseursync.LiseurSyncSnapshots
 import com.chmouel.liseur.data.liseursync.LiseurSyncTranslations
 import com.chmouel.liseur.data.liseursync.LiseurSyncUploadClient
+import com.chmouel.liseur.data.liseursync.MdBundleDownloadWorker
 import com.chmouel.liseur.data.liseursync.RemoteStatsCache
 import com.chmouel.liseur.data.liseursync.RemoteStatsRefresh
 import com.chmouel.liseur.data.liseursync.WorkResolver
+import com.chmouel.liseur.data.remote.AccountWriteGate
 import com.chmouel.liseur.data.remote.AndroidLocalNetworkAccess
 import com.chmouel.liseur.data.remote.BookUploadRepository
 import com.chmouel.liseur.data.remote.BrowseCatalogRepository
@@ -61,6 +68,7 @@ import com.chmouel.liseur.data.remote.LiveRefresh
 import com.chmouel.liseur.data.remote.LiveTopic
 import com.chmouel.liseur.data.remote.LocalNetworkGuardedSync
 import com.chmouel.liseur.data.remote.RemoteAccountRepository
+import com.chmouel.liseur.data.remote.RemoteBook
 import com.chmouel.liseur.data.remote.RemoteCatalogRepository
 import com.chmouel.liseur.data.remote.RemoteRouter
 import com.chmouel.liseur.data.remote.RoutedPositionSync
@@ -195,8 +203,8 @@ class AppContainer(
         val exists = context.getDatabasePath(com.chmouel.liseur.data.markdown.MdDatabase.NAME).exists()
         if (exists) com.chmouel.liseur.data.markdown.MdSyncStore(mdDatabase) else null
     }
-    val mdShelfBridge: com.chmouel.liseur.data.markdown.MdShelfBridge by lazy {
-        com.chmouel.liseur.data.markdown.MdShelfBridge(database.bookDao())
+    val mdShelfBridge: MdShelfBridge by lazy {
+        MdShelfBridge(database.bookDao())
     }
     /** Writes a Markdown book as a publication, so the narration can read it (ADR 86). */
     internal val mdPublication: com.chmouel.liseur.data.markdown.MdPublication by lazy {
@@ -204,7 +212,9 @@ class AppContainer(
     }
 
     val mdImporter: MdImporter by lazy {
-        MdImporter(context, database.bookDao(), mdDatabase)
+        MdImporter(context, database.bookDao(), mdDatabase) { bookId ->
+            database.workIdentityDao().fingerprint(MdShelfBridge.urlFor(bookId))?.sha256
+        }
     }
     val mdLinkDownloader: MdLinkDownloader by lazy {
         MdLinkDownloader(context.cacheDir)
@@ -224,7 +234,7 @@ class AppContainer(
             // trigger (docs/UPSTREAM_EDITS.md §29).
             deviceKey = { deviceIdentity.current().id },
             onLocalChanged = { bookId ->
-                requestBookSync(com.chmouel.liseur.data.markdown.MdShelfBridge.urlFor(bookId))
+                requestBookSync(MdShelfBridge.urlFor(bookId))
             },
             currentAccount = { markdownAnnotationAccount() },
         )
@@ -805,6 +815,9 @@ class AppContainer(
 
     private val librarySyncSwitchCoordinator = LibrarySyncSwitchCoordinator()
 
+    /** Shared by account switches and the Markdown pass's commits. */
+    val accountWriteGate = AccountWriteGate()
+
     val remoteAccount =
         RemoteAccountRepository(
             furthestDao = database.furthestPositionDao(),
@@ -874,6 +887,7 @@ class AppContainer(
             inTransaction = { work -> bookRemoval.together(work) },
             beforeMainServerChange = { librarySync.deactivate() },
             switchCoordinator = librarySyncSwitchCoordinator,
+            accountGate = accountWriteGate,
         )
 
     val bookDownloads =
@@ -1060,8 +1074,11 @@ class AppContainer(
                     identityDao = database.workIdentityDao(),
                     deviceKey = { deviceIdentity.current().id },
                     http = liseurSyncHttp,
+                    gate = accountWriteGate,
                 ),
+                gate = accountWriteGate,
             ),
+            accountGate = accountWriteGate,
             translations = liseurSyncTranslations,
             evaluations = com.chmouel.liseur.data.liseursync.LiseurSyncEvaluations(
                 database.remoteServerDao(), database.workIdentityDao(), database.bookDao(), database.bookEvaluationDao(),
@@ -1509,16 +1526,66 @@ class AppContainer(
             metadataDao = database.bookMetadataDao(),
             identityDao = database.workIdentityDao(),
             fingerprintOf = { bookFingerprints.of(it) },
+            accountGate = accountWriteGate,
             // FORK(gjianbo/liseur): a catalog refresh fetches the Markdown
             // bundles the server lists and this device does not hold; see
             // docs/UPSTREAM_EDITS.md.
             bundleAutoFetch = BundleAutoFetch(
                 enabled = { appSettings.current().bundleAutoFetch },
                 enqueue = { bookId, accountKey, sha256 ->
-                    com.chmouel.liseur.data.liseursync.MdBundleDownloadWorker
+                    MdBundleDownloadWorker
                         .enqueue(context, bookId, accountKey, sha256)
                 },
                 record = { accountKey, queued -> appSettings.setLastBundleAutoFetchCount(accountKey, queued) },
+                enqueueAcked = { bookId, accountKey, sha256 ->
+                    try {
+                        MdBundleDownloadWorker
+                            .enqueue(context, bookId, accountKey, sha256).await()
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("LiseurRefresh", "Could not enqueue Markdown download", e)
+                        false
+                    }
+                },
+                loadCandidates = { accountKey ->
+                    mdDatabase.sync().candidates(accountKey).map { row ->
+                        RemoteBook(
+                            remoteId = row.remoteId,
+                            title = "",
+                            author = null,
+                            coverHref = null,
+                            downloadHref = null,
+                            sizeBytes = row.sizeBytes,
+                            sha256 = row.sha256,
+                            mediaType = MdBundle.MEDIA_TYPE,
+                        )
+                    }
+                },
+                saveCandidates = { accountKey, candidates ->
+                    val dao = mdDatabase.sync()
+                    mdDatabase.withTransaction {
+                        dao.dropCandidates(accountKey)
+                        dao.putCandidates(
+                            candidates.map { book ->
+                                MdDownloadCandidate(
+                                    accountKey = accountKey,
+                                    remoteId = book.remoteId,
+                                    sha256 = book.sha256,
+                                    sizeBytes = book.sizeBytes,
+                                    updatedAt = System.currentTimeMillis(),
+                                )
+                            },
+                        )
+                    }
+                },
+                rescanOwed = { accountKey -> !mdDatabase.sync().catalogRescanCompleted(accountKey) },
+                clearRescan = { accountKey ->
+                    mdDatabase.sync().putRescan(
+                            MdCatalogRescan(accountKey, System.currentTimeMillis()),
+                    )
+                },
             ),
         )
 
@@ -1572,7 +1639,7 @@ class AppContainer(
             // FORK(gjianbo/liseur): a Markdown bundle is fetched and imported
             // by its own worker; see docs/UPSTREAM_EDITS.md.
             bundleDownload = { bookId, accountKey, sha256 ->
-                com.chmouel.liseur.data.liseursync.MdBundleDownloadWorker
+                MdBundleDownloadWorker
                     .enqueue(context, bookId, accountKey, sha256)
             },
         )

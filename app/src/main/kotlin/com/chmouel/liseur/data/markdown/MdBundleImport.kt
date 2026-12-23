@@ -16,22 +16,38 @@ private const val MAX_SOURCE_BYTES = 1024L * 1024
 internal class MdBundleImport(
     private val mDb: MdDatabase,
     private val mBridge: MdShelfBridge,
+    private val knownBundleSha: suspend (String) -> String?,
 ) {
     suspend fun store(
         staging: File,
         manifest: BundleManifest,
         archivedBookId: String?,
         reservedIds: Set<String>,
+        bundleSha: String?,
         onCommitted: () -> Unit,
     ): MdImporter.Result.Ok {
         val sourceDir = File(staging, MdBundle.SOURCE_DIR)
         val sourceRoot = bookRootOf(sourceDir) ?: error("The bundle has no source tree")
-        val fingerprintMatch = findFingerprintMatch(manifest, reservedIds)
+        val books = mDb.books().list()
+        val sourceMatches = books.filter {
+            manifest.fingerprint.isNotBlank() && it.sourceFingerprint == manifest.fingerprint && it.bookId !in reservedIds
+        }
         val bookId = if (archivedBookId == null) {
-            fingerprintMatch?.bookId ?: sha256(manifest.fingerprint.ifBlank { manifest.title + "|" + manifest.author })
-                .take(16)
+            requireNotNull(bundleSha)
+            val exact = books.firstOrNull { it.bundleSha256 == bundleSha }
+                ?: sourceMatches.firstOrNull { knownBundleSha(it.bookId).equals(bundleSha, ignoreCase = true) }
+            if (exact != null) {
+                mBridge.register(exact)
+                return MdImporter.Result.Ok(exact.bookId, exact.chapterCount, alreadyPresent = true, bundleSha256 = bundleSha)
+            }
+            // Only an unbound, manually imported copy may adopt a new bundle
+            // by source tree. An already published edition keeps its book ID.
+            val local = sourceMatches.singleOrNull()?.takeIf {
+                it.source != MdSource.SERVER.name && it.bundleSha256 == null && knownBundleSha(it.bookId).isNullOrBlank()
+            }
+            local?.bookId ?: sha256("bundle:$bundleSha").take(16)
         } else {
-            val local = mDb.books().get(archivedBookId) ?: fingerprintMatch
+            val local = mDb.books().get(archivedBookId) ?: sourceMatches.singleOrNull()
             if (local != null) return matchExisting(local, archivedBookId, manifest)
             archivedBookId
         }
@@ -56,6 +72,7 @@ internal class MdBundleImport(
             chapterCount = chapters.size,
             importedAt = existing?.importedAt ?: System.currentTimeMillis(),
             sourceFingerprint = manifest.fingerprint,
+            bundleSha256 = bundleSha,
         )
         File(staging, MdBundle.MANIFEST).delete()
         htmlDir.deleteRecursively()
@@ -82,14 +99,7 @@ internal class MdBundleImport(
         if (oldRoot != null && oldRoot != staging && oldRoot.parentFile == staging.parentFile?.canonicalFile) {
             oldRoot.deleteRecursively()
         }
-        return MdImporter.Result.Ok(bookId, chapters.size)
-    }
-
-    private suspend fun findFingerprintMatch(manifest: BundleManifest, reservedIds: Set<String>): MdBook? {
-        if (manifest.fingerprint.isBlank()) return null
-        return mDb.books().list().singleOrNull {
-            it.sourceFingerprint == manifest.fingerprint && it.bookId !in reservedIds
-        }
+        return MdImporter.Result.Ok(bookId, chapters.size, bundleSha256 = bundleSha)
     }
 
     private suspend fun matchExisting(

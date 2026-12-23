@@ -90,6 +90,20 @@ class BundleAutoFetch(
     val enqueue: suspend (bookId: String, accountKey: String, sha256: String?) -> Unit,
     /** Records how many one refresh took, for the settings page line. */
     val record: suspend (accountKey: String, queued: Int) -> Unit = { _, _ -> },
+    /**
+     * Hand one bundle to the downloader and answer whether the persistent
+     * enqueue succeeded. Null falls back to [enqueue] and assumes success;
+     * an unacknowledged candidate stays in [saveCandidates] for the next walk.
+     */
+    val enqueueAcked: (suspend (bookId: String, accountKey: String, sha256: String?) -> Boolean)? = null,
+    /** Candidates a previous refresh left unqueued, for one account. */
+    val loadCandidates: suspend (accountKey: String) -> List<RemoteBook> = { emptyList() },
+    /** Replaces the account's pending candidates; only acknowledged ones leave. */
+    val saveCandidates: suspend (accountKey: String, candidates: List<RemoteBook>) -> Unit = { _, _ -> },
+    /** Whether this account is owed one full walk to find candidates an old build lost. */
+    val rescanOwed: suspend (accountKey: String) -> Boolean = { false },
+    /** Clears the rescan debt after a completed walk. */
+    val clearRescan: suspend (accountKey: String) -> Unit = {},
 )
 
 /**
@@ -123,17 +137,11 @@ class RemoteCatalogRepository(
     private val identityDao: WorkIdentityDao? = null,
     private val fingerprintOf: (suspend (Book) -> BookFingerprint?)? = null,
     private val bundleAutoFetch: BundleAutoFetch? = null,
+    private val accountGate: AccountWriteGate? = null,
 ) {
     private val _status = MutableStateFlow<CatalogStatus>(CatalogStatus.Idle)
     val status: StateFlow<CatalogStatus> = _status.asStateFlow()
     private val refreshing = Mutex()
-    /**
-     * FORK(gjianbo/liseur): bundle candidates a refresh saw but did not
-     * queue — the switch was off, or the round's cap was full. Kept per
-     * account for the next refresh: a short-circuit page has moved the
-     * changes cursor, so its `changes.books` will not name them again.
-     */
-    private val carriedBundleCandidates = mutableMapOf<String, LinkedHashMap<String, RemoteBook>>()
 
     /**
      * Starts a refresh that outlives the screen that asked for it.
@@ -185,6 +193,7 @@ class RemoteCatalogRepository(
 
     /** The refresh itself, with the turn already taken. */
     private suspend fun refreshLocked(): CatalogRefresh {
+        val epoch = accountGate?.epoch() ?: 0L
         try {
             val server = serverDao.get() ?: run {
                 _status.value = CatalogStatus.Idle
@@ -250,12 +259,15 @@ class RemoteCatalogRepository(
                 val preservesMatches = changes != null && changes.removed.isEmpty() &&
                     (changes.books.isEmpty() || server.kind == ServerKind.LISEUR_SYNC &&
                         changes.books.none { it.sha256.isNullOrBlank() })
+                val rescanBundleCandidates = server.kind == ServerKind.LISEUR_SYNC &&
+                    bundleAutoFetch?.rescanOwed(server.accountKey) == true
                 if (changes != null && !changes.full && !bookDao.hasSuspectedCatalogRemovals() &&
                     localDigest == server.catalogLocalDigest?.removePrefix("overlap:") &&
-                    !mightMatch && (!hadOverlap || preservesMatches)) {
+                    !mightMatch && (!hadOverlap || preservesMatches) && !rescanBundleCandidates) {
                     val browseIds = serverDao.browseServers().filter {
                         it.kind == server.kind && it.accountKey == server.accountKey
                     }.mapTo(mutableSetOf()) { it.id }
+                    val pendingBundles = stageBundles(server, epoch, changes.books, changes.removed.toSet())
                     forAccount(server) {
                         val ids = changes.books.map { it.remoteId }
                         val known = bookDao.byRemoteUuidsWithin(ids, browseIds.toList()) +
@@ -268,7 +280,7 @@ class RemoteCatalogRepository(
                     }
                     // FORK(gjianbo/liseur): the entries this short-circuit already
                     // read are where the Markdown bundle candidates come from.
-                    autoFetchBundles(changes.books, server)
+                    autoFetchBundles(pendingBundles, server, epoch)
                     _status.value = CatalogStatus.Idle
                     return CatalogRefresh(completed = true, accountKey = server.accountKey, snapshot = null)
                 }
@@ -417,6 +429,9 @@ class RemoteCatalogRepository(
                 // while this was in flight. Writing now would delete the
                 // new account's books, or bring the old account back from
                 // the dead, so the whole answer is dropped instead.
+                val pendingBundles = stageBundles(
+                    server, epoch, bundleCandidates, changes?.removed.orEmpty().toSet(), replace = server.shelfLimit == null,
+                )
                 forAccount(server) {
                     if (server.shelfLimit == null) reconcileVanished(seen, server.accountKey)
                     val overlap = candidates.any { it.sha256?.lowercase() in remoteIdsBySha256 }
@@ -426,7 +441,7 @@ class RemoteCatalogRepository(
                 // FORK(gjianbo/liseur): the walk finished, so the bundles its
                 // pages named are the whole candidate set. The early return
                 // above (walk.complete = false) never reaches this line.
-                autoFetchBundles(bundleCandidates, server)
+                autoFetchBundles(pendingBundles, server, epoch)
                 _status.value = CatalogStatus.Idle
                 CatalogRefresh(
                     completed = true,
@@ -564,55 +579,59 @@ class RemoteCatalogRepository(
     }
 
     /**
-     * FORK(gjianbo/liseur): queues the Markdown bundles a successful refresh
-     * has already read and this device does not hold.
-     *
-     * Called from both success paths of [refreshLocked] with what that path
-     * has in hand (the short-circuit's `changes.books`, the walk's pages):
-     * no second catalog traversal. A candidate the switch held back, or one
-     * the round's cap could not take, is carried to the next refresh in
-     * [carriedBundleCandidates] — after a short-circuit page the changes
-     * cursor has moved and `changes.books` will not name it again.
-     * [bundleAutoFetchSelection] caps one round at 3 books / 200 MB, smallest
-     * first; what does not fit is left for the next refresh.
+     * Save candidates before advancing the catalog cursor. A crash between
+     * the two commits can replay a catalog page, but cannot lose a bundle.
      */
-    private suspend fun autoFetchBundles(candidates: List<RemoteBook>, server: RemoteServer) {
+    private suspend fun stageBundles(
+        server: RemoteServer,
+        epoch: Long,
+        candidates: List<RemoteBook>,
+        removed: Set<String>,
+        replace: Boolean = false,
+    ): List<RemoteBook> {
+        val autoFetch = bundleAutoFetch ?: return emptyList()
+        return forBundleAccount(server, epoch) {
+            val carried = if (replace) emptyList() else autoFetch.loadCandidates(server.accountKey)
+            val changed = candidates.mapTo(mutableSetOf()) { it.remoteId }
+            val unheld = unheldBundles(candidates + carried.filter { it.remoteId !in removed && it.remoteId !in changed })
+            autoFetch.saveCandidates(server.accountKey, unheld)
+            unheld
+        }
+    }
+
+    /** Queue up to one refresh's budget and keep every unacknowledged candidate. */
+    private suspend fun autoFetchBundles(unheld: List<RemoteBook>, server: RemoteServer, epoch: Long) {
         val autoFetch = bundleAutoFetch ?: return
         val accountKey = server.accountKey
-        val carried = carriedBundleCandidates[accountKey].orEmpty()
-        val unheld = unheldBundles(candidates + carried.values)
         if (!autoFetch.enabled()) {
-            // The switch is off: nothing is queued, but what this round saw is
-            // kept so the next refresh after it is turned on still fetches it.
-            if (unheld.isEmpty()) {
-                carriedBundleCandidates.remove(accountKey)
-            } else {
-                carriedBundleCandidates[accountKey] =
-                    unheld.associateByTo(LinkedHashMap()) { it.remoteId }
-            }
+            if (server.kind == ServerKind.LISEUR_SYNC) forBundleAccount(server, epoch) { autoFetch.clearRescan(accountKey) }
             return
         }
         val chosen = bundleAutoFetchSelection(unheld)
-        // forAccount has returned; the account may have changed in the
-        // meantime. Check again before the side effect.
-        val current = serverDao.get()
-        if (current?.accountKey != server.accountKey || current.addedAt != server.addedAt) {
-            carriedBundleCandidates[accountKey] =
-                unheld.associateByTo(LinkedHashMap()) { it.remoteId }
-            return
+        forBundleAccount(server, epoch) {
+            val acknowledged = mutableSetOf<String>()
+            for (remote in chosen) {
+                val acked = autoFetch.enqueueAcked?.invoke(remote.remoteId, accountKey, remote.sha256) ?: run {
+                    autoFetch.enqueue(remote.remoteId, accountKey, remote.sha256)
+                    true
+                }
+                if (acked) acknowledged += remote.remoteId
+            }
+            autoFetch.saveCandidates(accountKey, unheld.filter { it.remoteId !in acknowledged })
+            if (server.kind == ServerKind.LISEUR_SYNC) autoFetch.clearRescan(accountKey)
+            autoFetch.record(accountKey, acknowledged.size)
         }
-        if (chosen.isNotEmpty()) {
-            chosen.forEach { remote -> autoFetch.enqueue(remote.remoteId, accountKey, remote.sha256) }
+    }
+
+    /** Keep Markdown writes outside the library transaction so the two databases cannot deadlock. */
+    private suspend fun <T : Any> forBundleAccount(server: RemoteServer, epoch: Long, work: suspend () -> T): T {
+        val guarded: suspend () -> T = {
+            val current = serverDao.get()
+            if (current?.accountKey != server.accountKey || current.addedAt != server.addedAt) throw AccountChanged()
+            work()
         }
-        autoFetch.record(accountKey, chosen.size)
-        val chosenIds = chosen.mapTo(mutableSetOf()) { it.remoteId }
-        val remaining = unheld.filter { it.remoteId !in chosenIds }
-        if (remaining.isEmpty()) {
-            carriedBundleCandidates.remove(accountKey)
-        } else {
-            carriedBundleCandidates[accountKey] =
-                remaining.associateByTo(LinkedHashMap()) { it.remoteId }
-        }
+        val gate = accountGate ?: return guarded()
+        return gate.writing(epoch, guarded) ?: throw AccountChanged()
     }
 
     /** Tries each durable local claim once; failures stay on the row for the next refresh. */

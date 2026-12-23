@@ -49,6 +49,40 @@ class MdChangesReaderTest {
     }
 
     @Test
+    fun `a page with more behind it advances to its own last sequence`() {
+        val parsed = MdChangesReader.page(
+            page(listOf(op(), op(mapOf("seq" to 13))), highWater = 400, hasMore = true),
+        )!!
+
+        // `high_water` is the end of the whole feed, not the end of this page:
+        // jumping there would skip every op still queued behind this one.
+        assertEquals(400L, parsed.highWater)
+        assertEquals(13L, parsed.advanceTo)
+        assertTrue(parsed.continues)
+    }
+
+    @Test
+    fun `a has_more page with nothing advanceable is a stall`() {
+        val broken = op(drop = listOf("work_id", "seq"))
+        val parsed = MdChangesReader.page(page(listOf(broken), highWater = 20, hasMore = true))!!
+
+        assertNull(parsed.advanceTo)
+        assertFalse(parsed.continues)
+    }
+
+    @Test
+    fun `a malformed op still names where the page ends`() {
+        val broken = op(drop = listOf("work_id"), extra = emptyMap())
+        val noSeq = JSONObject().put("work_id", "work-a")
+        val parsed = MdChangesReader.page(
+            page(listOf(broken, noSeq, op(mapOf("seq" to 15))), hasMore = true),
+        )!!
+
+        assertEquals(1, parsed.ops.size)
+        assertEquals(15L, parsed.advanceTo)
+    }
+
+    @Test
     fun `a page without a high-water mark is not a page`() {
         // Without it there is nowhere to move the cursor, and guessing would
         // either skip ops or re-read the account for ever.

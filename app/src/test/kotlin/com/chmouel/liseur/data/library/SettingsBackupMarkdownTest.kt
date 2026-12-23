@@ -168,6 +168,7 @@ class SettingsBackupMarkdownTest {
                 selector = "body > p:nth-of-type(1)",
                 quoteBefore = "A ",
                 quoteHighlight = "paragraph",
+                chapterFraction = 0.6,
             ),
         )
         md.notes().upsert(
@@ -292,7 +293,10 @@ class SettingsBackupMarkdownTest {
 
         // Read on: the place in the archive is now the older one.
         md.progress().upsert(
-            MdProgress(bookId = bookId, chapterId = chapterId, anchor = "b:4:0.8", updatedAt = 1_700_000_900_000),
+            MdProgress(
+                bookId = bookId, chapterId = chapterId, anchor = "b:4:0.8",
+                updatedAt = 1_700_000_900_000, chapterFraction = 0.8,
+            ),
         )
         MdShelfProjection.fromStored(md, library, bookId)
 

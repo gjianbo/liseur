@@ -14,9 +14,7 @@ import androidx.work.WorkerParameters
 import com.chmouel.liseur.container
 import com.chmouel.liseur.data.markdown.MdImporter
 import com.chmouel.liseur.data.markdown.MdShelfBridge
-import com.chmouel.liseur.data.remote.RemoteHttp
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -40,6 +38,8 @@ class MdBundleDownloadWorker(
     override suspend fun doWork(): Result {
         val container = applicationContext.container
         val bookId = inputData.getString(KEY_BOOK_ID) ?: return giveUp("no book id")
+        val gate = container.accountWriteGate
+        val epoch = gate.epoch()
 
         val server = container.remoteAccount.current() ?: return retry("no account")
         // Queued for one account, woken on another: the id in the input data
@@ -50,40 +50,25 @@ class MdBundleDownloadWorker(
             return giveUp("$bookId was queued for another account")
         }
         val credentials = server.credentials ?: return giveUp("no credentials")
+        val sha256 = inputData.getString(KEY_SHA256)
 
-        val target = File(applicationContext.cacheDir, "bundle-$bookId.zip")
+        val target = File(applicationContext.cacheDir, "bundle-$id.zip")
         return try {
             when (val fetched = MdBundleFetcher().fetch(
                 server.baseUrl, credentials, bookId, target,
             )) {
-                is MdBundleFetcher.Outcome.Fetched -> if (
-                    !matchesCatalogDigest(fetched.file, inputData.getString(KEY_SHA256))
-                ) {
-                    // A ZIP that arrived short is still a ZIP, and importing
-                    // it would give the reader a book with its last chapters
-                    // missing — so the digest the catalog published decides,
-                    // not the archive's shape.
-                    Log.w(TAG, "the bundle for $bookId is not the file the catalog described")
-                    Result.failure()
-                } else when (
-                    val imported = container.mdImporter.importBundle(fetched.file)
-                ) {
-                    is MdImporter.Result.Ok -> {
-                        // The catalog's digest, recorded against the shelf row:
-                        // it is how this book is named on the server later. A
-                        // Markdown book has no file to hash, and without this a
-                        // resolve would fall back to the title — which the
-                        // server refuses to use for a bundle for good reason.
-                        rememberDigest(container, imported.bookId, inputData.getString(KEY_SHA256))
-                        // The bundle arrived after this run's naming pass, so
-                        // the book has no work alias yet and the Markdown
-                        // position pass would skip it until the next scheduled
-                        // sync. Ask for this one book now: naming resolves the
-                        // bundle by the digest just recorded, and the position
-                        // pass that follows lands the reader's place.
-                        container.requestBookSync(MdShelfBridge.urlFor(imported.bookId))
-                        Result.success()
+                is MdBundleFetcher.Outcome.Fetched -> when (
+                    val imported = gate.writing(epoch) {
+                        container.mdImporter.importBundle(fetched.file, sha256).also { result ->
+                            if (result is MdImporter.Result.Ok) {
+                                rememberDigest(container, result.bookId, result.bundleSha256)
+                                container.requestBookSync(MdShelfBridge.urlFor(result.bookId))
+                            }
+                        }
                     }
+                ) {
+                    null -> giveUp("$bookId was queued for an account that changed")
+                    is MdImporter.Result.Ok -> Result.success()
                     is MdImporter.Result.Fail -> {
                         // The bytes arrived and are not a book this build can
                         // place: asking again would fetch the same answer.
@@ -125,29 +110,6 @@ class MdBundleDownloadWorker(
                 computedAt = System.currentTimeMillis(),
             ),
         )
-    }
-
-    /**
-     * Whether what arrived is the file the catalog named.
-     *
-     * A catalog that publishes no digest — every provider but liseur-sync —
-     * leaves this to the importer's own checks. A catalog that does publish one
-     * is taken at its word: a truncated bundle is a valid archive, so nothing
-     * about the file itself would reveal that a chapter is missing.
-     */
-    private fun matchesCatalogDigest(file: File, expected: String?): Boolean {
-        if (expected.isNullOrBlank()) return true
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        val actual = digest.digest().joinToString("") { "%02x".format(it) }
-        return actual.equals(expected, ignoreCase = true)
     }
 
     private fun retry(reason: String): Result {
@@ -207,7 +169,10 @@ class MdBundleDownloadWorker(
                 }
                 .build()
             return WorkManager.getInstance(context).enqueueUniqueWork(
-                WORK_PREFIX + bookId,
+                // The account is part of the name: with only the book id, an
+                // old account's still-queued KEEP work would silently block
+                // the new account's request for the same book.
+                WORK_PREFIX + accountKey + "-" + bookId,
                 ExistingWorkPolicy.KEEP,
                 request,
             )

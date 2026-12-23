@@ -64,6 +64,8 @@ data class MdBook(
      * demand for books imported before the column existed, see [MdBundle].
      */
     @ColumnInfo(name = "source_fingerprint") val sourceFingerprint: String? = null,
+    /** SHA-256 of the exact publication bytes when imported from a bundle. */
+    @ColumnInfo(name = "bundle_sha256") val bundleSha256: String? = null,
 )
 
 /**
@@ -156,7 +158,21 @@ data class MdProgress(
     @ColumnInfo(name = "quote_before") val quoteBefore: String? = null,
     @ColumnInfo(name = "quote_highlight") val quoteHighlight: String? = null,
     @ColumnInfo(name = "quote_after") val quoteAfter: String? = null,
-)
+    /**
+     * Who wrote this place: this device turning a page ([ORIGIN_PAGE_TURN]),
+     * or another device's op
+     * that was actually applied here ([ORIGIN_REMOTE]). Only a local place is
+     * ever uploaded; a remote one read back is not said again.
+     */
+    val origin: String = ORIGIN_PAGE_TURN,
+    /** Scroll fraction of the chapter, independently of the anchor's offset within a block. */
+    @ColumnInfo(name = "chapter_fraction") val chapterFraction: Double? = null,
+) {
+    companion object {
+        const val ORIGIN_PAGE_TURN = "page_turn"
+        const val ORIGIN_REMOTE = "remote"
+    }
+}
 
 /**
  * A bookmark: a chapter plus a stable anchor.

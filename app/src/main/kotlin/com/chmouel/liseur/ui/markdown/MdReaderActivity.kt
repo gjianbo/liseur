@@ -49,8 +49,10 @@ import com.chmouel.liseur.data.markdown.MdImporter
 import com.chmouel.liseur.reader.chrome.ImageViewer
 import com.chmouel.liseur.reader.chrome.ViewedImage
 import com.chmouel.liseur.data.markdown.MdBook
+import com.chmouel.liseur.data.markdown.MdDatabase
 import com.chmouel.liseur.data.markdown.MdLanguage
 import com.chmouel.liseur.data.markdown.MdNote
+import com.chmouel.liseur.data.markdown.MdProgress
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdReadingState
 import com.chmouel.liseur.data.markdown.MdAnchorRef
@@ -266,7 +268,7 @@ class MdReaderActivity : ComponentActivity() {
     @Composable
     private fun MdReaderContent(
         bookId: String,
-        db: com.chmouel.liseur.data.markdown.MdDatabase,
+        db: MdDatabase,
         theme: ReaderTheme,
         typography: MdTypography,
         prefs: ReaderPrefs?,
@@ -293,6 +295,8 @@ class MdReaderActivity : ComponentActivity() {
         var latestPosition by remember { mutableStateOf<MdPagePosition?>(null) }
         var bookProgress by remember { mutableStateOf(0.0) }
         var jumpAnchor by remember { mutableStateOf<String?>(null) }
+        var resumeChapterFraction by remember { mutableStateOf<Double?>(null) }
+        var awaitingRemoteRestore by remember { mutableStateOf(false) }
         // The words that anchor sits on, when the mark knows them.
         var jumpRef by remember { mutableStateOf(MdAnchorRef()) }
         // Synced-in marks land only on their own anchor or quoted block.
@@ -421,10 +425,14 @@ class MdReaderActivity : ComponentActivity() {
             book = loadedBook
             if (loadedBook != null) {
                 container.mdShelfBridge.markOpened(loadedBook)
-                val progress = db.progress().observe(bookId).firstOrNull()
+                val progress = db.progress().observe(bookId).firstOrNull()?.takeIf {
+                    db.chapters().get(it.chapterId)?.bookId == bookId
+                }
                 currentId = progress?.chapterId
                 jumpAnchor = progress?.anchor
                 jumpRef = progress?.anchorRef() ?: MdAnchorRef()
+                resumeChapterFraction = progress?.chapterFraction
+                awaitingRemoteRestore = progress?.origin == MdProgress.ORIGIN_REMOTE
                 session?.onReaderReady()
             }
             loaded = true
@@ -549,6 +557,8 @@ class MdReaderActivity : ComponentActivity() {
             val fragment = target.substringAfter('#', "")
             if (!fromVoice && listeningPlaying) followDetached = true
             currentId = id
+            resumeChapterFraction = null
+            awaitingRemoteRestore = false
             jumpAnchor = anchor ?: fragment.takeIf(String::isNotBlank)?.let { "h:$it" }
             jumpToText = text
             jumpOccurrence = occurrence
@@ -710,6 +720,7 @@ class MdReaderActivity : ComponentActivity() {
                 },
                 jumpToText = jumpToText,
                 jumpAnchor = jumpAnchor,
+                resumeChapterFraction = resumeChapterFraction,
                 jumpRef = jumpRef,
                 jumpOccurrence = jumpOccurrence,
                 jumpExact = jumpExact,
@@ -728,10 +739,16 @@ class MdReaderActivity : ComponentActivity() {
             onPosition = { position ->
                 if (position.chapterId == current?.chapterId && latestPosition != position) {
                     latestPosition = position
+                    resumeChapterFraction = null
                     val index = chapters.indexOfFirst { it.chapterId == position.chapterId }
                     if (index >= 0) {
                         bookProgress = (index + position.fraction) / chapters.size
-                        reading?.record(position.chapterId, position.anchor, bookProgress, position.ref)
+                        if (awaitingRemoteRestore) {
+                            awaitingRemoteRestore = false
+                            session?.onPageTurned(bookProgress)
+                        } else {
+                            reading?.record(position.chapterId, position.anchor, bookProgress, position.fraction, position.ref)
+                        }
                     }
                 }
                 if (position.chapterId == current?.chapterId) {
@@ -762,6 +779,7 @@ class MdReaderActivity : ComponentActivity() {
                 // here is what lets the reader open the same mark twice.
                 jumpToText = null
                 jumpAnchor = null
+                resumeChapterFraction = null
                 showContents = true
             },
             onOpenTypography = { showSettings = true },

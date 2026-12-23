@@ -261,6 +261,7 @@ internal class MdWebView(
         speak: MdAnchorRef? = null,
         /** Land only on the anchor or its quoted block; never search the whole chapter. */
         jumpExact: Boolean = false,
+        resumeChapterFraction: Double? = null,
     ) {
         activeChapter = chapterId
         val nonce = UUID.randomUUID().toString()
@@ -296,6 +297,9 @@ internal class MdWebView(
                 if (jumpExact) append("window.MD_JUMP_EXACT=true;")
             }
             append("window.MD_JUMP_REF=").append(refJson(jumpRef)).append(';')
+            resumeChapterFraction?.takeIf { it in 0.0..1.0 }?.let {
+                append("window.MD_RESUME_FRACTION=").append(it).append(';')
+            }
             if (speak != null) append("window.MD_SPEAK_PENDING=").append(refJson(speak)).append(';')
             append("</script>")
             for (script in listOf(RENDER_JS, MARKS_JS, TYPOGRAPHY_JS, THEME_JS, LOCATION_JS)) {
@@ -1426,10 +1430,14 @@ internal class MdWebView(
                                     window.MdReader.postMessage(JSON.stringify({
                                         token: window.MD_TOKEN, type: 'relocation'
                                     }));
+                                } else if (typeof window.MD_RESUME_FRACTION === 'number') {
+                                    window.MD_SCROLL_TO(window.MD_RESUME_FRACTION);
                                 } else {
                                     window.MD_FIND(window.MD_SCROLL_PENDING, window.MD_SCROLL_PENDING_AT);
                                 }
                             }
+                        } else if (typeof window.MD_RESUME_FRACTION === 'number') {
+                            window.MD_SCROLL_TO(window.MD_RESUME_FRACTION);
                         }
                         // The voice may have moved on before the page was
                         // laid out; what was handed over is the last thing it

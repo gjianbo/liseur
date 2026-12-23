@@ -26,6 +26,7 @@ data class BackedUpMdPosition(
     val quoteAfter: String? = null,
     /** Milliseconds, as `md_progress` stores it. */
     val updatedAt: Long,
+    val chapterFraction: Double? = null,
 )
 
 fun decodeMdPositionBackup(text: String): List<BackedUpMdPosition> {
@@ -53,6 +54,7 @@ fun decodeMdPositionBackup(text: String): List<BackedUpMdPosition> {
             quoteHighlight = text("quote_highlight"),
             quoteAfter = text("quote_after"),
             updatedAt = (updatedAt as Number).toLong(),
+            chapterFraction = (entry.opt("chapter_fraction") as? Number)?.toDouble()?.takeIf { it in 0.0..1.0 },
         )
     }
 }
@@ -74,7 +76,8 @@ fun encodeMdPositionBackup(positions: List<BackedUpMdPosition>): ByteArray {
                             .put("quote_before", position.quoteBefore ?: JSONObject.NULL)
                             .put("quote_highlight", position.quoteHighlight ?: JSONObject.NULL)
                             .put("quote_after", position.quoteAfter ?: JSONObject.NULL)
-                            .put("updated_at", position.updatedAt),
+                            .put("updated_at", position.updatedAt)
+                            .put("chapter_fraction", position.chapterFraction),
                     )
                 }
             },

@@ -607,6 +607,9 @@ abstract class SyncPeerStateDao {
     @Query("DELETE FROM sync_peer_state WHERE peer_id = :peerId")
     abstract suspend fun forgetPeer(peerId: String)
 
+    @Query("UPDATE sync_peer_state SET acked_status_revision = 0 WHERE peer_id = :peerId AND book_url IN (:bookUrls)")
+    abstract suspend fun resetStatusAcknowledgements(peerId: String, bookUrls: List<String>)
+
     @Query("SELECT COUNT(*) FROM sync_peer_state WHERE peer_id = :peerId")
     abstract suspend fun countForPeer(peerId: String): Int
 

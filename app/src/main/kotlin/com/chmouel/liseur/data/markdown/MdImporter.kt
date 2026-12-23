@@ -25,10 +25,11 @@ class MdImporter(
     private val context: Context,
     bookDao: BookDao,
     private val db: MdDatabase,
+    private val knownBundleSha: suspend (String) -> String? = { null },
 ) {
     private val bridge = MdShelfBridge(bookDao)
     private val importLock = Mutex()
-    private val mBundleImport = MdBundleImport(db, bridge)
+    private val mBundleImport = MdBundleImport(db, bridge, knownBundleSha)
     private val storage get() = File(context.filesDir, "md/books")
     private data class TocItem(val level: Int, val title: String, val target: String)
     private data class Discovered(val chapters: List<Pair<TocItem, File>>, val title: String?)
@@ -116,6 +117,7 @@ class MdImporter(
             val chapters: Int,
             val alreadyPresent: Boolean = false,
             val chapterAliases: Map<String, String> = emptyMap(),
+            val bundleSha256: String? = null,
         ) : Result()
         data class Fail(val reason: String) : Result()
     }
@@ -150,6 +152,7 @@ class MdImporter(
                 // nothing cascades it. Left behind, a re-download would think
                 // this book's place had already been sent and skip its seed.
                 db.sync().dropPushedFor(listOf(id))
+                db.sync().dropStatusesFor(listOf(id))
                 // Since v8 the notes and ribbons no longer cascade with the
                 // book: removing a download keeps them, together with their
                 // annotation sync rows. Only the user deleting a mark, or a
@@ -312,7 +315,8 @@ class MdImporter(
         }
 
     /** Imports the rendered HTML and assets downloaded from a liseur-sync folder. */
-    suspend fun importBundle(archive: File): Result = importBundle(archive, null, emptySet())
+    suspend fun importBundle(archive: File, expectedSha256: String? = null): Result =
+        importBundle(archive, null, emptySet(), expectedSha256)
 
     internal suspend fun restoreBundle(archive: File, archivedBookId: String, reservedIds: Set<String>): Result {
         if (!MdBundle.BUNDLE_ID.matches(archivedBookId)) return Result.Fail("Invalid Markdown book id")
@@ -327,6 +331,7 @@ class MdImporter(
         archive: File,
         archivedBookId: String?,
         reservedIds: Set<String>,
+        expectedSha256: String? = null,
     ): Result = withContext(Dispatchers.IO) {
         importLock.withLock {
             val staging = try {
@@ -337,6 +342,10 @@ class MdImporter(
             }
             var committed = false
             try {
+                val bundleSha = if (archivedBookId == null) MdBundle.archiveDigest(archive) else null
+                require(expectedSha256.isNullOrBlank() || expectedSha256.equals(bundleSha, ignoreCase = true)) {
+                    "The bundle does not match the catalog digest"
+                }
                 // Nothing is trimmed: the tree is the one the fingerprint
                 // describes, already trimmed by whoever exported it.
                 archive.inputStream().use { unzip(it, staging, skipProjectDirs = false) }
@@ -345,7 +354,7 @@ class MdImporter(
                 require(manifestFile.isFile) { "The download is not a book bundle" }
                 require(manifestFile.length() <= MAX_SOURCE_BYTES) { "The manifest is too large" }
                 val manifest = MdBundle.parseManifest(manifestFile.readText())
-                mBundleImport.store(staging, manifest, archivedBookId, reservedIds) { committed = true }
+                mBundleImport.store(staging, manifest, archivedBookId, reservedIds, bundleSha) { committed = true }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -437,8 +446,20 @@ class MdImporter(
         val legacy = db.books().get(legacyId)?.takeIf { previous ->
             previous.sourceUrl == sourceUrl && (sourceUrl != null || legacyMatches(previous, chaptersOnDisk))
         }
-        val bookId = forcedId ?: legacy?.bookId ?: sha256(sourceKey ?: fingerprint).take(16)
-        val old = db.books().get(bookId)
+        val preferredId = forcedId ?: legacy?.bookId ?: sha256(sourceKey ?: fingerprint).take(16)
+        val preferred = db.books().get(preferredId)
+        val published = forcedId == null && preferred != null &&
+            (preferred.bundleSha256 != null || !knownBundleSha(preferredId).isNullOrBlank())
+        val bookId = if (published && preferred.sourceFingerprint != fingerprint) {
+            sha256("source:$preferredId:$fingerprint").take(16)
+        } else preferredId
+        val old = if (bookId == preferredId) preferred else db.books().get(bookId)
+        if (forcedId == null && old != null && old.sourceFingerprint == fingerprint &&
+            (old.bundleSha256 != null || !knownBundleSha(bookId).isNullOrBlank())
+        ) {
+            bridge.register(old)
+            return Result.Ok(bookId, old.chapterCount, alreadyPresent = true)
+        }
         val byPath = chaptersOnDisk.associate { (_, file) ->
             val path = relativePath(root, file)
             path to chapterId(bookId, path)
