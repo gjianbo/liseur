@@ -286,6 +286,15 @@ class ReadAloudPlayback(
         landed
     }
 
+    suspend fun returnTo(anchor: UtteranceAnchor, stillWanted: () -> Boolean): Landing = landing.withLock {
+        val landed = land(
+            anchor.elementLocator, anchor::isAt, Int.MAX_VALUE,
+            fallbackToElement = false, stillWanted = stillWanted,
+        )
+        if (landed == Landing.Sentence) mutableFailure.value = null
+        landed
+    }
+
     /** The reader's own skips: playing on starts from where they lead, not from a failed sentence. */
     fun skipToNext() {
         mutableFailure.value = null
@@ -293,6 +302,7 @@ class ReadAloudPlayback(
         val navigator = mutableNavigator.value
         pendingSkipOrigin = navigator?.location?.value?.utteranceLocator
         navigator?.skipToNextUtterance()
+        resumeAfterSkipIfNeeded(navigator)
     }
 
     fun skipToPrevious() {
@@ -301,6 +311,16 @@ class ReadAloudPlayback(
         val navigator = mutableNavigator.value
         pendingSkipOrigin = navigator?.location?.value?.utteranceLocator
         navigator?.skipToPreviousUtterance()
+        resumeAfterSkipIfNeeded(navigator)
+    }
+
+    private fun resumeAfterSkipIfNeeded(navigator: SpeechNavigator?) {
+        if (!playRequested || navigator == null || navigator.playback.value.playWhenReady) return
+        scope.launch {
+            landing.withLock {
+                if (!closed && playRequested && mutableNavigator.value === navigator) navigator.play()
+            }
+        }
     }
 
     fun close() {
@@ -339,6 +359,7 @@ class ReadAloudPlayback(
                 it.href == element.href &&
                     (fallbackToElement || it.utteranceLocator.locations == element.locations)
             },
+            stillWanted = stillWanted,
             stepTimeoutMillis = stepTimeoutMillis,
             maxSteps = steps,
         )

@@ -10,10 +10,12 @@ import com.chmouel.liseur.AppContainer
 import com.chmouel.liseur.R
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.library.openableUri
+import com.chmouel.liseur.reader.ListeningRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 data class LaunchResolution(
@@ -21,6 +23,7 @@ data class LaunchResolution(
     val book: Book? = null,
     val fileUrl: String? = null,
     val error: Int? = null,
+    val listening: ListeningRequest? = null,
 )
 
 class LaunchViewModel(
@@ -28,6 +31,7 @@ class LaunchViewModel(
     private val requests: LaunchRequests,
     private val flushReader: suspend () -> Boolean,
     private val continuation: suspend () -> Book?,
+    private val listening: suspend () -> ListeningBook?,
     private val openable: (Book) -> String? = { it.openableUri() },
     private val reportError: (Throwable) -> Unit,
 ) : ViewModel() {
@@ -37,21 +41,29 @@ class LaunchViewModel(
     val resolving = _resolving.asStateFlow()
 
     init {
-        LaunchTarget.fromAction(savedState[PENDING_ACTION])?.let(requests::restore)
+        val action = savedState.get<String>(PENDING_ACTION)
+        LaunchTarget.entries.firstOrNull { it.action == action }?.let(requests::restore)
         viewModelScope.launch {
             requests.pending.collectLatest { request ->
                 _ready.value = null
-                _resolving.value = request?.target == LaunchTarget.CONTINUE
+                val listen = request?.target == LaunchTarget.LISTEN
+                val openReader = listen || request?.target == LaunchTarget.CONTINUE
+                _resolving.value = openReader
                 savedState[PENDING_ACTION] = request?.takeIf { it.shortcut }?.target?.action
                 if (request == null) return@collectLatest
                 val result = try {
-                    if (request.target == LaunchTarget.CONTINUE) {
+                    if (openReader) {
                         if (!flushReader()) {
                             LaunchResolution(request, error = R.string.reader_position_not_saved)
                         } else {
                             if (!requests.owns(request)) return@collectLatest
-                            val book = continuation()
-                            LaunchResolution(request, book, book?.let(openable))
+                            val target = if (listen) listening() else null
+                            val book = if (listen) target?.book else continuation()
+                            // Without an exact resume point, narration starts from the current page.
+                            val playback = target?.let {
+                                if (it.resume) ListeningRequest.Resume else ListeningRequest.Start
+                            }
+                            LaunchResolution(request, book, book?.let(openable), listening = playback)
                         }
                     } else {
                         LaunchResolution(request)
@@ -86,6 +98,7 @@ class LaunchViewModel(
                 requests = LaunchRequests.shared,
                 flushReader = container.readingPositions::flushLastReader,
                 continuation = { container.database.bookDao().continuationBook() },
+                listening = { container.listeningBook().first() },
                 reportError = { android.util.Log.e("launcher-shortcut", "Could not open shortcut", it) },
             ) as T
         }

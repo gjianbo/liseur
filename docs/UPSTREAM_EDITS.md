@@ -835,3 +835,13 @@ choice while locale matching still accepts every alias tag.
 feeds three aliases plus a network-only alias and a second voice: one row per
 engine name, the chosen voice carries all normalized tags, and the second voice
 stays selectable.
+
+### 33. Room schema numbering after the audiobook merge
+
+| File | Where | Change |
+|---|---|---|
+| `data/db/LiseurDatabase.kt` | `@Database(version = 94)` / `autoMigrations` | the fork's 91→92 (`remote_server.display_name`) stays; the audiobook merge's 91→92 and 92→93 shift to 92→93 (`books.has_audiobook`, spec = `LiseurDatabase.RefreshAudiobooks::class`) and 93→94 (`reading_progress.remote_pull_from`); `app/schemas/.../93.json` + `94.json` follow |
+
+**Why.** Both sides bumped to 92: the fork had `display_name` at 91→92, upstream's audiobook had `has_audiobook` at 91→92 and `remote_pull_from` at 92→93. Renumbering keeps the shipped fork 92 and shifts both upstream steps one.
+
+**Check.** After a merge `LiseurDatabase.kt` says `version = 94`; `92.json` is the fork's (identity 38db…), `93.json` 2ea177…, `94.json` a2a99…; `MigrationTest` migrates 91→94.

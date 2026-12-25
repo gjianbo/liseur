@@ -237,6 +237,14 @@ class ReadAloudPlaybackTest {
         }
     }
 
+    private fun awaitPlaying() {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (playback.navigator.value?.playback?.value?.playWhenReady != true) {
+            check(System.currentTimeMillis() < deadline) { "playback did not resume" }
+            Thread.sleep(10)
+        }
+    }
+
     private fun awaitFailure() {
         val deadline = System.currentTimeMillis() + 10_000
         while (playback.failure.value == null) {
@@ -637,6 +645,105 @@ class ReadAloudPlaybackTest {
         }
         awaitPlayed(1)
         assertEquals(THIRD, played.first())
+    }
+
+    @Test
+    fun undoChapterJumpRestoresTheSpokenSentenceWithoutStartingPausedPlayback() {
+        runBlocking(main) {
+            playback.start(chapterStart, target = { it.utterance == THIRD }, play = false)
+            val origin = UtteranceAnchor.of(playback.navigator.value!!.location.value)
+            val nextChapter = publication.locatorFromLink(publication.readingOrder[1])!!
+            playback.start(nextChapter, play = false)
+            assertEquals(ReadAloudPlayback.Landing.Sentence, playback.returnTo(origin) { true })
+            assertEquals(THIRD, playback.navigator.value!!.location.value.utterance)
+            assertFalse(playback.navigator.value!!.playback.value.playWhenReady)
+            assertTrue(played.isEmpty())
+        }
+    }
+
+    @Test
+    fun returnToResumesPlaybackWhenPlaying() {
+        holds[FOURTH] = CompletableDeferred()
+        holds[NEXT_CHAPTER] = CompletableDeferred()
+        val origin = runBlocking(main) {
+            playback.start(chapterStart, target = { it.utterance == THIRD }, play = false)
+            val anchor = UtteranceAnchor.of(playback.navigator.value!!.location.value)
+            val nextChapter = publication.locatorFromLink(publication.readingOrder[1])!!
+            playback.start(nextChapter, play = true)
+            anchor
+        }
+        val landing = runBlocking(main) { playback.returnTo(origin) { true } }
+        assertEquals(ReadAloudPlayback.Landing.Sentence, landing)
+        awaitPlayed(1)
+        assertEquals(listOf(THIRD), played.toList())
+        assertTrue(playback.navigator.value!!.playback.value.playWhenReady)
+    }
+
+    @Test
+    fun returnToDropsLandingWhenStillWantedTurnsFalseMidFlight() {
+        runBlocking(main) {
+            playback.start(chapterStart, target = { it.utterance == THIRD }, play = false)
+            val origin = UtteranceAnchor.of(playback.navigator.value!!.location.value)
+            val nextChapter = publication.locatorFromLink(publication.readingOrder[1])!!
+            playback.start(nextChapter, play = false)
+            val before = playback.navigator.value
+            var wanted = true
+            beforeOpen = { wanted = false }
+            val landing = playback.returnTo(origin) { wanted }
+            beforeOpen = {}
+            assertEquals(ReadAloudPlayback.Landing.Failed, landing)
+            assertSame(before, playback.navigator.value)
+            assertEquals(NEXT_CHAPTER, playback.navigator.value!!.location.value.utterance)
+            assertTrue(played.isEmpty())
+        }
+    }
+
+    @Test
+    fun skipDuringUndoAlignmentResumesWhenPlaybackWasRequested() {
+        holds[THIRD] = CompletableDeferred()
+        holds[NEXT_CHAPTER] = CompletableDeferred()
+        runBlocking(main) {
+            playback.start(chapterStart, target = { it.utterance == THIRD }, play = true)
+            val origin = UtteranceAnchor.of(playback.navigator.value!!.location.value)
+            val nextChapter = publication.locatorFromLink(publication.readingOrder[1])!!
+            playback.start(nextChapter, play = true)
+
+            var checks = 0
+            var wanted = true
+            var skipped = false
+            val landing = playback.returnTo(origin) {
+                checks++
+                if (checks == 4) {
+                    playback.skipToNext()
+                    skipped = true
+                    wanted = false
+                }
+                wanted
+            }
+            assertEquals(ReadAloudPlayback.Landing.Failed, landing)
+            assertTrue(skipped)
+        }
+        awaitPlaying()
+        assertTrue(playback.navigator.value!!.playback.value.playWhenReady)
+    }
+
+    @Test
+    fun returnToClearsFailureWhenLandingSucceeds() {
+        val origin = runBlocking(main) {
+            playback.start(chapterStart, target = { it.utterance == FIRST }, play = false)
+            UtteranceAnchor.of(playback.navigator.value!!.location.value)
+        }
+        failures[THIRD] = 1
+        runBlocking(main) { playback.resume() }
+        awaitFailure()
+        assertTrue(playback.failure.value != null)
+        val landing = runBlocking(main) {
+            playback.pause()
+            playback.returnTo(origin) { true }
+        }
+        assertEquals(ReadAloudPlayback.Landing.Sentence, landing)
+        assertEquals(null, playback.failure.value)
+        assertEquals(FIRST, playback.navigator.value!!.location.value.utterance)
     }
 
     @Test

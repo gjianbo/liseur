@@ -1,6 +1,9 @@
 package com.chmouel.liseur.reader
 
+import android.os.SystemClock
+import com.chmouel.liseur.audiobook.AudioEdition
 import com.chmouel.liseur.data.bookorbit.BookOrbitPullOffer
+import com.chmouel.liseur.domain.NarrativeCoverage
 import com.chmouel.liseur.reader.progress.BookPositions
 import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
 import com.chmouel.liseur.translate.BookFacts
@@ -31,6 +34,16 @@ class OpenBookHandle internal constructor(
     private var closed = false
     private val closings = mutableListOf<() -> Unit>()
     private val positionsLock = Mutex()
+    private val fingerprintLock = Mutex()
+    private var fingerprint: Pair<AudioEdition, String>? = null
+
+    // Kept for this open only: the next open identifies the file again.
+    internal suspend fun overlayFingerprint(edition: AudioEdition, identify: suspend () -> String): String =
+        fingerprintLock.withLock {
+            fingerprint?.takeIf { it.first == edition }?.second
+                ?: identify().also { fingerprint = edition to it }
+        }
+
     private val precedingByLanguage = mutableMapOf<String?, PrecedingText>()
 
     /** The book's facts by resource path, computed once across all holders. */
@@ -86,9 +99,13 @@ class OpenBookHandle internal constructor(
     var ownership: Long = 0
         private set
 
+    @Volatile
+    internal var lastListeningSyncAt = 0L
+
     /** Read-aloud takes the place over; returns the generation it holds. */
     fun claimForListening(): Long = synchronized(lock) {
         ownership++
+        lastListeningSyncAt = SystemClock.elapsedRealtime()
         listeningOwnsPlace = true
         ownership
     }
@@ -115,6 +132,9 @@ class OpenBookHandle internal constructor(
      */
     @Volatile
     var awaitingPageCapture: Boolean = false
+
+    @Volatile
+    var listeningCoverage: NarrativeCoverage? = null
 
     /** The utterance the last listening checkpoint saved. */
     @Volatile

@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Add
@@ -90,6 +91,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import com.chmouel.liseur.domain.FilterGroup
 import com.chmouel.liseur.domain.HomeShelfKind
 import com.chmouel.liseur.domain.LibraryFilterOption
 import com.chmouel.liseur.domain.LibraryFilters
@@ -213,7 +215,7 @@ import com.chmouel.liseur.vocabulary.scheduleVocabulary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(
+internal fun LibraryScreen(
     state: LibraryUiState,
     onAddBook: () -> Unit,
     onAddFromLink: () -> Unit,
@@ -221,6 +223,8 @@ fun LibraryScreen(
     onBookSelected: (Book) -> Unit,
     /** Opens [Book] to play the listening paused in it, as Continue listening asks. */
     onResumeListening: (Book) -> Unit,
+    /** Opens [Book] to listen to its audiobook, as Book details' Listen does. */
+    onListen: (Book) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenNotes: () -> Unit,
     onOpenStats: () -> Unit,
@@ -271,6 +275,7 @@ fun LibraryScreen(
     onShowSeries: (Boolean) -> Unit = {},
     /** Narrows the Library to one reading state, or clears that axis with an empty set. */
     onSetReadingFilter: (Set<LibraryFilterOption>) -> Unit = {},
+    onSetHomeFilter: (Set<LibraryFilterOption>) -> Unit = {},
     onClearFilters: () -> Unit = {},
     onSetLayout: (LibraryLayout) -> Unit = {},
     onSetShelfGrouping: (ShelfGrouping) -> Unit = {},
@@ -293,8 +298,7 @@ fun LibraryScreen(
     onSetSearchActive: (Boolean) -> Unit = {},
     onSeriesSelected: (SeriesShelf) -> Unit = {},
     onStartWithFreeBooks: () -> Unit = {},
-    onTrySampleBook: () -> Unit = {},
-    openingSample: Boolean = false,
+    samples: SamplePicker? = null,
     onRestoreBackup: () -> Unit = {},
     notice: Notice? = null,
     onNoticeShown: (Long) -> Unit = {},
@@ -336,6 +340,7 @@ fun LibraryScreen(
     var confirmRemoveFromLibrary by remember { mutableStateOf<Book?>(null) }
     var confirmRemoveDownload by remember { mutableStateOf<Book?>(null) }
     var choosingStyle by remember { mutableStateOf(false) }
+    var choosingSample by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val resources = LocalResources.current
     var syncing by remember { mutableStateOf(false) }
@@ -425,6 +430,15 @@ fun LibraryScreen(
         }
     }
     val openShelfBook: (Book) -> Unit = { book -> openBook(book, resumeListening = false) }
+    // Read aloud is only built once the hero's book has an audiobook to offer.
+    val canListen = state.home.currentListenable &&
+        (LocalContext.current.applicationContext as? LiseurApplication)?.container?.readAloud?.isAvailable == true
+    // A book still on the server is fetched first, and asked to pick up a saved listening.
+    val listenToBook: ((Book) -> Unit)? = if (canListen) {
+        { book -> if (book.openableUrl == null) openBook(book, resumeListening = true) else onListen(book) }
+    } else {
+        null
+    }
     // One row above the books, whatever style is showing. Whether it
     // belongs at all is decided with the state (continueListeningFor), so
     // this only draws it.
@@ -918,6 +932,16 @@ fun LibraryScreen(
                                         onBrowseLibraries()
                                     },
                                 )
+                                if (samples != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.try_sample_books)) },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null) },
+                                        onClick = {
+                                            addMenuOpen = false
+                                            choosingSample = true
+                                        },
+                                    )
+                                }
                             }
                         }
                         // A menu rather than more icons. The bar is
@@ -1109,8 +1133,7 @@ fun LibraryScreen(
                         onAddBook = onAddBook,
                         onAddFolder = onAddFolder,
                         onStartWithFreeBooks = onStartWithFreeBooks,
-                        onTrySampleBook = onTrySampleBook,
-                        openingSample = openingSample,
+                        samples = samples,
                         onConnectServer = onConnectEmptyLibrary,
                         onRestoreBackup = onRestoreBackup,
                         librarySync = (LocalContext.current.applicationContext as? LiseurApplication)
@@ -1138,16 +1161,18 @@ fun LibraryScreen(
                         onBookSelected = openShelfBook,
                         onBookLongPress = { sheetBook = it },
                         onOpenBookDetails = onOpenBookDetails,
+                        onListen = listenToBook,
                         onSeriesSelected = onSeriesSelected,
                         onChooseStyle = { choosingStyle = true },
                         onOpenShelf = { kind ->
                             when (kind) {
-                                HomeShelfKind.READING -> onSetReadingFilter(setOf(LibraryFilterOption.IN_PROGRESS))
-                                HomeShelfKind.TO_READ -> onSetReadingFilter(setOf(LibraryFilterOption.UNREAD))
-                                HomeShelfKind.FINISHED -> onSetReadingFilter(setOf(LibraryFilterOption.FINISHED))
-                                HomeShelfKind.ALL -> onSetReadingFilter(ALL_READING_STATES)
+                                HomeShelfKind.AUDIOBOOKS -> onSetHomeFilter(setOf(LibraryFilterOption.HAS_AUDIOBOOK))
+                                HomeShelfKind.READING -> onSetHomeFilter(setOf(LibraryFilterOption.IN_PROGRESS))
+                                HomeShelfKind.TO_READ -> onSetHomeFilter(setOf(LibraryFilterOption.UNREAD))
+                                HomeShelfKind.FINISHED -> onSetHomeFilter(setOf(LibraryFilterOption.FINISHED))
+                                HomeShelfKind.ALL -> onSetHomeFilter(ALL_READING_STATES)
                                 HomeShelfKind.SERIES -> {
-                                    onSetReadingFilter(ALL_READING_STATES)
+                                    onSetHomeFilter(ALL_READING_STATES)
                                     // With the tabs, the Series tab groups them.
                                     if (!layout.tabs) onSetGroupBySeries(true)
                                 }
@@ -1155,7 +1180,7 @@ fun LibraryScreen(
                             showCatalogue(kind == HomeShelfKind.SERIES)
                         },
                         onOpenRecent = {
-                            onSetReadingFilter(setOf(LibraryFilterOption.UNREAD))
+                            onSetHomeFilter(setOf(LibraryFilterOption.UNREAD))
                             if (state.sort != LibrarySort.ADDED) {
                                 onSetSort(LibrarySort.ADDED)
                             } else if (state.sortReversed) {
@@ -1164,7 +1189,7 @@ fun LibraryScreen(
                             showCatalogue(false)
                         },
                         onBrowseAll = {
-                            onSetReadingFilter(ALL_READING_STATES)
+                            onSetHomeFilter(ALL_READING_STATES)
                             showCatalogue(false)
                         },
                         bottomInset = bottomInset,
@@ -1318,6 +1343,10 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    if (choosingSample && samples != null) {
+        SampleSheet(kind = null, picker = samples, onDismiss = { choosingSample = false })
     }
 
     if (choosingStyle) {
@@ -2367,7 +2396,7 @@ private fun QuickFilterChips(
     onSetGroupBySeries: (Boolean) -> Unit,
 ) {
     val reading = state.filters.options.filterTo(mutableSetOf()) {
-        it.group == com.chmouel.liseur.domain.FilterGroup.READING
+        it.group == FilterGroup.READING
     }
     val counts = state.quickCounts
     val chips = listOf(
@@ -2385,7 +2414,7 @@ private fun QuickFilterChips(
                 // With nothing finished, the default shelf already holds every
                 // book, so All reads as the chip in use.
                 val selected = reading == options ||
-                    (options == ALL_READING_STATES && reading.isEmpty() && counts.finished == 0)
+                    (options == ALL_READING_STATES && reading.isEmpty() && (counts.finished == 0 || !state.filters.hidesFinished))
                 androidx.compose.material3.FilterChip(
                     selected = selected,
                     onClick = {
@@ -2688,6 +2717,7 @@ internal fun searchHighlighted(text: String, query: String?): AnnotatedString {
 @Composable
 internal fun bookStateDescription(book: Book, progress: DownloadProgress?): String {
     val state = when {
+        progress?.paused == true -> stringResource(R.string.whole_book_paused)
         progress?.queued == true -> stringResource(R.string.state_download_queued)
         progress != null -> stringResource(R.string.state_downloading)
         book.finished -> stringResource(R.string.state_finished)
@@ -3105,6 +3135,8 @@ private fun LibraryFilterOption.label(): String = stringResource(
     when (this) {
         LibraryFilterOption.RATED -> R.string.evaluation_rated
         LibraryFilterOption.UNRATED -> R.string.evaluation_unrated
+        LibraryFilterOption.HAS_AUDIOBOOK -> R.string.filter_has_audiobook
+        LibraryFilterOption.AUDIOBOOK_DOWNLOADED -> R.string.filter_audiobook_downloaded
         LibraryFilterOption.DOWNLOADED -> R.string.filter_downloaded
         LibraryFilterOption.NOT_DOWNLOADED -> R.string.filter_not_downloaded
         LibraryFilterOption.UNREAD -> R.string.filter_unread
@@ -3147,9 +3179,10 @@ private fun FilterMenu(
 ) {
     var open by remember { mutableStateOf(false) }
     val filters = state.filters
+    val showAllStates = (state.seriesView || filters.options.any { it.group == FilterGroup.AUDIOBOOK }) &&
+        filters.options.containsAll(ALL_READING_STATES)
     val active = LibraryFilterOption.entries.filter { option ->
-        option in filters.options && !(state.seriesView && ALL_READING_STATES.all { it in filters.options } &&
-            option in ALL_READING_STATES)
+        option in filters.options && !(showAllStates && option in ALL_READING_STATES)
     }
     val grouped = stringResource(R.string.filter_group_series)
     // The grouping is a view mode offered from the filter menu, not a
@@ -3204,6 +3237,15 @@ private fun FilterMenu(
                         LibraryFilterOption.DOWNLOADED,
                         LibraryFilterOption.NOT_DOWNLOADED,
                     ),
+                    filters = filters,
+                    onToggleFilter = onToggleFilter,
+                )
+                HorizontalDivider()
+            }
+            if (state.hasAudiobooks) {
+                FilterMenuHeading(stringResource(R.string.home_tile_audiobooks))
+                FilterMenuOptions(
+                    options = listOf(LibraryFilterOption.HAS_AUDIOBOOK, LibraryFilterOption.AUDIOBOOK_DOWNLOADED),
                     filters = filters,
                     onToggleFilter = onToggleFilter,
                 )

@@ -2,6 +2,7 @@ package com.chmouel.liseur.data.library
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
@@ -34,12 +35,15 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.readium.r2.shared.util.AbsoluteUrl
 import org.readium.r2.shared.util.asset.AssetRetriever
+import org.readium.r2.shared.util.getOrElse
 import org.readium.r2.shared.util.http.DefaultHttpClient
+import org.readium.r2.shared.util.toDebugDescription
 import org.readium.r2.streamer.PublicationOpener
 import org.readium.r2.streamer.parser.DefaultPublicationParser
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /** The `file` source of the details screen (ADR-0016): what is read, when, and when it goes. */
 @Config(sdk = [35], application = android.app.Application::class)
@@ -51,6 +55,8 @@ class FileMetadataIndexTest {
 
     private lateinit var db: LiseurDatabase
     private lateinit var removal: BookRemoval
+    private lateinit var retriever: AssetRetriever
+    private lateinit var publicationOpener: PublicationOpener
     private lateinit var library: LocalLibraryRepository
 
     /** Runs once, just before the next write transaction: whatever the user did while a file was read. */
@@ -76,13 +82,14 @@ class FileMetadataIndexTest {
             metadataDao = db.bookMetadataDao(),
         )
         val httpClient = DefaultHttpClient()
-        val retriever = AssetRetriever(context.contentResolver, httpClient)
+        retriever = permissionSafeAssetRetriever(context.contentResolver, httpClient)
+        publicationOpener = PublicationOpener(
+            DefaultPublicationParser(context, httpClient = httpClient, assetRetriever = retriever, pdfFactory = null),
+        )
         library = LocalLibraryRepository(
             context = context,
             assetRetriever = retriever,
-            publicationOpener = PublicationOpener(
-                DefaultPublicationParser(context, httpClient = httpClient, assetRetriever = retriever, pdfFactory = null),
-            ),
+            publicationOpener = publicationOpener,
             bookDao = db.bookDao(),
             folderDao = db.libraryFolderDao(),
             bookRemoval = removal,
@@ -94,6 +101,7 @@ class FileMetadataIndexTest {
     fun close() {
         BookRemovalTest.FakeDocs.children = emptyMap()
         BookRemovalTest.FakeDocs.files = emptyMap()
+        BookRemovalTest.FakeDocs.returnedColumns = null
         db.close()
     }
 
@@ -125,9 +133,29 @@ class FileMetadataIndexTest {
     }
 
     @Test
-    fun `the backfill reads old books once and retries files that would not open`() = runTest {
-        val epub = folder.newFile("old.epub").also { it.writeText("not yet a book") }
+    fun `malformed publication errors are logged and backfill retries them`() = runTest {
+        val epub = folder.newFile("old.epub").also { file ->
+            ZipOutputStream(file.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("not-an-epub"))
+                zip.write("not yet a book".toByteArray())
+                zip.closeEntry()
+            }
+        }
         val url = Uri.fromFile(epub).toString()
+        val asset = retriever.retrieve(AbsoluteUrl(url)!!).getOrElse {
+            error("Could not retrieve test EPUB: ${it.toDebugDescription()}")
+        }
+        val openError = try {
+            publicationOpener.open(asset, allowUserInteraction = false).failureOrNull()?.toDebugDescription()
+        } finally {
+            asset.close()
+        } ?: error("The malformed file should fail while opening")
+        assertEquals(ImportResult.Failed, library.importBook(Uri.fromFile(epub)))
+        val messages = ShadowLog.getLogsForTag("local-library").map { it.msg }
+        assertTrue(
+            "Expected the publication error in $messages",
+            messages.any { "Could not open book publication $url:" in it && openError in it },
+        )
         db.bookDao().upsert(book(url).copy(downloadState = DownloadState.DOWNLOADED, localUri = url))
 
         library.backfillMetadata(batchSize = 1)
@@ -185,6 +213,77 @@ class FileMetadataIndexTest {
 
         assertTrue(db.bookDao().getByUrl(aliasUrl)!!.fileMetadataChecked)
         assertEquals("The subtitle", fileRow(aliasUrl)?.subtitle)
+    }
+
+    @Test
+    fun `scanning a folder finds books when the provider ignores projection column order`() = runTest {
+        BookRemovalTest.FakeDocs.returnedColumns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_FLAGS,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
+        val rootBookId = "primary:Books/root.epub"
+        val subDirId = "primary:Books/Sub Folder"
+        val nestedBookId = "primary:Books/Sub Folder/Book, The.epub"
+        BookRemovalTest.FakeDocs.children = mapOf(
+            "primary:Books" to listOf(
+                listOf<Any?>(rootBookId, "root.epub", "application/octet-stream", 1_700L),
+                listOf<Any?>(subDirId, "Sub Folder", DocumentsContract.Document.MIME_TYPE_DIR, 1_700L),
+            ),
+            subDirId to listOf(
+                listOf<Any?>(nestedBookId, "Book, The.epub", "application/epub+zip", 1_800L),
+            ),
+        )
+        BookRemovalTest.FakeDocs.files = mapOf(
+            rootBookId to folder.newFile("root.epub").also { writeEpub(it, RICH_METADATA) },
+            nestedBookId to folder.newFile("nested.epub").also { writeEpub(it, RICH_METADATA) },
+        )
+
+        library.addFolder(Uri.parse("content://$DOCS_AUTHORITY/tree/primary%3ABooks"))
+
+        val books = db.bookDao().allOnce().map { it.url }.toSet()
+        assertEquals(
+            setOf(
+                "content://$DOCS_AUTHORITY/tree/primary%3ABooks/document/primary%3ABooks%2Froot.epub",
+                "content://$DOCS_AUTHORITY/tree/primary%3ABooks/document/primary%3ABooks%2FSub%20Folder%2FBook%2C%20The.epub",
+            ),
+            books,
+        )
+    }
+
+    @Test
+    fun `missing mime type column marks the scan incomplete so existing books are not pruned`() = runTest {
+        BookRemovalTest.FakeDocs.returnedColumns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        )
+        val tree = "content://$DOCS_AUTHORITY/tree/primary%3ABooks"
+        val rootBookId = "primary:Books/root.epub"
+        val nestedUrl = "$tree/document/primary%3ABooks%2FSub%2Fnested.epub"
+        BookRemovalTest.FakeDocs.children = mapOf(
+            "primary:Books" to listOf(
+                listOf<Any?>(rootBookId, "root.epub", "application/epub+zip", 1_700L),
+            ),
+        )
+        BookRemovalTest.FakeDocs.files = mapOf(
+            rootBookId to folder.newFile("root.epub").also { writeEpub(it, RICH_METADATA) },
+        )
+        db.libraryFolderDao().upsert(LibraryFolder(tree, 1))
+        db.bookDao().upsert(book(nestedUrl).copy(source = tree))
+
+        library.rescanAll()
+
+        val books = db.bookDao().allOnce().map { it.url }.toSet()
+        assertEquals(
+            setOf(
+                "$tree/document/primary%3ABooks%2Froot.epub",
+                nestedUrl,
+            ),
+            books,
+        )
     }
 
     @Test

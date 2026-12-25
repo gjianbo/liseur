@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.chmouel.liseur.domain.LibraryLayout
 import com.chmouel.liseur.domain.LibraryScope
+import com.chmouel.liseur.readaloud.PlayerSize
 import com.chmouel.liseur.reader.dictionary.ALT_LANGUAGE_OFF
 import com.chmouel.liseur.reader.annotations.SelectionAction
 import com.chmouel.liseur.reader.annotations.SelectionActionIcon
@@ -34,6 +35,44 @@ class AppSettingsRepositoryTest {
 
     private fun LibraryScope.opposite(): LibraryScope =
         if (this == LibraryScope.SIMPLE) LibraryScope.DETAILED else LibraryScope.SIMPLE
+
+    @Test
+    fun `read aloud speed survives a backup at full precision`() = runTest {
+        val source = AppSettingsRepository(store())
+        val restored = AppSettingsRepository(store("restored.preferences_pb"))
+        for (speed in listOf(1.25f, 1.3f, 2.4f)) {
+            source.setReadAloudSpeed(speed)
+            val backup = JSONObject(source.backupValues().toString())
+            assertEquals(speed, backup.getDouble("read_aloud_speed").toFloat())
+            restored.restoreBackupValues(backup)
+            assertEquals(speed, restored.current().readAloudSpeed)
+        }
+    }
+
+    @Test
+    fun `the listening player size stays on this device`() = runTest {
+        val store = store("player-size.preferences_pb")
+        val repo = AppSettingsRepository(store)
+        assertEquals(PlayerSize.MINI, repo.current().listeningPlayerSize)
+        repo.setListeningPlayerSize(PlayerSize.EXPANDED)
+        assertEquals(PlayerSize.EXPANDED, repo.current().listeningPlayerSize)
+        repo.setListeningPlayerSize(PlayerSize.FULL)
+        assertEquals(PlayerSize.FULL, repo.current().listeningPlayerSize)
+        assertFalse(JSONObject(repo.backupValues().toString()).has("listening_player_size"))
+
+        store.edit { it[stringPreferencesKey("listening_player_size")] = "HUGE" }
+        assertEquals(PlayerSize.MINI, repo.current().listeningPlayerSize)
+    }
+
+    @Test
+    fun `the narration question is answered once and stays on this device`() = runTest {
+        val repo = AppSettingsRepository(store("narration-intro.preferences_pb"))
+        assertFalse(repo.current().narrationIntroSeen)
+        repo.setNarrationIntroSeen()
+        repo.setNarrationIntroSeen()
+        assertTrue(repo.current().narrationIntroSeen)
+        assertFalse(JSONObject(repo.backupValues().toString()).has("narration_intro_seen"))
+    }
 
     @Test
     fun `concurrent selection toolbar edits preserve every change`() = runTest {

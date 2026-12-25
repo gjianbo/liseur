@@ -1,6 +1,7 @@
 package com.chmouel.liseur.data.db
 
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -312,6 +313,44 @@ class ReadingProgressDaoTest {
 
         assertTrue(applied)
         assertEquals(0.9, row().totalProgression!!, 1e-9)
+    }
+
+    @Test
+    fun `a failed peer settlement or local turn rolls back the remote chain with the position`() = runTest {
+        read(0.2)
+        val local = row()
+        assertTrue(dao.applyPull(book, local.localRevision, 0.4, "Reading", account, 2_000, now = 2_500))
+        val first = row()
+        suspend fun pull() = dao.applyUnattendedPeerPull(book, first.localRevision, 0.7, "Reading", 3_000)
+        val failure = runCatching {
+            db.withTransaction {
+                assertTrue(pull())
+                error("Settlement failed")
+            }
+        }.exceptionOrNull()
+        assertEquals("Settlement failed", failure?.message)
+        assertEquals(first, row())
+        assertTrue(pull())
+        val retried = row()
+        assertEquals(local.positionRevision, retried.remotePullFrom)
+
+        val localFailure = runCatching {
+            db.withTransaction {
+                read(0.8, 4_000)
+                assertNull(row().remotePullFrom)
+                error("Local write failed")
+            }
+        }.exceptionOrNull()
+        assertEquals("Local write failed", localFailure?.message)
+        assertEquals(retried, row())
+    }
+
+    @Test
+    fun `a peer pull that creates the row preserves an absent checkpoint revision`() = runTest {
+        assertTrue(dao.applyPeerPull(book, 0, 0.4, "Reading", 2_000))
+        assertEquals(-1L, row().remotePullFrom)
+        assertTrue(dao.applyPeerPull(book, 1, 0.7, "Reading", 3_000))
+        assertEquals(-1L, row().remotePullFrom)
     }
 
     @Test
@@ -653,6 +692,20 @@ class ReadingProgressDaoTest {
         // overtook it was never weighed.
         assertEquals(1L, row.ackedRevision)
         assertTrue(row.isDirty)
+    }
+
+    @Test
+    fun `partial narration persists current and peak coverage until an ordinary page turn`() = runTest {
+        for (at in listOf(0.98, 0.99)) {
+            dao.recordLocal(book, "{}", at, null, null, null, null, "Reading", 1000,
+                resumesReading = true, peakCoverage = "partial")
+            assertEquals("Reading", row().status)
+            assertEquals("partial", row().coverage)
+            assertEquals("partial", row().peakCoverage)
+        }
+        read(0.4)
+        assertNull(row().coverage)
+        assertEquals("partial", row().peakCoverage)
     }
 
     // -- The coverage a peak keeps -----------------------------------------

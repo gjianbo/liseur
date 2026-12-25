@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -29,11 +30,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -152,6 +155,8 @@ internal fun HomeLibrary(
     vocabularyMenu: @Composable (Long, Boolean, () -> Unit) -> Unit = { _, _, _ -> },
     /** The shelf's Continue listening row, drawn above everything else. */
     header: (@Composable () -> Unit)? = null,
+    /** Listens to the hero's book; offered only when that book has an audiobook. */
+    onListen: ((Book) -> Unit)? = null,
 ) {
     val desk = state.home
     val wide = widthClass() != WidthClass.COMPACT
@@ -180,6 +185,7 @@ internal fun HomeLibrary(
                         detail = hero?.takeIf { it.bookUrl == current.book.url },
                         onOpen = { onBookSelected(current.book) },
                         onActions = { onBookLongPress(current.book) },
+                        onListen = onListen?.takeIf { desk.currentListenable }?.let { listen -> { listen(current.book) } },
                         modifier = cardModifier,
                     )
 
@@ -766,6 +772,7 @@ private fun HomeHero(
     detail: HeroDetail?,
     onOpen: () -> Unit,
     onActions: () -> Unit,
+    onListen: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val progression = entry.progression
@@ -788,6 +795,7 @@ private fun HomeHero(
         action = stringResource(R.string.home_continue),
         onOpen = onOpen,
         onActions = onActions,
+        onListen = onListen,
         modifier = modifier,
     )
 }
@@ -824,6 +832,7 @@ private fun HeroCard(
     onOpen: () -> Unit,
     onActions: () -> Unit,
     modifier: Modifier = Modifier,
+    onListen: (() -> Unit)? = null,
 ) {
     val eInk = LocalEInk.current
     val palette = homePalette()
@@ -911,17 +920,19 @@ private fun HeroCard(
                     // too little for the icon, the label and the actions button.
                     BoxWithConstraints(Modifier.padding(top = 16.dp)) {
                     val roomy = maxWidth >= 200.dp
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (eInk || palette == null) {
-                            FilledTonalButton(
-                                onClick = onOpen,
-                                contentPadding = if (roomy) {
-                                    ButtonDefaults.ButtonWithIconContentPadding
-                                } else {
-                                    ButtonDefaults.TextButtonContentPadding
-                                },
-                                modifier = Modifier.weight(1f, fill = false),
-                            ) { HeroActionLabel(action, icon = roomy) }
+                    val lineWidth = maxWidth
+                    val plain = eInk || palette == null
+                    val padding = when {
+                        !plain -> PaddingValues(horizontal = if (roomy) 20.dp else 16.dp, vertical = 12.dp)
+                        roomy -> ButtonDefaults.ButtonWithIconContentPadding
+                        else -> ButtonDefaults.TextButtonContentPadding
+                    }
+                    val readIcon = Icons.AutoMirrored.Outlined.MenuBook.takeIf { roomy }
+                    val continueButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+                        if (plain) {
+                            FilledTonalButton(onClick = onOpen, contentPadding = padding, modifier = buttonModifier) {
+                                HeroActionLabel(action, readIcon)
+                            }
                         } else {
                             Button(
                                 onClick = onOpen,
@@ -929,17 +940,17 @@ private fun HeroCard(
                                     containerColor = palette.accent,
                                     contentColor = palette.onAccent,
                                 ),
-                                contentPadding = PaddingValues(horizontal = if (roomy) 20.dp else 16.dp, vertical = 12.dp),
-                                // Measured after the actions button, so a long
-                                // label gives way rather than pushing it out.
-                                modifier = Modifier.weight(1f, fill = false),
-                            ) { HeroActionLabel(action, icon = roomy) }
+                                contentPadding = padding,
+                                modifier = buttonModifier,
+                            ) { HeroActionLabel(action, readIcon) }
                         }
+                    }
+                    val actionsButton: @Composable (Modifier) -> Unit = { buttonModifier ->
                         Surface(
                             shape = CircleShape,
                             color = palette?.card ?: Color.Transparent,
                             border = BorderStroke(1.dp, palette?.cardBorder ?: MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.padding(start = 12.dp).size(44.dp),
+                            modifier = buttonModifier.size(44.dp),
                         ) {
                             IconButton(onClick = onActions) {
                                 Icon(
@@ -947,6 +958,41 @@ private fun HeroCard(
                                     contentDescription = stringResource(R.string.book_actions),
                                 )
                             }
+                        }
+                    }
+                    if (onListen == null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Measured after the actions button, so a long
+                            // label gives way rather than pushing it out.
+                            continueButton(Modifier.weight(1f, fill = false))
+                            actionsButton(Modifier.padding(start = 12.dp))
+                        }
+                    } else {
+                        // Three buttons do not fit the phone's column on one
+                        // line: Listen wraps beside the actions button.
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            continueButton(Modifier.widthIn(max = lineWidth))
+                            OutlinedButton(
+                                onClick = onListen,
+                                contentPadding = padding,
+                                colors = if (plain) {
+                                    ButtonDefaults.outlinedButtonColors()
+                                } else {
+                                    ButtonDefaults.outlinedButtonColors(
+                                        containerColor = palette.card,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                },
+                                border = BorderStroke(1.dp, palette?.cardBorder ?: MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.widthIn(max = lineWidth),
+                            ) {
+                                HeroActionLabel(stringResource(R.string.home_listen), Icons.Outlined.Headphones.takeIf { roomy })
+                            }
+                            actionsButton(Modifier)
                         }
                     }
                     }
@@ -965,10 +1011,10 @@ private fun HeroCard(
 }
 
 @Composable
-private fun HeroActionLabel(action: String, icon: Boolean) {
-    if (icon) {
+private fun HeroActionLabel(action: String, icon: ImageVector?) {
+    if (icon != null) {
         Icon(
-            Icons.AutoMirrored.Outlined.MenuBook,
+            icon,
             contentDescription = null,
             modifier = Modifier.padding(end = 8.dp),
         )
@@ -1007,6 +1053,7 @@ private val HomeShelfKind.label: Int
     get() = when (this) {
         HomeShelfKind.READING -> R.string.home_tile_reading
         HomeShelfKind.TO_READ -> R.string.home_tile_to_read
+        HomeShelfKind.AUDIOBOOKS -> R.string.home_tile_audiobooks
         HomeShelfKind.SERIES -> R.string.home_tile_series
         HomeShelfKind.FINISHED -> R.string.home_tile_finished
         HomeShelfKind.ALL -> R.string.home_tile_all
@@ -1016,6 +1063,7 @@ private val HomeShelfKind.note: Int
     get() = when (this) {
         HomeShelfKind.READING -> R.plurals.home_note_almost_done
         HomeShelfKind.TO_READ -> R.plurals.home_note_added_lately
+        HomeShelfKind.AUDIOBOOKS -> R.plurals.home_note_audio_downloaded
         HomeShelfKind.SERIES -> R.plurals.home_note_series_underway
         HomeShelfKind.FINISHED -> R.plurals.home_note_this_month
         HomeShelfKind.ALL -> R.plurals.home_note_added_lately
@@ -1025,6 +1073,7 @@ internal val HomeShelfKind.icon: ImageVector
     get() = when (this) {
         HomeShelfKind.READING -> Icons.Outlined.AutoStories
         HomeShelfKind.TO_READ -> Icons.Outlined.BookmarkBorder
+        HomeShelfKind.AUDIOBOOKS -> Icons.Outlined.Headphones
         HomeShelfKind.SERIES -> Icons.Outlined.Layers
         HomeShelfKind.FINISHED -> Icons.Outlined.TaskAlt
         HomeShelfKind.ALL -> Icons.Outlined.LocalLibrary
@@ -1034,7 +1083,7 @@ private fun HomePalette.tint(kind: HomeShelfKind): TileTint = when (kind) {
     HomeShelfKind.READING -> reading
     HomeShelfKind.TO_READ -> toRead
     // Only ever shown in the Series tile's place, so it borrows its colours.
-    HomeShelfKind.SERIES, HomeShelfKind.ALL -> series
+    HomeShelfKind.SERIES, HomeShelfKind.ALL, HomeShelfKind.AUDIOBOOKS -> series
     HomeShelfKind.FINISHED -> finished
 }
 
@@ -1178,12 +1227,22 @@ private fun ShelfTile(
                     )
                     .padding(16.dp),
             ) {
-                Icon(
-                    imageVector = tile.kind.icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(30.dp),
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = tile.kind.icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(30.dp),
+                    )
+                    if (tile.kind == HomeShelfKind.AUDIOBOOKS) {
+                        Spacer(Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                            tile.covers.asReversed().forEach { book ->
+                                BookCover(book, Modifier.size(21.dp, 30.dp), RoundedCornerShape(3.dp))
+                            }
+                        }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.Bottom,
                     modifier = Modifier.padding(top = 14.dp),
@@ -1192,6 +1251,10 @@ private fun ShelfTile(
                         Text(
                             text = stringResource(tile.kind.label),
                             style = MaterialTheme.typography.titleMedium,
+                            autoSize = TextAutoSize.StepBased(
+                                minFontSize = 12.sp,
+                                maxFontSize = MaterialTheme.typography.titleMedium.fontSize,
+                            ),
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

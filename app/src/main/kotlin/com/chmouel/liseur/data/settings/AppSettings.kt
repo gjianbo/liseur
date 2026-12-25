@@ -28,6 +28,7 @@ import com.chmouel.liseur.domain.ShelfBackdrop
 import com.chmouel.liseur.domain.ShelfGrouping
 import com.chmouel.liseur.domain.ShelfTone
 import com.chmouel.liseur.domain.StatsRange
+import com.chmouel.liseur.readaloud.PlayerSize
 import com.chmouel.liseur.reader.annotations.SelectionActionLayout
 import com.chmouel.liseur.reader.annotations.HighlightPalette
 import com.chmouel.liseur.reader.annotations.HighlightTint
@@ -337,6 +338,10 @@ enum class DefinitionTarget(val id: String) {
  *   speaks.
  * @param readAloudSentencesPerRequest How many sentences reading aloud asks
  *   the voice for at once, as stored; see `BoundedSentenceTokenizer`.
+ * @param listeningPlayerSize The player size listening last used, which
+ *   the next session opens in. Kept on this device only.
+ * @param narrationIntroSeen Whether the one-time question about listening
+ *   to a narrated book has been answered. Kept on this device only.
  * @param deviceVoice The voice of the device's own speech engine reading
  *   aloud uses, by the engine's name for it, or null to pick one
  *   automatically; see `DeviceVoices.pick`.
@@ -460,6 +465,8 @@ data class AppSettings(
     val focusReadingAutoAdvance: Boolean = false,
     val readAloudSentencesPerRequest: Int = 1,
     val readAloudContext: Boolean = false,
+    val listeningPlayerSize: PlayerSize = PlayerSize.Default,
+    val narrationIntroSeen: Boolean = false,
     val deviceVoice: String? = null,
     /** The voice chosen for each language, per speech service; see [VoicePreference]. */
     val voicePreferences: List<VoicePreference> = emptyList(),
@@ -679,6 +686,8 @@ class AppSettingsRepository(
         val FOCUS_READING_AUTO_ADVANCE = booleanPreferencesKey("focus_reading_auto_advance")
         val READ_ALOUD_SENTENCES_PER_REQUEST = intPreferencesKey("read_aloud_sentences_per_request")
         val READ_ALOUD_CONTEXT = booleanPreferencesKey(READ_ALOUD_CONTEXT_NAME)
+        val LISTENING_PLAYER_SIZE = stringPreferencesKey("listening_player_size")
+        val NARRATION_INTRO_SEEN = booleanPreferencesKey("narration_intro_seen")
         val READ_ALOUD_DEVICE_VOICE = stringPreferencesKey("read_aloud_device_voice")
         val READ_ALOUD_VOICE_PREFERENCES = stringPreferencesKey("read_aloud_voice_preferences")
         val TRANSLATION_GEMINI_MODEL = stringPreferencesKey(TRANSLATION_GEMINI_MODEL_NAME)
@@ -843,6 +852,9 @@ class AppSettingsRepository(
             readAloudSentencesPerRequest = (p[Keys.READ_ALOUD_SENTENCES_PER_REQUEST] ?: 1)
                 .coerceIn(AppSettings.SENTENCES_PER_REQUEST),
             readAloudContext = p[Keys.READ_ALOUD_CONTEXT] ?: false,
+            listeningPlayerSize = PlayerSize.entries.firstOrNull { it.name == p[Keys.LISTENING_PLAYER_SIZE] }
+                ?: PlayerSize.Default,
+            narrationIntroSeen = p[Keys.NARRATION_INTRO_SEEN] ?: false,
             deviceVoice = p[Keys.READ_ALOUD_DEVICE_VOICE],
             voicePreferences = VoicePreferences.decode(p[Keys.READ_ALOUD_VOICE_PREFERENCES]),
             translationProvider = p[ServerSettings.TRANSLATION_PROVIDER],
@@ -1568,6 +1580,14 @@ class AppSettingsRepository(
 
     suspend fun setReadAloudSpeed(speed: Float) {
         store.edit { it[Keys.READ_ALOUD_SPEED] = speed }
+    }
+
+    suspend fun setListeningPlayerSize(size: PlayerSize) {
+        store.edit { it[Keys.LISTENING_PLAYER_SIZE] = size.name }
+    }
+
+    suspend fun setNarrationIntroSeen() {
+        store.edit { it[Keys.NARRATION_INTRO_SEEN] = true }
     }
 
     suspend fun setReadAloudFocusMode(enabled: Boolean) {

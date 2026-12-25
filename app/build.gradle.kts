@@ -111,7 +111,7 @@ android {
         // its own database, DataStore and SAF grant, so the installed
         // app is never touched.
         //
-        // Only the id and the label differ: it is the debug build in
+        // The id, label and icon differ. It is the debug build in
         // every other respect, debug-signed and unminified, so what is
         // tested here behaves the way `make run` behaves on the
         // emulator. `release` is deliberately not its base — F-Droid
@@ -287,6 +287,8 @@ dependencies {
     // service is Play's.
     implementation(libs.readium.navigator.media.tts)
     implementation(libs.media3.session)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.datasource.okhttp)
 
     // Already inside readium-navigator, which uses it to lift footnotes out
     // of a chapter. Declared here because the reader parses notes of its own
@@ -348,4 +350,5 @@ dependencies {
     // Replays every exported schema against the next migration, so an
     // upgrade cannot quietly drop a column full of reading positions.
     testImplementation(libs.room.testing)
+    testImplementation(libs.androidx.work.testing)
 }

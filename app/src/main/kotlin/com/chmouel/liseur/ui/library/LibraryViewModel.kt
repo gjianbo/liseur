@@ -30,10 +30,12 @@ import com.chmouel.liseur.data.db.UploadRefusalDao
 import com.chmouel.liseur.data.library.FinishedState
 import com.chmouel.liseur.data.library.ImportResult
 import com.chmouel.liseur.data.library.LocalLibraryRepository
+import com.chmouel.liseur.data.library.SampleEntry
 import com.chmouel.liseur.data.library.shareLatest
 import com.chmouel.liseur.data.library.fileBookInSeries
 import com.chmouel.liseur.data.library.openableUri
 import com.chmouel.liseur.data.markdown.isMarkdownBook
+import com.chmouel.liseur.data.remote.BookSyncMode
 import com.chmouel.liseur.data.remote.BookUploadRepository
 import com.chmouel.liseur.data.remote.CatalogStatus
 import com.chmouel.liseur.data.remote.RemoteAccountRepository
@@ -107,9 +109,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -355,6 +359,7 @@ data class LibraryUiState(
     val libraryIsEmpty: Boolean = true,
     /** Whether anything is archived, so the way to it is only offered when there is one. */
     val hasArchived: Boolean = false,
+    val hasAudiobooks: Boolean = false,
     /**
      * Whether the shelf holds a finished book, which by default is a
      * book it is not showing. What lets an empty-looking shelf say where
@@ -454,10 +459,15 @@ internal fun matchingSeries(
     progressions: Map<String, Double>,
     overrides: Map<String, FinishedOverride>,
     rated: Set<String>,
+    downloadedAudiobooks: Set<String> = emptySet(),
 ): List<SeriesShelf> = series.filter { shelf ->
     shelf.volumes.any { volume ->
         val book = volume.book
-        filters.accepts(book, progressions[book.url], overrides[book.url] ?: FinishedOverride.NONE, book.url in rated)
+        filters.accepts(
+            book, progressions[book.url], overrides[book.url] ?: FinishedOverride.NONE,
+            rated = book.url in rated,
+            audioDownloaded = book.url in downloadedAudiobooks,
+        )
     }
 }
 
@@ -970,6 +980,13 @@ class LibraryViewModel(
             .distinctUntilChanged()
             .flowOn(Dispatchers.Main.immediate)
 
+    private val downloadedAudiobooks = account.server
+        .distinctUntilChangedBy { it?.accountKey }
+        .flatMapLatest { server ->
+            server?.let { router.audiobooksFor(it.kind)?.downloadedBooks(it, libraryBooks) }
+                ?: flowOf(emptySet())
+        }.distinctUntilChanged()
+
     val state: StateFlow<LibraryUiState> =
         combine(
             combine(
@@ -992,6 +1009,7 @@ class LibraryViewModel(
                 listeningShelf,
                 externalLibrarySyncActive,
                 librarySync.uploadTarget,
+                downloadedAudiobooks,
             ) { values -> values },
             _searchQuery,
             _isSearchActive,
@@ -1022,6 +1040,9 @@ class LibraryViewModel(
             val rated = (baseValues[15] as List<String>).toSet()
             val listening = baseValues[16] as ListeningShelf
             val uploadTarget = baseValues[18] as LibraryUploadTarget?
+            @Suppress("UNCHECKED_CAST")
+            val audioDownloads = baseValues[19] as Set<String>
+            val hasAudiobooks = books.any { it.hasAudiobook || it.url in audioDownloads }
 
             @Suppress("UNCHECKED_CAST")
             val readAtList = baseValues[7] as List<BookReadAt>
@@ -1097,6 +1118,10 @@ class LibraryViewModel(
                     options =
                         stored.options.filterTo(mutableSetOf()) { option ->
                             when (option) {
+                                LibraryFilterOption.HAS_AUDIOBOOK,
+                                LibraryFilterOption.AUDIOBOOK_DOWNLOADED,
+                                -> hasAudiobooks
+
                                 LibraryFilterOption.DOWNLOADED,
                                 LibraryFilterOption.NOT_DOWNLOADED,
                                 -> server != null
@@ -1133,6 +1158,7 @@ class LibraryViewModel(
                             progressions[it.url],
                             overrides[it.url] ?: FinishedOverride.NONE,
                             rated = it.url in rated,
+                            audioDownloaded = it.url in audioDownloads,
                         )
                     }
 
@@ -1165,8 +1191,12 @@ class LibraryViewModel(
             // unread books should leave a part-read series on the
             // shelf rather than hide the volume that has not been
             // started.
-            val narrowedSeries = matchingSeries(arrangedSeries, filters, progressions, overrides, rated)
-            val seriesTabSeries = matchingSeries(allArrangedSeries, filters, progressions, overrides, rated)
+            val narrowedSeries = matchingSeries(arrangedSeries, filters, progressions, overrides, rated, audioDownloads)
+            val seriesTabSeries = matchingSeries(allArrangedSeries, filters, progressions, overrides, rated, audioDownloads)
+
+            val quickShelf = if (filters.options.any { it.group == FilterGroup.AUDIOBOOK }) {
+                onTheShelf.filter { filters.acceptsAudio(it, it.url in audioDownloads) }
+            } else onTheShelf
 
             val layout = settings.libraryLayout
             val current =
@@ -1253,6 +1283,7 @@ class LibraryViewModel(
                 isSearchActive = searchActive,
                 libraryIsEmpty = books.none { !it.archived },
                 hasArchived = books.any { it.archived },
+                hasAudiobooks = hasAudiobooks,
                 hasFinished = books.any { !it.archived && it.finished },
                 hasServer = server != null,
                 canSyncPositions =
@@ -1315,6 +1346,7 @@ class LibraryViewModel(
                             progressions = progressions,
                             now = System.currentTimeMillis(),
                             thisMonthFrom = LocalDate.now(zone).withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+                            downloadedAudiobooks = audioDownloads,
                             nextUpEligible = { book ->
                                 readingStatusFor(null, overrides[book.url] ?: FinishedOverride.NONE).isNextUp()
                             },
@@ -1325,12 +1357,12 @@ class LibraryViewModel(
                         HomeDesk()
                     },
                 quickCounts =
-                    onTheShelf
+                    quickShelf
                         .map { shelfStateFor(it, progressions[it.url], overrides[it.url] ?: FinishedOverride.NONE) }
                         .let { states ->
                             QuickFilterCounts(
                                 all = states.size,
-                                reading = onTheShelf.count { book ->
+                                reading = quickShelf.count { book ->
                                     LibraryFilters(setOf(LibraryFilterOption.IN_PROGRESS)).accepts(
                                         book, progressions[book.url], overrides[book.url] ?: FinishedOverride.NONE,
                                     )
@@ -1425,7 +1457,7 @@ class LibraryViewModel(
     /**
      * Narrows the reading axis to [options] alone, or clears it with an
      * empty set, leaving availability and the archive as they were. The
-     * Library chips and the Home shelf tiles both come through here.
+     * Library chips keep the current audiobook choice.
      */
     fun setReadingFilter(options: Set<LibraryFilterOption>) {
         editFilters { stored ->
@@ -1433,6 +1465,10 @@ class LibraryViewModel(
                 options = stored.options.filterTo(mutableSetOf()) { it.group != FilterGroup.READING } + options,
             )
         }
+    }
+
+    fun setHomeFilter(options: Set<LibraryFilterOption>) {
+        editFilters { it.forHomeShelf(options) }
     }
 
     fun setGroupBySeries(grouped: Boolean) {
@@ -1727,7 +1763,7 @@ class LibraryViewModel(
         val report = finishedState.finishReporter()
         viewModelScope.launch {
             finishedState.setFinished(book.url, finished, report)
-            positionSync.request(SyncScope.Book(book.url, forceLookup = false), System.currentTimeMillis())
+            positionSync.request(SyncScope.Book(book.url, BookSyncMode.AUTOMATIC), System.currentTimeMillis())
         }
     }
 
@@ -1735,7 +1771,7 @@ class LibraryViewModel(
         val report = finishedState.finishReporter()
         viewModelScope.launch {
             finishedState.setReadingChoice(book.url, choice, report)
-            positionSync.request(SyncScope.Book(book.url, forceLookup = false), System.currentTimeMillis())
+            positionSync.request(SyncScope.Book(book.url, BookSyncMode.AUTOMATIC), System.currentTimeMillis())
         }
     }
 
@@ -2140,32 +2176,63 @@ class LibraryViewModel(
         }
     }
 
-    private val _openingSample = MutableStateFlow(false)
-    val openingSample: StateFlow<Boolean> = _openingSample.asStateFlow()
+    /** The sample being fetched or opened, and how far a download has got. */
+    internal data class SampleProgress(val id: String, val downloaded: Long = 0L, val total: Long = 0L)
 
-    private val _sampleOpenFailed = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val sampleOpenFailed: SharedFlow<Unit> = _sampleOpenFailed.asSharedFlow()
+    private val _sampleProgress = MutableStateFlow<SampleProgress?>(null)
+    internal val sampleProgress: StateFlow<SampleProgress?> = _sampleProgress.asStateFlow()
 
-    fun openSampleBook() {
-        if (_openingSample.value) return
-        _openingSample.value = true
-        viewModelScope.launch {
+    /** A sample whose last attempt failed; [wifiOnly] when mobile data is not allowed. */
+    internal data class SampleFailure(val id: String, val wifiOnly: Boolean = false)
+
+    private val _sampleFailed = MutableStateFlow<SampleFailure?>(null)
+
+    /** The sample whose last attempt failed, so its card offers Retry. */
+    internal val sampleFailed: StateFlow<SampleFailure?> = _sampleFailed.asStateFlow()
+
+    private val _sampleOpened = MutableStateFlow(0)
+
+    /** Incremented when a sample finishes importing and opens in the reader. */
+    internal val sampleOpened: StateFlow<Int> = _sampleOpened.asStateFlow()
+
+    internal val sampleCatalog: StateFlow<List<SampleEntry>> = flow { emit(library.sampleCatalog()) }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    private var sampleJob: Job? = null
+
+    internal fun openSample(entry: SampleEntry) {
+        if (sampleJob?.isActive == true) return
+        _sampleProgress.value = SampleProgress(entry.id, total = if (entry.bundled) 0L else entry.bytes)
+        _sampleFailed.value = null
+        sampleJob = viewModelScope.launch {
             try {
-                val book = when (val result = library.importSampleBook()) {
+                val result = library.importSample(entry) { done, total ->
+                    _sampleProgress.value = SampleProgress(entry.id, done, total)
+                }
+                val book = when (result) {
+                    null -> {
+                        _sampleFailed.value = SampleFailure(entry.id, wifiOnly = true)
+                        return@launch
+                    }
                     is ImportResult.Added -> result.book
                     is ImportResult.AlreadyShelved -> result.book
                     ImportResult.Failed, ImportResult.WebPage -> null
                 }
                 val openable = book?.openableUri()
                 if (openable != null) {
+                    _sampleOpened.value++
                     _openImported.value = ImportedOpen(openable, book.url)
                 } else {
-                    _sampleOpenFailed.tryEmit(Unit)
+                    _sampleFailed.value = SampleFailure(entry.id)
                 }
             } finally {
-                _openingSample.value = false
+                _sampleProgress.value = null
             }
         }
+    }
+
+    fun cancelSample() {
+        sampleJob?.cancel()
     }
 
     /** Takes a book off the shelf without touching its file. */
@@ -2298,7 +2365,8 @@ class LibraryViewModel(
         val Factory: ViewModelProvider.Factory =
             viewModelFactory {
                 initializer {
-                    val container = checkNotNull(this[APPLICATION_KEY]).container
+                    val app = checkNotNull(this[APPLICATION_KEY])
+                    val container = app.container
                     LibraryViewModel(
                         library = container.libraryRepository,
                         finishedState = container.finishedState,

@@ -109,6 +109,7 @@ data class Book(
      * does not count, and for every local book.
      */
     @ColumnInfo(name = "remote_page_count") val remotePageCount: Int? = null,
+    @ColumnInfo(name = "has_audiobook", defaultValue = "0") val hasAudiobook: Boolean = false,
     /**
      * How big the server says the file is, in bytes. Kept so that
      * "download everything" can say what that will cost before it
@@ -327,9 +328,13 @@ interface BookDao {
      * and can be tested. This one only has to be the same every time so
      * nothing flickers on the way through.
      */
+    // @Transaction keeps Android's SQLiteCursor on one snapshot across
+    // multi-window CursorWindow refills when rows are deleted concurrently.
+    @Transaction
     @Query("SELECT * FROM books ORDER BY title COLLATE NOCASE")
     fun observeAll(): Flow<List<Book>>
 
+    @Transaction
     @Query("SELECT * FROM books ORDER BY title COLLATE NOCASE")
     suspend fun allOnce(): List<Book>
 
@@ -343,6 +348,9 @@ interface BookDao {
      * history offers the book that was actually left open rather than
      * whichever one the sync mentioned last.
      */
+    @Query(RECENT_BOOKS)
+    fun observeRecentBooks(): Flow<List<Book>>
+
     @Query(MOST_RECENT)
     fun observeMostRecent(): Flow<Book?>
 
@@ -350,6 +358,7 @@ interface BookDao {
     suspend fun mostRecentlyOpened(): Book?
 
     /** A placeholder progress row's timestamp records its creation, not reading, so it is not ranked. */
+    @Transaction
     @Query("""
         SELECT books.*, reading_progress.total_progression AS candidate_progression,
                reading_progress.coverage AS candidate_coverage,
@@ -383,6 +392,9 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE url = :url")
     suspend fun getByUrl(url: String): Book?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM books WHERE url = :uri OR local_uri = :uri)")
+    suspend fun referencesFile(uri: String): Boolean
+
     @Query("SELECT * FROM books WHERE url = :url")
     fun observeByUrl(url: String): Flow<Book?>
 
@@ -409,8 +421,12 @@ interface BookDao {
      * another, and an unordered pair could quote one slice and fetch a
      * different one.
      */
+    @Transaction
     @Query("SELECT * FROM books WHERE remote_uuid IS NOT NULL AND browse_server_id IS NULL ORDER BY url")
     suspend fun allRemote(): List<Book>
+
+    @Query("UPDATE books SET has_audiobook = 0 WHERE browse_server_id IS NULL AND has_audiobook = 1")
+    suspend fun clearRemoteAudiobookFlags()
 
     @Query("SELECT EXISTS(SELECT 1 FROM books WHERE catalog_missing_since IS NOT NULL AND browse_server_id IS NULL)")
     suspend fun hasSuspectedCatalogRemovals(): Boolean
@@ -421,18 +437,21 @@ interface BookDao {
         AND (b.local_uri IS NOT NULL OR b.download_state = 'DOWNLOADED') ORDER BY b.id""")
     suspend fun catalogMatchCandidates(): List<CatalogMatchCandidate>
 
+    @Transaction
     @Query("SELECT * FROM books WHERE browse_server_id = :serverId ORDER BY title COLLATE NOCASE")
     suspend fun fromBrowseServer(serverId: Long): List<Book>
 
+    @Transaction
     @Query("SELECT * FROM books WHERE browse_server_id = :serverId")
     fun observeFromBrowseServer(serverId: Long): Flow<List<Book>>
 
+    @Transaction
     @Query("SELECT * FROM books WHERE browse_server_id = :serverId AND local_uri IS NULL")
     suspend fun undownloadedFromBrowseServer(serverId: Long): List<Book>
 
-    @Query("UPDATE books SET remote_uuid = NULL, download_href = NULL, download_formats = NULL, cover_url = NULL, " +
+    @Query("UPDATE books SET remote_uuid = NULL, has_audiobook = 0, download_href = NULL, download_formats = NULL, cover_url = NULL, " +
             "catalog_title = NULL, catalog_author = NULL, " +
-            "title = CASE WHEN title_override = 1 THEN COALESCE(user_title, '') ELSE COALESCE(file_title, title) END, " +
+            "title = CASE WHEN title_override = 1 AND user_title <> '' THEN user_title ELSE COALESCE(file_title, title) END, " +
             "author = CASE WHEN author_override = 1 THEN NULLIF(user_author, '') ELSE file_author END, " +
             "link_generation = link_generation + 1 " +
             "WHERE browse_server_id = :serverId AND local_uri IS NOT NULL")
@@ -481,6 +500,7 @@ interface BookDao {
      * [allRemote] cannot answer that — it asks for a `remote_uuid`, and
      * a sideloaded book has none.
      */
+    @Transaction
     @Query(
         """
         SELECT * FROM books
@@ -504,6 +524,7 @@ interface BookDao {
      * metadata/cover overrides, manual series choices, or shelf/status decisions.
      * Kept and unlinked rather than deleted when switching to an external sync backend.
      */
+    @Transaction
     @Query(
         """
         SELECT * FROM books
@@ -549,13 +570,13 @@ interface BookDao {
      * anchoring an index-only manual reorder.
      */
     @Query(
-        "UPDATE books SET remote_uuid = NULL, remote_book_id = NULL, cover_url = NULL, " +
+        "UPDATE books SET remote_uuid = NULL, has_audiobook = 0, remote_book_id = NULL, cover_url = NULL, " +
             "link_generation = link_generation + 1, " +
             "download_href = NULL, download_formats = NULL, remote_updated_at = NULL, remote_page_count = NULL, " +
             "download_state = 'REMOTE', " +
             "catalog_folder_id = NULL, catalog_series_source = NULL, " +
             "catalog_missing_since = NULL, " +
-            "title = CASE WHEN title_override = 1 THEN COALESCE(user_title, '') " +
+            "title = CASE WHEN title_override = 1 AND user_title <> '' THEN user_title " +
             "ELSE COALESCE(catalog_title, file_title, title) END, " +
             "author = CASE WHEN author_override = 1 THEN NULLIF(user_author, '') " +
             "ELSE COALESCE(catalog_author, file_author, author) END, " +
@@ -581,14 +602,14 @@ interface BookDao {
      * sync against whichever server is connected next.
      */
     @Query(
-        "UPDATE books SET remote_uuid = NULL, remote_book_id = NULL, cover_url = NULL, " +
+        "UPDATE books SET remote_uuid = NULL, has_audiobook = 0, remote_book_id = NULL, cover_url = NULL, " +
             "link_generation = link_generation + 1, " +
             "download_href = NULL, download_formats = NULL, remote_updated_at = NULL, remote_page_count = NULL, " +
             "catalog_series_name = NULL, catalog_series_index = NULL, " +
             "catalog_folder_id = NULL, catalog_series_source = NULL, " +
             "catalog_title = NULL, catalog_author = NULL, " +
             "catalog_missing_since = NULL, " +
-            "title = CASE WHEN title_override = 1 THEN COALESCE(user_title, '') " +
+            "title = CASE WHEN title_override = 1 AND user_title <> '' THEN user_title " +
             "ELSE COALESCE(file_title, title) END, " +
             "author = CASE WHEN author_override = 1 THEN NULLIF(user_author, '') " +
             "ELSE file_author END, " +
@@ -618,14 +639,14 @@ interface BookDao {
      * against an id the server no longer knows.
      */
     @Query(
-        "UPDATE books SET remote_uuid = NULL, remote_book_id = NULL, cover_url = NULL, " +
+        "UPDATE books SET remote_uuid = NULL, has_audiobook = 0, remote_book_id = NULL, cover_url = NULL, " +
             "link_generation = link_generation + 1, " +
             "download_href = NULL, download_formats = NULL, remote_updated_at = NULL, remote_page_count = NULL, " +
             "catalog_series_name = NULL, catalog_series_index = NULL, " +
             "catalog_folder_id = NULL, catalog_series_source = NULL, " +
             "catalog_title = NULL, catalog_author = NULL, " +
             "catalog_missing_since = NULL, " +
-            "title = CASE WHEN title_override = 1 THEN COALESCE(user_title, '') " +
+            "title = CASE WHEN title_override = 1 AND user_title <> '' THEN user_title " +
             "ELSE COALESCE(file_title, title) END, " +
             "author = CASE WHEN author_override = 1 THEN NULLIF(user_author, '') " +
             "ELSE file_author END, " +
@@ -663,6 +684,7 @@ interface BookDao {
     @Query("UPDATE books SET catalog_missing_since = NULL WHERE url IN (:urls)")
     suspend fun clearCatalogMissing(urls: List<String>)
 
+    @Transaction
     @Query("SELECT * FROM books WHERE source = :source")
     suspend fun booksForSource(source: String): List<Book>
 
@@ -729,7 +751,7 @@ interface BookDao {
         SET file_title = :title,
             file_author = :author,
             title = CASE
-                WHEN title_override = 1 THEN COALESCE(user_title, '')
+                WHEN title_override = 1 AND user_title <> '' THEN user_title
                 ELSE COALESCE(catalog_title, :title)
             END,
             author = CASE
@@ -978,6 +1000,7 @@ interface BookDao {
         personalSeriesUpdatedAt: Long?,
     ): Int
 
+    @Transaction
     @Query("SELECT * FROM books WHERE series_claim_pending = 1 AND browse_server_id IS NULL")
     suspend fun pendingSeriesClaims(): List<Book>
 
@@ -1065,7 +1088,7 @@ interface BookDao {
         UPDATE books
         SET user_title = :title,
             title_override = 1,
-            title = :title
+            title = COALESCE(NULLIF(:title, ''), catalog_title, file_title, title)
         WHERE url = :url
         """,
     )
@@ -1146,6 +1169,7 @@ interface BookDao {
     )
     suspend fun clearCoverOverride(url: String)
 
+    @Transaction
     @Query(
         """
         SELECT * FROM books
@@ -1186,9 +1210,11 @@ interface BookDao {
     @Query("UPDATE books SET hidden_at = :at WHERE url = :url")
     suspend fun setHiddenAt(url: String, at: Long?)
 
+    @Transaction
     @Query("SELECT * FROM books WHERE hidden_at IS NOT NULL ORDER BY hidden_at DESC")
     fun observeHidden(): Flow<List<Book>>
 
+    @Transaction
     @Query("SELECT * FROM books WHERE local_uri IS NOT NULL")
     fun observeDownloaded(): Flow<List<Book>>
 
@@ -1225,7 +1251,7 @@ interface BookDao {
         SET catalog_title = :title,
             catalog_author = :author,
             title = CASE
-                WHEN title_override = 1 THEN COALESCE(user_title, '')
+                WHEN title_override = 1 AND user_title <> '' THEN user_title
                 ELSE COALESCE(:title, file_title, title)
             END,
             author = CASE
@@ -1238,6 +1264,7 @@ interface BookDao {
             download_href = :downloadHref, download_formats = :downloadFormats,
             remote_updated_at = :remoteUpdatedAt,
             remote_page_count = :remotePageCount,
+            has_audiobook = :hasAudiobook,
             size_bytes = COALESCE(:sizeBytes, size_bytes),
             catalog_series_name = :catalogSeriesName,
             catalog_series_index = :catalogSeriesIndex,
@@ -1377,6 +1404,7 @@ interface BookDao {
         expectedBrowseServerId: Long? = null,
         promoteBrowse: Boolean = false,
         markSeriesClaimPending: Boolean = false,
+        hasAudiobook: Boolean = false,
     ): Int
 
     @Query("DELETE FROM books WHERE url IN (:urls)")
@@ -1435,6 +1463,21 @@ interface BookDao {
                 COALESCE(reading_progress.read_at, reading_progress.updated_at, 0)
             ) DESC
             LIMIT 1
+        """
+
+        const val RECENT_BOOKS = """
+            SELECT books.* FROM books
+            LEFT JOIN reading_progress ON reading_progress.book_url = books.url
+            WHERE books.archived_at IS NULL
+              AND books.hidden_at IS NULL
+              AND (
+                  books.last_opened_at IS NOT NULL
+                  OR reading_progress.total_progression IS NOT NULL
+              )
+            ORDER BY MAX(
+                COALESCE(books.last_opened_at, 0),
+                COALESCE(reading_progress.read_at, reading_progress.updated_at, 0)
+            ) DESC
         """
     }
 }

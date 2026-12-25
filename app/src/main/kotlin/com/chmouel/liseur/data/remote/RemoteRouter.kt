@@ -28,6 +28,7 @@ class RemoteRouter(
      * never offered for that kind, the same rule [deleters] follows.
      */
     private val uploaders: Map<ServerKind, BookUploader> = emptyMap(),
+    private val audiobooks: Map<ServerKind, AudiobookSource> = emptyMap(),
     private val live: Map<ServerKind, LiveChanges> = emptyMap(),
     /**
      * Flavor-registered automatic library-sync backend. While active,
@@ -67,6 +68,8 @@ class RemoteRouter(
         if (externalLibrarySync().isActive()) return false
         return kind() == ServerKind.LISEUR_SYNC
     }
+
+    fun audiobooksFor(kind: ServerKind): AudiobookSource? = audiobooks[kind]
 
     fun liveFor(kind: ServerKind): LiveChanges? = live[kind]
 
@@ -116,11 +119,11 @@ class RoutedPositionSync(
     override suspend fun automaticSyncMaySkipBooks(): Boolean =
         router.positionSync()?.automaticSyncMaySkipBooks() == true
 
-    override suspend fun syncBook(bookUrl: String): SyncOutcome = syncBook(bookUrl, forceLookup = true)
+    override suspend fun syncBook(bookUrl: String): SyncOutcome = syncBook(bookUrl, BookSyncMode.LOOKUP)
 
-    override suspend fun syncBook(bookUrl: String, forceLookup: Boolean): SyncOutcome =
+    override suspend fun syncBook(bookUrl: String, mode: BookSyncMode): SyncOutcome =
         if (isBrowseBook(bookUrl) && !router.maySyncBrowseBook()) SyncOutcome.NotApplicable
-        else router.positionSync()?.syncBook(bookUrl, forceLookup) ?: SyncOutcome.NotApplicable
+        else router.positionSync()?.syncBook(bookUrl, mode) ?: SyncOutcome.NotApplicable
 
     override suspend fun canSync(bookUrl: String): Boolean =
         (!isBrowseBook(bookUrl) || router.maySyncBrowseBook()) &&

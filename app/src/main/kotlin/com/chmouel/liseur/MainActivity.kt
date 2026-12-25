@@ -19,6 +19,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import com.chmouel.liseur.ui.library.DownloadPrompts
 import com.chmouel.liseur.ui.library.BrowserDownloadDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,14 +62,18 @@ import com.chmouel.liseur.providers.ServicesEntry
 import com.chmouel.liseur.providers.ServicesScreen
 import com.chmouel.liseur.insights.LocalCrashPrompt
 import com.chmouel.liseur.insights.hasPendingCrashReport
+import com.chmouel.liseur.reader.ListeningRequest
 import com.chmouel.liseur.reader.ReaderActivity
 import com.chmouel.liseur.ui.launchPicker
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.chmouel.liseur.domain.displayTitle
 import com.chmouel.liseur.domain.localeWeekStart
 import com.chmouel.liseur.ui.reading.FineTypographyActions
 import com.chmouel.liseur.ui.reading.orientationLockHonoured
 import com.chmouel.liseur.ui.library.LibraryNotesScreen
+import com.chmouel.liseur.ui.library.SamplePicker
+import com.chmouel.liseur.ui.library.listeningRequestFor
 import com.chmouel.liseur.ui.stats.BookReadingStatsScreen
 import com.chmouel.liseur.vocabulary.VocabularyScreen
 import com.chmouel.liseur.vocabulary.VocabularyOccurrence
@@ -161,7 +166,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
-import com.chmouel.liseur.ui.navigation.LaunchStack
+import com.chmouel.liseur.ui.navigation.launchTab
 import com.chmouel.liseur.ui.navigation.MainTab
 import com.chmouel.liseur.ui.navigation.MainTabBar
 import com.chmouel.liseur.ui.navigation.MainTabsState
@@ -216,6 +221,8 @@ class MainActivity : ComponentActivity() {
     private val launchModel: LaunchViewModel by viewModels { LaunchViewModel.Factory(container) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Activity extras seed SavedStateHandle. Only restored state may supply a pending playback request.
+        intent.removeExtra(LaunchViewModel.PENDING_ACTION)
         val splash = installSplashScreen()
         splash.setKeepOnScreenCondition { deciding || launchModel.resolving.value }
         super.onCreate(savedInstanceState)
@@ -250,7 +257,8 @@ class MainActivity : ComponentActivity() {
                     colorEInk = settings.colorEInk,
                 ) {
                     LocalCrashPrompt()
-                    val resolution by launchModel.ready.collectAsStateWithLifecycle()
+                    // A task being replaced can still be STARTED when the new activity posts its shortcut.
+                    val resolution by launchModel.ready.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
                     LiseurApp(
                         settingsState,
                         launch = resolution,
@@ -276,6 +284,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        intent.removeExtra(LaunchViewModel.PENDING_ACTION)
         setIntent(intent)
         acceptShortcut(intent)
     }
@@ -406,29 +415,6 @@ private fun LiseurApp(
     val bookFileSnackbar = remember { SnackbarHostState() }
     val bookFileModel: BookFileTransferViewModel = viewModel()
     val bookFiles = rememberBookFileActions(bookFileSnackbar, bookFileModel)
-    LaunchedEffect(launch?.request?.id) {
-        val resolved = launch ?: return@LaunchedEffect
-        val request = resolved.request
-        if (!LaunchRequests.shared.owns(request)) return@LaunchedEffect
-        val stack = launchStack(
-            if (request.target == LaunchTarget.STATS) LaunchStack.STATS else LaunchStack.LIBRARY,
-        )
-        // In one step, so the display never sees an empty stack.
-        Snapshot.withMutableSnapshot {
-            backStack.clear()
-            backStack.addAll(stack)
-            if (request.target == LaunchTarget.VOCABULARY) backStack.add(Route.Vocabulary)
-        }
-        libraryLaunchId++
-        openFreeCatalogs = false
-        if (resolved.error != null) {
-            android.widget.Toast.makeText(context, resolved.error, android.widget.Toast.LENGTH_LONG).show()
-        }
-        if (resolved.fileUrl != null && resolved.book != null) {
-            context.startActivity(ReaderActivity.intent(context, resolved.fileUrl, resolved.book.url))
-        }
-        if (request.bookUrl == null) onLaunchHandled(request)
-    }
     val scope = rememberCoroutineScope()
     val repository = remember(context) { context.container.appSettings }
     val openVocabularyPassage: (VocabularyOccurrence) -> Unit = { source ->
@@ -494,6 +480,7 @@ private fun LiseurApp(
     val tabs = rememberMainTabsState()
     val library: LibraryViewModel = viewModel(factory = LibraryViewModel.Factory)
     val libraryState by library.state.collectAsStateWithLifecycle()
+    DownloadPrompts()
     val libraryLayout = libraryState.layout
     val libraryTab = when {
         tabs.pickedHome ?: libraryLayout.startOnHome -> MainTab.HOME
@@ -512,7 +499,7 @@ private fun LiseurApp(
     // keeps its two-pane list-detail layout.
     val hasSeries = libraryState.series.isNotEmpty()
     val pagerActive = libraryLayout.tabs && scaffoldDirective.maxHorizontalPartitions == 1
-    var swipeTabOverride by rememberSaveable(libraryLaunchId) { mutableStateOf<MainTab?>(null) }
+    var swipeTabOverride by rememberSaveable { mutableStateOf<MainTab?>(null) }
     val currentSwipeTab = swipeTabOverride ?: libraryTab
     val currentSwipeTabState = rememberUpdatedState(currentSwipeTab)
     val hasSeriesState = rememberUpdatedState(hasSeries)
@@ -524,12 +511,13 @@ private fun LiseurApp(
         ) { swipePageCount }
     }
 
+    val currentPagerState = rememberUpdatedState(pagerState)
     LaunchedEffect(hasSeries) {
         if (!hasSeries && currentSwipeTab == MainTab.SERIES) {
             swipeTabOverride = MainTab.LIBRARY
         }
     }
-    // If a launch/shortcut or layout change leaves Route.Stats or Route.Settings
+    // If a layout change leaves Route.Stats or Route.Settings
     // on top while the pager is active, absorb it into the pager instead.
     LaunchedEffect(pagerActive, backStack.toList()) {
         if (!pagerActive) return@LaunchedEffect
@@ -590,6 +578,28 @@ private fun LiseurApp(
             else -> Unit
         }
     }
+    LaunchedEffect(launch?.request?.id) {
+        val resolved = launch ?: return@LaunchedEffect
+        val request = resolved.request
+        if (!LaunchRequests.shared.owns(request)) return@LaunchedEffect
+        val stack = launchStack(request.target, pagerActive)
+        showLibraryTab(MainTab.LIBRARY)
+        swipeTabOverride = request.target.launchTab
+        // In one step, so the display never sees an empty stack.
+        Snapshot.withMutableSnapshot {
+            backStack.clear()
+            backStack.addAll(stack)
+        }
+        libraryLaunchId++
+        openFreeCatalogs = false
+        if (resolved.error != null) {
+            android.widget.Toast.makeText(context, resolved.error, android.widget.Toast.LENGTH_LONG).show()
+        }
+        if (resolved.fileUrl != null && resolved.book != null) {
+            context.startActivity(ReaderActivity.intent(context, resolved.fileUrl, resolved.book.url, listening = resolved.listening))
+        }
+        if (request.bookUrl == null) onLaunchHandled(request)
+    }
     val onSwipeTabChanged: (MainTab) -> Unit = { tab ->
         swipeTabOverride = tab
         if (tab != MainTab.STATS && tab != MainTab.SETTINGS) showLibraryTab(tab)
@@ -644,6 +654,8 @@ private fun LiseurApp(
     }
     val settingsRouteContent: @Composable (Boolean) -> Unit = { inPager ->
         val activity = LocalActivity.current
+        val mobileDownloads = context.container.mobileDownloads.enabled
+            .collectAsState(initial = null).value == true
         SettingsScreen(
             settings = settings,
             readingThemeChoice = readerPrefs.themeChoice,
@@ -652,6 +664,12 @@ private fun LiseurApp(
             onDynamicColor = { scope.launch { repository.setDynamicColor(it) } },
             onSetBundleAutoFetch = { enabled -> scope.launch { repository.setBundleAutoFetch(enabled) } },
             onLibraryLayout = library::setLayout,
+            onMobileDownloads = { enabled ->
+                context.container.launchAppWide {
+                    context.container.setMobileDownloads(enabled)
+                }
+            },
+            mobileDownloads = mobileDownloads,
             books = libraryState.books,
             onLibraryScope = { chosen ->
                 library.setLayout(settings.libraryLayout.copy(scope = chosen))
@@ -848,10 +866,7 @@ private fun LiseurApp(
                                                     context,
                                                     it,
                                                     book.url,
-                                                    resumeListening = request.resumeListening,
-                                                    resumeListeningToken = context.container.resumeListeningToken.takeIf {
-                                                        request.resumeListening
-                                                    },
+                                                    listening = ListeningRequest.Resume.takeIf { request.resumeListening },
                                                 ),
                                             )
                                         }
@@ -862,7 +877,7 @@ private fun LiseurApp(
                                 onSwipeTabChanged(MainTab.HOME)
                             }
                             TabPager(
-                                pagerState = pagerState,
+                                pagerState = currentPagerState.value,
                                 currentTab = currentSwipeTabNow,
                                 hasSeries = hasSeriesNow,
                                 eInk = eInk,
@@ -1077,15 +1092,19 @@ private fun LiseurApp(
                         browserDownloads.firstOrNull()?.let { BrowserDownloadDialog(it, library::dismissBrowserDownload) }
                         val detailsBook = (detailsState as? BookDetailsUiState.Ready)?.details?.book
                         val context = LocalContext.current
+                        val audio by remember(target.bookUrl) {
+                            context.container.recordings(target.bookUrl, playback = false).map { it.recordings }
+                        }.collectAsStateWithLifecycle(emptyList())
                         BookDetailsScreen(
                             state = detailsState,
                             etaSeconds = serverInsights?.etaSeconds,
                             canDownload = detailsBook?.let { libraryState.canDownload(it) } ?: false,
                             download = libraryState.downloads[target.bookUrl],
                             onBack = back,
-                            onRead = {
+                            recordings = audio,
+                            onOpen = { request ->
                                 detailsBook?.openableUri()?.let {
-                                    context.startActivity(ReaderActivity.intent(context, it, detailsBook.url))
+                                    context.startActivity(ReaderActivity.intent(context, it, detailsBook.url, listening = request))
                                 }
                             },
                             onDownload = { detailsBook?.let(library::download) },
@@ -1380,7 +1399,7 @@ private fun LiseurApp(
 
                     Route.Support -> {
                         val books by remember(context) {
-                            context.container.database.bookDao().observeAll()
+                            context.container.libraryRepository.books
                         }.collectAsStateWithLifecycle(initialValue = emptyList())
                         val reading by remember(context) {
                             context.container.database.readingSessionDao().observeSupportReading()
@@ -1594,6 +1613,8 @@ private fun LibraryRoute(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    val listenScope = rememberCoroutineScope()
+    val listening = remember { object { var job: Job? = null } }
     if (forcedView == null) {
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
@@ -1653,15 +1674,9 @@ private fun LibraryRoute(
 
     val snackbarHost = remember { SnackbarHostState() }
     val downloadFailed by rememberUpdatedState(stringResource(R.string.download_failed_open))
-    val sampleOpenFailed by rememberUpdatedState(stringResource(R.string.welcome_sample_failed))
     LaunchedEffect(viewModel, snackbarHost) {
         viewModel.failedOpens.collect { book ->
             snackbarHost.showSnackbar(downloadFailed.format(book.title))
-        }
-    }
-    LaunchedEffect(viewModel, snackbarHost) {
-        viewModel.sampleOpenFailed.collect {
-            snackbarHost.showSnackbar(sampleOpenFailed)
         }
     }
 
@@ -1720,10 +1735,7 @@ private fun LibraryRoute(
                                 context,
                                 it,
                                 book.url,
-                                resumeListening = request.resumeListening,
-                                resumeListeningToken = context.container.resumeListeningToken.takeIf {
-                                    request.resumeListening
-                                },
+                                listening = ListeningRequest.Resume.takeIf { request.resumeListening },
                             ),
                         )
                     }
@@ -1951,7 +1963,10 @@ private fun LibraryRoute(
     val heroDetail by viewModel.heroDetail.collectAsStateWithLifecycle()
     val homeQuote by viewModel.homeQuote.collectAsStateWithLifecycle()
     val homeVocabulary by viewModel.homeVocabulary.collectAsStateWithLifecycle()
-    val openingSample by viewModel.openingSample.collectAsStateWithLifecycle()
+    val sampleEntries by viewModel.sampleCatalog.collectAsStateWithLifecycle()
+    val sampleProgress by viewModel.sampleProgress.collectAsStateWithLifecycle()
+    val sampleFailed by viewModel.sampleFailed.collectAsStateWithLifecycle()
+    val sampleOpened by viewModel.sampleOpened.collectAsStateWithLifecycle()
     var editingVocabularyId by rememberSaveable { mutableStateOf<Long?>(null) }
     var linkImportOpen by remember { mutableStateOf(false) }
     editingVocabularyId?.let { id ->
@@ -2016,10 +2031,24 @@ private fun LibraryRoute(
                         context,
                         it,
                         book.url,
-                        resumeListening = true,
-                        resumeListeningToken = context.container.resumeListeningToken,
+                        listening = ListeningRequest.Resume,
                     ),
                 )
+            }
+        },
+        onListen = { book ->
+            val uri = book.openableUri()
+            if (uri != null && listening.job?.isActive != true) {
+                val readerStarts = LaunchRequests.shared.readerStarts
+                listening.job = listenScope.launch {
+                    val request = context.container.listeningRequestFor(book.url)
+                    // The reader may have been opened another way while the recordings were looked up.
+                    if (LaunchRequests.shared.readerStarts == readerStarts &&
+                        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    ) {
+                        context.startActivity(ReaderActivity.intent(context, uri, book.url, listening = request))
+                    }
+                }
             }
         },
         onOpenSettings = onOpenSettings,
@@ -2036,8 +2065,14 @@ private fun LibraryRoute(
         onOpenSyncSettings = onOpenSyncSettings,
         onBrowseLibraries = onBrowseLibraries,
         onStartWithFreeBooks = onStartWithFreeBooks,
-        onTrySampleBook = viewModel::openSampleBook,
-        openingSample = openingSample,
+        samples = SamplePicker(
+            sampleEntries,
+            sampleProgress,
+            sampleFailed,
+            viewModel::openSample,
+            viewModel::cancelSample,
+            sampleOpened,
+        ),
         onRestoreBackup = onRestoreBackup,
         onDownload = viewModel::download,
         onCancelDownload = viewModel::cancelDownload,
@@ -2072,6 +2107,7 @@ private fun LibraryRoute(
         onShowSeries = viewModel::showSeries,
         onSetShelfGrouping = viewModel::setShelfGrouping,
         onSetReadingFilter = viewModel::setReadingFilter,
+        onSetHomeFilter = viewModel::setHomeFilter,
         onSetLayout = viewModel::setLayout,
         tabs = tabs,
         forcedView = forcedView,

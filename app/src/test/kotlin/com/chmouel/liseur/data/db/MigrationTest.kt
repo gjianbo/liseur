@@ -36,6 +36,45 @@ class MigrationTest {
     )
 
     @Test
+    fun `audiobook upgrade refreshes catalog cards without resetting reading sync`() {
+        helper.createDatabase(TEST_DB, 91).use { db ->
+            db.execSQL(
+                """INSERT INTO remote_server
+                    (id, kind, base_url, can_download, can_manage_library, can_upload, can_delete,
+                     can_read_insights, can_admin, added_at, catalog_cursor, sync_cursor_seq)
+                    VALUES (1, 'LISEUR_SYNC', 'https://books.test', 1, 0, 0, 0, 0, 0, 1, 'previous', 42)""",
+            )
+            db.execSQL(
+                "INSERT INTO books (url, title, added_at, link_generation, download_state, " +
+                    "series_checked, file_metadata_checked, series_override, series_claim_pending, " +
+                    "series_claim_reset, series_index_override) " +
+                    "VALUES ('file:old', 'Old', 1, 0, 'DOWNLOADED', 0, 0, 0, 0, 0, 0)",
+            )
+        }
+        helper.runMigrationsAndValidate(TEST_DB, LATEST, true, *LiseurDatabase.MIGRATIONS).use { db ->
+            db.query("SELECT catalog_cursor, sync_cursor_seq FROM remote_server").use {
+                assertTrue(it.moveToFirst())
+                assertTrue(it.isNull(0))
+                assertEquals(42L, it.getLong(1))
+            }
+            // 91 → 94: an old book gets has_audiobook = 0 from the ADD COLUMN DEFAULT 0.
+            db.query("SELECT has_audiobook FROM books WHERE url = 'file:old'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0, it.getInt(0))
+            }
+            db.query("SELECT display_name FROM remote_server WHERE id = 1").use {
+                assertTrue(it.moveToFirst())
+                assertTrue(it.isNull(0))
+            }
+            db.query("PRAGMA table_info(`reading_progress`)").use {
+                var found = false
+                while (it.moveToNext()) if (it.getString(1) == "remote_pull_from") found = true
+                assertTrue(found)
+            }
+        }
+    }
+
+    @Test
     fun `every released version migrates all the way up`() {
         for (from in 1 until LATEST) {
             helper.createDatabase(TEST_DB, from).close()
@@ -2323,6 +2362,6 @@ class MigrationTest {
         const val TEST_DB = "migration-test.db"
 
         /** Kept in step with the `version` on [LiseurDatabase]. */
-        const val LATEST = 91
+        const val LATEST = 94
     }
 }

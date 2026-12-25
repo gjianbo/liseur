@@ -3,6 +3,9 @@ package com.chmouel.liseur.tts
 import android.app.Application
 import android.content.Intent
 import com.chmouel.liseur.readaloud.ListeningCheckpoints
+import com.chmouel.liseur.readaloud.ListeningPlayerState
+import com.chmouel.liseur.readaloud.ListeningPresentation
+import com.chmouel.liseur.readaloud.PlayerSize
 import com.chmouel.liseur.readaloud.ReadAloudNotice
 import com.chmouel.liseur.readaloud.ReadAloudUi
 import com.chmouel.liseur.reader.OpenBookHandle
@@ -37,6 +40,7 @@ import kotlinx.coroutines.withContext
 import org.readium.navigator.media.tts.TtsNavigator
 import org.readium.navigator.media.tts.TtsNavigatorFactory
 import org.readium.r2.shared.ExperimentalReadiumApi
+import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.util.Language
 import org.readium.r2.shared.util.use
@@ -82,9 +86,9 @@ internal class ResumeWhenLanded {
 @OptIn(ExperimentalReadiumApi::class, ExperimentalCoroutinesApi::class)
 internal class ReadAloudSession(
     private val application: Application,
-    val handle: OpenBookHandle,
+    override val handle: OpenBookHandle,
     /** Brings the reader back to this book, for the notification. */
-    val reader: Intent,
+    override val reader: Intent,
     voice: SessionVoice,
     /** The normalized tag of the language the book is read in, such as `fr-FR`. */
     language: String,
@@ -110,9 +114,16 @@ internal class ReadAloudSession(
      * the translation's language. The session holds it until it ends.
      */
     val translation: SpeechTranslation? = null,
+    presentation: ListeningPresentation = ListeningPresentation(),
+    onResized: (PlayerSize) -> Unit = {},
     private val contextConfiguration: () -> SpeechContext.Configuration = { SpeechContext.Configuration.OFF },
-) {
+) : NarrationSession {
+    val player = ListeningPlayerState(presentation, onResized = onResized)
+    override val players get() = playback.navigator.map { it?.asMedia3Player() }
+    override fun stopAtChapterEnd(enabled: Boolean) = playback.stopAtChapterEnd(enabled)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    override val listeningMoves = ListeningMoves(scope)
     private val publication = handle.publication
 
     // Both the navigator and the prefetcher use this resource mapping for the session.
@@ -306,7 +317,7 @@ internal class ReadAloudSession(
     /** True until the first landing settles, so the reader can show it is on its way. */
     val starting: StateFlow<Boolean> = mutableStarting.asStateFlow()
 
-    val ui: StateFlow<ReadAloudUi> = combine(
+    override val ui: StateFlow<ReadAloudUi> = combine(
         playWhenReady,
         location.map { it.utteranceLocator to it.utterance }.distinctUntilChanged(),
         starting,
@@ -326,6 +337,7 @@ internal class ReadAloudSession(
             preparing = starting || (playing && waiting),
             translated = translation != null,
             chapters = publication.readingOrder.size > 1,
+            player = player,
         )
     }
         .stateIn(
@@ -339,6 +351,7 @@ internal class ReadAloudSession(
                 preparing = true,
                 translated = translation != null,
                 chapters = publication.readingOrder.size > 1,
+                player = player,
             ),
         )
 
@@ -347,15 +360,21 @@ internal class ReadAloudSession(
             location.collect { spokenAt = System.currentTimeMillis() }
         }
         scope.launch {
+            var wasPlaying = false
             playWhenReady.collect { playing ->
                 if (playing) {
                     // Playing on within the same sentence moves no location.
                     spokenAt = System.currentTimeMillis()
+                    listeningMoves.moved()
                     claim()
                     onPaused(this@ReadAloudSession, null)
                 } else {
+                    if (wasPlaying && !ended && playback.failure.value == null && !ui.value.preparing) {
+                        listeningMoves.paused()
+                    }
                     settle()
                 }
+                wasPlaying = playing
             }
         }
         scope.launch {
@@ -418,23 +437,40 @@ internal class ReadAloudSession(
     }
 
     /** Pauses; the place heard is queued and handed back before this returns. */
-    fun pause() {
+    override fun pause() {
+        rewindCheck?.cancel()
         resumeWhenLanded.drop()
+        if (playback.playRequested && playback.failure.value == null && !ui.value.preparing) listeningMoves.paused()
         playback.pause()
         settle()
     }
 
-    fun resume() {
+    private var rewindCheck: Job? = null
+
+    override fun resume() {
         if (ended) return
         resumeWhenLanded.drop()
-        beginMove()
-        claim()
-        scope.launch {
+        rewindCheck?.cancel()
+        val rewind = listeningMoves.shouldRewind() && playback.failure.value == null
+        val move = ++moves
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val current = playback.navigator.value?.location?.value
+            if (rewind && current != null) {
+                val atStart = startsResource(current.utteranceLocator)
+                if (ended) return@launch
+                // A manual move supersedes the rewind, but the listener still asked to play.
+                if (move == moves && atStart == false) playback.skipToPrevious()
+            }
+            rewindCheck = null
+            listeningMoves.moved()
+            claim()
             if (playback.resume() == ReadAloudPlayback.Landing.Failed) {
                 onNotice(ReadAloudNotice.Unavailable)
                 settle()
             }
         }
+        rewindCheck = job
+        job.start()
     }
 
     /**
@@ -444,6 +480,7 @@ internal class ReadAloudSession(
      */
     fun switchVoice(voice: SessionVoice, language: String = choice.value.language) {
         if (ended) return
+        listeningMoves.clear()
         // Read translated, the book is cut in the language translated from, whatever the voice.
         val recut = language != choice.value.language && translation == null
         currentVoice = voice
@@ -459,14 +496,29 @@ internal class ReadAloudSession(
     /** Where the session currently stands, or where it was asked to start. */
     internal fun currentPlace(): Locator? = place() ?: startedFrom
 
-    fun skipForward() {
+    override fun skipForward() = skipSentence(forward = true)
+
+    override fun skipBackward() = skipSentence(forward = false)
+
+    private fun skipSentence(forward: Boolean) {
+        if (ended) return
+        val navigator = playback.navigator.value ?: return
+        if (forward && !navigator.hasNextUtterance() || !forward && !navigator.hasPreviousUtterance()) return
         beginMove()
-        playback.skipToNext()
+        offerReturn(UtteranceAnchor.of(navigator.location.value))
+        if (forward) playback.skipToNext() else playback.skipToPrevious()
     }
 
-    fun skipBackward() {
-        beginMove()
-        playback.skipToPrevious()
+    private fun offerReturn(origin: UtteranceAnchor) {
+        listeningMoves.offer {
+            val move = beginMove()
+            scope.launch {
+                val result = playback.returnTo(origin) { moves == move }
+                if (moves == move && result == ReadAloudPlayback.Landing.Failed) {
+                    onNotice(ReadAloudNotice.Unavailable)
+                }
+            }
+        }
     }
 
     /**
@@ -480,25 +532,28 @@ internal class ReadAloudSession(
      * the one before it. A move made meanwhile drops this one, whose landing
      * then opens nothing.
      */
-    fun skipChapter(forward: Boolean) {
-        if (ended || chapterJob?.isActive == true) return
+    override fun skipChapter(forward: Boolean) = jumpChapter { current ->
+        val atStart = !forward && startsResource(current) == true
+        ChapterTarget.of(publication.readingOrder, current.href, atStart, forward)
+    }
+
+    override fun selectChapter(index: Int) = jumpChapter(absolute = true) { publication.readingOrder.getOrNull(index) }
+
+    private fun jumpChapter(absolute: Boolean = false, resolve: suspend (Locator) -> Link?) {
+        if (ended || (!absolute && chapterJob?.isActive == true)) return
         val location = playback.navigator.value?.location?.value ?: return
         val move = beginMove()
         // Assigned before it starts, since the immediate main dispatcher could run it to the end first
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                val atStart = !forward && startsResource(location.utteranceLocator)
-                val target = ChapterTarget.of(publication.readingOrder, location.utteranceLocator.href, atStart, forward)
-                    ?: return@launch
-                val start = publication.locatorFromLink(target) ?: return@launch
-                if (move != moves) return@launch
-                val landing = playback.start(start, play = playback.playRequested, stillWanted = { move == moves })
-                if (move != moves) return@launch
-                if (landing == ReadAloudPlayback.Landing.Failed) {
-                    onNotice(ReadAloudNotice.Unavailable)
-                }
-            } finally {
-                chapterJob = null
+            val target = resolve(location.utteranceLocator) ?: return@launch
+            val start = publication.locatorFromLink(target) ?: return@launch
+            if (move != moves) return@launch
+            val landing = playback.start(start, play = playback.playRequested, stillWanted = { move == moves })
+            if (move != moves) return@launch
+            if (landing == ReadAloudPlayback.Landing.Failed) {
+                onNotice(ReadAloudNotice.Unavailable)
+            } else {
+                offerReturn(UtteranceAnchor.of(location))
             }
         }
         chapterJob = job
@@ -506,7 +561,10 @@ internal class ReadAloudSession(
     }
 
     /** Records a newer move, whose landing is the one that stands. */
-    private fun beginMove(): Long = ++moves
+    private fun beginMove(): Long {
+        listeningMoves.moved()
+        return ++moves
+    }
 
     /**
      * Whether [utterance] is the first sentence of its resource. The
@@ -514,7 +572,7 @@ internal class ReadAloudSession(
      * the book, so the resource is walked from its start, cut as the
      * navigator cuts it.
      */
-    private suspend fun startsResource(utterance: Locator): Boolean {
+    private suspend fun startsResource(utterance: Locator): Boolean? {
         val settings = playback.navigator.value?.settings?.value
         val cutIn = textLanguage
         val first = try {
@@ -529,28 +587,45 @@ internal class ReadAloudSession(
             throw e
         } catch (_: Exception) {
             null
-        } ?: return false
+        } ?: return null
         return first.href == utterance.href &&
             first.locations == utterance.locations &&
             first.text == utterance.text
     }
 
     /** Ends the session, saving the place heard if it still owns it. */
-    fun stop() {
+    override fun stop() {
         if (ended) return
         end()
         onPaused(this, null)
     }
 
-    /** [stop], as the system puts the app away: a pause still stands for when it comes back. */
-    fun putAway() = end()
+    /** [stop], but for a book being forgotten: the heard place is not saved. */
+    override fun stopWithoutSaving() {
+        if (ended) return
+        end(save = false)
+        onPaused(this, null)
+    }
 
-    private fun end() {
+    /** [stop], as the system puts the app away: a pause still stands for when it comes back. */
+    override fun putAway() = end()
+
+    private fun end(save: Boolean = true) {
         if (ended) return
         ended = true
         resumeWhenLanded.drop()
         endedAt = place() ?: startedFrom
-        settle()
+        if (save) {
+            settle()
+        } else {
+            generation?.let { held ->
+                // No save is coming; nothing may capture the old sentence either.
+                handle.awaitingPageCapture = false
+                handle.lastHeard = null
+                handle.handBack(held)
+            }
+            generation = null
+        }
         checkpointJob?.cancel()
         playback.close()
         scope.cancel()

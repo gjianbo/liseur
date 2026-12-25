@@ -854,6 +854,7 @@ class RemoteCatalogRepository(
                 downloadFormats = book.downloadFormats,
                 remoteUpdatedAt = book.remoteUpdatedAt,
                 remotePageCount = book.remotePageCount,
+                hasAudiobook = book.hasAudiobook,
                 catalogSeriesName = remote.seriesName,
                 catalogSeriesIndex = remote.seriesIndex,
                 catalogFolderId = remote.folderId,
@@ -1032,6 +1033,7 @@ class RemoteCatalogRepository(
             downloadFormats = merged.downloadFormats,
             remoteUpdatedAt = merged.remoteUpdatedAt,
             remotePageCount = merged.remotePageCount,
+            hasAudiobook = merged.hasAudiobook,
             catalogSeriesName = remote.seriesName,
             catalogSeriesIndex = remote.seriesIndex,
             catalogFolderId = remote.folderId,
@@ -1425,7 +1427,7 @@ internal fun mergeCatalogEntry(
         indexOverridden = indexOverridden,
         source = series,
     )
-    val effectiveTitle = if (book.titleOverridden) book.userTitle.orEmpty() else remote.title
+    val effectiveTitle = book.userTitle?.takeIf { book.titleOverridden && it.isNotEmpty() } ?: remote.title
     val effectiveAuthor = if (book.authorOverridden) {
         book.userAuthor?.ifEmpty { null }
     } else {
@@ -1453,6 +1455,7 @@ internal fun mergeCatalogEntry(
         downloadFormats = DownloadFormats.encode(remote.formats),
         remoteUpdatedAt = remote.updatedAt,
         remotePageCount = remote.pageCount,
+        hasAudiobook = remote.hasAudiobook,
         // A catalog page that leaves the size out should not erase a
         // figure an earlier one gave: only calibre-web's paged feed
         // carries it consistently, and losing it silently would make

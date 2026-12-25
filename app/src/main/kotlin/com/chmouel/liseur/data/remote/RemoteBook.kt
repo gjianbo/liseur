@@ -91,6 +91,7 @@ data class RemoteBook(
      * OPDS leave it null, and null means "the usual publication".
      */
     val mediaType: String? = null,
+    val hasAudiobook: Boolean = false,
 )
 
 /**

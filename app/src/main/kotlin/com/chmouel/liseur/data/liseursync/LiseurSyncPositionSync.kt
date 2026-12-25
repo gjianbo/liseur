@@ -20,6 +20,7 @@ import com.chmouel.liseur.data.db.WorkAlias
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.data.library.FinishedState
 import com.chmouel.liseur.data.markdown.MdShelfBridge
+import com.chmouel.liseur.data.remote.BookSyncMode
 import com.chmouel.liseur.data.remote.failureForCode
 import com.chmouel.liseur.data.remote.AccountWriteGate
 import com.chmouel.liseur.data.remote.PositionSync
@@ -97,13 +98,7 @@ class LiseurSyncPositionSync(
     private val reporting: SyncReporting = SyncReporting(),
     private val networkAvailability: NetworkAvailability = NetworkAvailability { true },
     private val http: LiseurSyncHttp = LiseurSyncHttp(),
-    /**
-     * The annotation pass (ADR-0028), folded into this run rather than
-     * scheduled on its own: a highlight is worth syncing exactly when a
-     * position is, and a second worker would mean a second set of
-     * retries, a second backoff and two runs racing for the same work
-     * names. Null in tests that are only about positions.
-     */
+    /** Book edits share the ordinary sync worker and its retry policy. */
     private val annotations: LiseurSyncAnnotations? = null,
     /**
      * The Markdown pass. Folded in for the same reason the annotation pass is:
@@ -136,6 +131,7 @@ class LiseurSyncPositionSync(
     private val localNetwork: LocalNetworkAccess = LocalNetworkAccess.Unrestricted,
     private val accountGate: AccountWriteGate? = null,
 ) : PositionSync {
+    override val pageTurnWindowMs = 2_000L
     override val supportsVocabularySync: Boolean get() = vocabulary != null
 
     /**
@@ -157,6 +153,9 @@ class LiseurSyncPositionSync(
     override suspend fun syncAll(snapshot: SyncSnapshot?): SyncOutcome = run(book = null)
 
     override suspend fun syncBook(bookUrl: String): SyncOutcome = run(book = bookUrl)
+
+    override suspend fun syncBook(bookUrl: String, mode: BookSyncMode): SyncOutcome =
+        run(book = bookUrl, progressOnly = mode == BookSyncMode.PROGRESS)
 
     /** Imports a Spotify bookmark before the opening sync reads this account's latest position. */
     suspend fun refreshSpotifyOnOpen(bookUrl: String) {
@@ -275,7 +274,7 @@ class LiseurSyncPositionSync(
             account.accountKey != identity.account || account.credentials != server.credentials
         ) return LiveRefresh()
         val completed = mutableSetOf<LiveTopic>()
-        val owed = mutableSetOf<String>()
+        val owed = mutableMapOf<String, BookSyncMode>()
         val failures = mutableMapOf<LiveTopic, SyncFailure>()
         if (LiveTopic.POSITIONS in topics) {
             val trouble = Trouble()
@@ -296,13 +295,14 @@ class LiseurSyncPositionSync(
                 val book = bookDao.getByUrl(alias.bookUrl) ?: continue
                 // An alias can be confirmed after an earlier page skipped it.
                 // Leave that seed to a book run instead of hashing or naming here.
-                if (!alias.seeded) owed += book.url
                 // A book whose place is settled can still owe a choice: a
                 // status push that failed is not retried by an unrelated
                 // sync, so this is what puts it back in the queue.
-                val stillOwed = owedStatus(account, book.url, alias) != null
-                if (reconcile(account, book to alias) is Reconciled.Owed || stillOwed) {
-                    owed += book.url
+                val statusOwed = owedStatus(account, book.url, alias) != null
+                val positionOwed = reconcile(account, book to alias) is Reconciled.Owed
+                when {
+                    !alias.seeded || statusOwed -> owed[book.url] = BookSyncMode.AUTOMATIC
+                    positionOwed -> owed[book.url] = BookSyncMode.PROGRESS
                 }
             }
             if (caughtUp && trouble.first == null) completed += LiveTopic.POSITIONS
@@ -317,7 +317,7 @@ class LiseurSyncPositionSync(
             )
             outcome?.reresolve?.forEach { (book, stale) ->
                 forAccount(account) { identityDao.deleteAliasIfStale(book, account.peerId, stale) }
-                owed += book
+                owed[book] = BookSyncMode.AUTOMATIC
             }
             outcome?.failure?.let { failures[LiveTopic.ANNOTATIONS] = it }
             if (outcome == null || (outcome.failure == null && !outcome.hasMore)) {
@@ -814,7 +814,7 @@ class LiseurSyncPositionSync(
 
     // -- The run ----------------------------------------------------------
 
-    private suspend fun run(book: String?): SyncOutcome {
+    private suspend fun run(book: String?, progressOnly: Boolean = false): SyncOutcome {
         val markdownEpoch = accountGate?.epoch() ?: 0L
         // FORK(gjianbo/liseur): each early return says so in the log. A run that
         // does nothing used to be silent: the worker reported success, no line
@@ -956,10 +956,14 @@ class LiseurSyncPositionSync(
             0
         }
 
+        // A page turn only owes reading state. Edits, opening, closing and
+        // full syncs still run the other passes, each of which can hit the network.
+        fun canSyncExtras() = !progressOnly && trouble.unreachable == null
+
         // The Markdown pass, before the sessions so that a book read on this
         // device this run is reported with the place it was read at.
         var moreMarkdown = false
-        if (trouble.unreachable == null) {
+        if (canSyncExtras()) {
             try {
                 moreMarkdown = timedStage("markdown") {
                     // FORK(gjianbo/liseur): the Markdown pass returns a small
@@ -990,7 +994,7 @@ class LiseurSyncPositionSync(
         // After the positions, because where the reader is now matters
         // more than how long they took to get there, and a run cut short
         // by a dead network should have spent what it had on the former.
-        if (trouble.unreachable == null) {
+        if (canSyncExtras()) {
             uploadSessions(account, recovered, trouble)
         }
 
@@ -998,14 +1002,14 @@ class LiseurSyncPositionSync(
         // three — a mark nobody is looking at can wait a run — and they
         // are the only one that benefits from the names the stages above
         // have just been fixing.
-        val marked = if (trouble.unreachable == null) {
+        val marked = if (canSyncExtras()) {
             syncAnnotations(account, server.annotationCursorSeq, book, trouble)
         } else {
             0
         }
 
         var moreEvaluations = false
-        if (trouble.unreachable == null) {
+        if (canSyncExtras()) {
             try {
                 moreEvaluations = timedStage("evaluations") { evaluations?.sync(server, book) == true }
             } catch (e: CancellationException) {
@@ -1018,7 +1022,7 @@ class LiseurSyncPositionSync(
         }
 
         var moreMetadataOverrides = false
-        if (trouble.unreachable == null) {
+        if (canSyncExtras()) {
             try {
                 moreMetadataOverrides = timedStage("metadata") { metadataOverrides?.sync(server, book) == true }
             } catch (e: CancellationException) {
@@ -1046,7 +1050,7 @@ class LiseurSyncPositionSync(
         // The sentence translation cache after them (ADR-0052): a cached
         // sentence can wait a run like a mark can, and it asks nothing of
         // the names the stages above fixed — it only uses them.
-        val translated = if (trouble.unreachable == null) {
+        val translated = if (canSyncExtras()) {
             timedStage("translations") { syncTranslations(account, book, trouble) }
         } else {
             0
@@ -1077,7 +1081,7 @@ class LiseurSyncPositionSync(
             // remaining pages behind a finished-looking run.
             val allCaughtUp = caughtUp && !moreMarkdown && !moreEvaluations &&
                 !moreMetadataOverrides && !moreVocabulary
-            if (allCaughtUp) forAccount(account) { serverDao.setPositionSyncedAt(at, account.serverId) }
+            if (allCaughtUp && !progressOnly) forAccount(account) { serverDao.setPositionSyncedAt(at, account.serverId) }
             reporting.report(PositionSyncStatus.Synced(at))
             if (allCaughtUp) named.outcome() else SyncOutcome.Incomplete
         } else {

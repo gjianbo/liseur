@@ -17,7 +17,7 @@
   </picture>
 </p>
 
-An open-source ebook reader for Android. It opens local EPUBs and connects to [calibre-web](https://github.com/janeczku/calibre-web), [Komga](https://komga.org), [BookOrbit](https://bookorbit.app), [liseur-sync](https://github.com/chmouel/liseur-sync) and any [OPDS](https://specs.opds.io/opds-1.2) catalog.
+Liseur is an open-source ebook reader and audiobook player for Android. Read a book, listen to it, or do both with the text highlighted as the narrator goes, and switch whenever you like without losing your place.
 
 <p align="center">
   <a href="https://play.google.com/store/apps/details?id=com.chmouel.liseur">
@@ -32,32 +32,33 @@ An open-source ebook reader for Android. It opens local EPUBs and connects to [c
   </a>
 </p>
 
-- EPUBs from local folders, calibre-web, Komga, BookOrbit, liseur-sync or any OPDS catalog, with positions synced to the sentence.
-- Reading companion, vocabulary builder with spaced repetition, dictionary, translation and read aloud.
-- Focus Reading shows one sentence at a time; tap left or right to move, or turn on timed advance.
-- The Play build also syncs through Google Drive and can report reading to Hardcover.
-- No ads or Liseur account. F-Droid and GitHub builds send no usage reports and share a crash report only when you choose to. Google Play enables reporting by default and lets you turn it off in Settings.
+- Audiobooks, built into the EPUB or paired through liseur-sync, streamed or downloaded.
+- Books from your phone, calibre-web, Komga, BookOrbit, liseur-sync or any OPDS catalog, with your place synced down to the sentence.
+- A reading companion, dictionary, vocabulary flashcards, translation and read aloud.
+- Focus Reading, one sentence at a time.
+- Google Drive sync and Hardcover on the Play build.
+- No ads and no account.
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/30-home-dark.png" alt="Home screen with the book in progress, shelves and a reading quote"></td>
-    <td width="33%"><img src="docs/screenshots/01-library.png" alt="Library: books in the default cover grid"></td>
-    <td width="33%"><img src="docs/screenshots/32-reading-light.png" alt="Reading, light theme"></td>
+    <td width="33%"><img src="docs/screenshots/33-audiobook-player.png" alt="Treasure Island in the full-screen player at 1.25× speed"></td>
+    <td width="33%"><img src="docs/screenshots/34-read-along.png" alt="A passage highlighted in time with the audiobook above the playback controls"></td>
+    <td width="33%"><img src="docs/screenshots/35-audiobook-home.png" alt="Home with Continue and Listen buttons and the Audiobooks shelf"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Home, with the current book and a quote.</sub></td>
-    <td align="center"><sub>The library grid.</sub></td>
-    <td align="center"><sub>A page in the light theme.</sub></td>
+    <td align="center"><sub>Listening.</sub></td>
+    <td align="center"><sub>Reading along.</sub></td>
+    <td align="center"><sub>Home, ready to read or listen.</sub></td>
   </tr>
   <tr>
-    <td width="33%"><img src="docs/screenshots/24-read-aloud.png" alt="Read aloud"></td>
-    <td width="33%"><img src="docs/screenshots/25-companion-profile.png" alt="Reading companion character profile with source passages"></td>
-    <td width="33%"><img src="docs/screenshots/26-codex-relationships.png" alt="Companion map of character relationships across chapters"></td>
+    <td><img src="docs/screenshots/01-library.png" alt="Library with book covers and reading progress"></td>
+    <td><img src="docs/screenshots/36-mini-player.png" alt="Treasure Island in the light theme with the mini-player below the text"></td>
+    <td><img src="docs/screenshots/25-companion-profile.png" alt="Reading companion character profile with source passages"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Read aloud.</sub></td>
-    <td align="center"><sub>A character profile, with the passages it came from.</sub></td>
-    <td align="center"><sub>Who appears together, chapter by chapter.</sub></td>
+    <td align="center"><sub>Your library.</sub></td>
+    <td align="center"><sub>The player tucked under the text.</sub></td>
+    <td align="center"><sub>A character profile from the companion.</sub></td>
   </tr>
 </table>
 
@@ -65,41 +66,34 @@ An open-source ebook reader for Android. It opens local EPUBs and connects to [c
 
 ## About Liseur
 
-Liseur renders EPUBs with open typefaces or the publisher's own, in light,
-dark or a warm low-light theme. Fonts, margins, spacing, brightness and
-scrolling are set per book or library-wide, and auto-scroll carries on across
-chapters.
+Pick your font, theme, margins and spacing, for one book or the whole
+library. Highlight, take notes and look up words without leaving the page,
+and footnotes open right where you are. When a book isn't in your language,
+translate a passage or the whole page.
 
-A footer shows the page and time left in the chapter. Highlights, margin notes,
-bookmarks and dictionary lookups are inline, book notes live in the notebook,
-and footnotes open over the page instead of at the back of the book. Translate a
-passage with Android's translator or a server you add, or the whole page
-sentence by sentence.
+Liseur is also an audiobook player. Some EPUBs come with the narration
+built in, and liseur-sync can pair a book with its audiobook. Listen with
+the screen off, or read along while the text lights up as it's spoken. The
+player has speed control and a sleep timer, can recap the chapter so far if
+you lost the thread, and lets you bookmark what was just said.
 
-Vocabulary Builder keeps words from the dictionary with the passage they came
-from and drills them offline with spaced repetition, and exports to Anki.
+Words you look up can go into a list with the sentence they came from, and
+Liseur quizzes you on them later or sends them to Anki. The reading
+companion answers questions like "who is this again?" using only what
+you've already read, so it won't spoil anything.
 
-The reading companion answers questions about characters and events from the
-passages before the selection.
-
-Books come from local folders, [calibre-web](https://github.com/janeczku/calibre-web),
+Your books can live on the phone, on [calibre-web](https://github.com/janeczku/calibre-web),
 [Komga](https://komga.org), [BookOrbit](https://bookorbit.app), [liseur-sync](https://chmouel.github.io/liseur-sync/)
-or any [OPDS](https://specs.opds.io/opds-1.2) catalog. Series stack with
-reading order, progress and missing volumes, and positions sync through those
-servers, most of them to the exact sentence. A custom connection can be a
-catalog, a sync server or both. An empty library offers four free catalogs
-(Project Gutenberg, textos.info, ManyBooks, Gallica), none of which need an
-account. Two home-screen widgets show the current cover or a grid of library
-covers.
+or any [OPDS](https://specs.opds.io/opds-1.2) catalog, and your place
+follows you between devices. Starting from nothing? Try a sample ebook or
+audiobook in your language, or browse free catalogs like Project Gutenberg. The [Google Play](https://play.google.com/store/apps/details?id=com.chmouel.liseur)
+build can also sync through Google Drive and log your reading on
+[Hardcover](https://hardcover.app/).
 
-On the [Google Play](https://play.google.com/store/apps/details?id=com.chmouel.liseur) build, 
-Google Drive or [Hardcover](https://hardcover.app/) can be used for your book server. allows you to sync your book positions your epubs catalogs 
-your reading progress, notes etc. 
-
-Liseur has no ads and no accounts. Only the Google Play build includes
-automatic usage and JVM crash reporting. Turn it off in Settings > Advanced.
-The [privacy policy](https://chmouel.github.io/liseur/PRIVACY) explains what
-reports contain and which services the app contacts.
+No ads and no accounts. The Google Play build sends usage and crash reports
+unless you turn them off in Settings; the F-Droid and GitHub builds only
+send a crash report when you ask them to. The
+[privacy policy](https://chmouel.github.io/liseur/PRIVACY) has the details.
 
 ## Related Projects
 

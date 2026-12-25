@@ -1,5 +1,6 @@
 package com.chmouel.liseur.reader
 
+import com.chmouel.liseur.data.remote.RecordingSource
 import com.chmouel.liseur.vocabulary.MAX_VOCABULARY_WORD_LENGTH
 import com.chmouel.liseur.vocabulary.VocabularyBook
 import com.chmouel.liseur.vocabulary.VocabularyLookup
@@ -47,6 +48,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -56,9 +58,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,6 +73,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -79,6 +84,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.key
@@ -99,8 +105,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -138,6 +146,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.IntOffset
 import com.chmouel.liseur.R
+import com.chmouel.liseur.audiobook.AudioPlayback
+import com.chmouel.liseur.reader.ReaderViewModel.PositionMove
 import com.chmouel.liseur.container
 import com.chmouel.liseur.translate.PageSwap
 import com.chmouel.liseur.translate.PageTranslation
@@ -151,12 +161,16 @@ import com.chmouel.liseur.translate.PageTranslationCache
 import com.chmouel.liseur.translate.PageTranslationModes
 import com.chmouel.liseur.translate.TranslateFeature
 import com.chmouel.liseur.translate.startPageTranslation
+import com.chmouel.liseur.readaloud.PlayerSize
+import com.chmouel.liseur.readaloud.READ_ALOUD_SCRUBBER_MIN_HEIGHT
 import com.chmouel.liseur.readaloud.ReadAloudFeature
+import com.chmouel.liseur.readaloud.ReadAloudUi
 import com.chmouel.liseur.data.db.AnnotationKind
 import com.chmouel.liseur.data.db.BookAnnotation
 import com.chmouel.liseur.data.settings.BrightnessSlot
 import com.chmouel.liseur.data.settings.DefinitionTarget
 import com.chmouel.liseur.data.settings.brightnessSlotFor
+import com.chmouel.liseur.readaloud.withoutListeningMetadata
 import com.chmouel.liseur.reader.annotations.BookmarkRibbon
 import com.chmouel.liseur.reader.annotations.DECORATION_GROUP
 import com.chmouel.liseur.reader.annotations.HighlightPalette
@@ -317,6 +331,7 @@ import com.chmouel.liseur.ui.eink.EInkDisplay
 import com.chmouel.liseur.ui.BusyIndicator
 import com.chmouel.liseur.ui.contentWidthCap
 import com.chmouel.liseur.ui.widthClass
+import com.chmouel.liseur.ui.windowHeight
 import com.chmouel.liseur.ui.windowWidth
 import com.chmouel.liseur.ui.markdown.MdExplainSheet
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -351,6 +366,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -586,12 +602,10 @@ internal fun ReaderScreen(
     // on a link never reaches the tap zones, so the screen would
     // otherwise carry on scrolling behind one.
     blockedByDialog: Boolean = false,
-    goTo: SharedFlow<Locator>,
-    bookOrbitGoTo: SharedFlow<Locator>,
-    onBookOrbitCatchUpArrived: (Locator, Boolean) -> Unit,
     onBookSyncAction: ReaderBookSyncActions,
     onBack: () -> Unit,
     readAloud: ReaderReadAloud? = null,
+    listening: ReadAloudUi? = null,
     translate: TranslateFeature = TranslateFeature.None,
     // Where page translation keeps what it translated: this book's saved ones, or for this screen only.
     pageTranslations: PageTranslationCache = remember { MemoryPageTranslationCache() },
@@ -699,15 +713,15 @@ internal fun ReaderScreen(
     // This book being read aloud, if it is. The session outlives the
     // screen, so everything here is read back from it rather than kept.
     val readAloudFeature = readAloud?.feature ?: ReadAloudFeature.None
-    val readAloudSession by readAloudFeature.session.collectAsStateWithLifecycle()
-    val listening = readAloudSession?.takeIf { it.bookId == readAloud?.bookId }
+    val audioDocument = rememberAudioDocument(navigator)
+    val audio = listening?.audiobook
+    val presentation = listening?.player?.presentation
+    val audioOnly = presentation?.fullScreen == true
     val listeningNow by rememberUpdatedState(listening != null)
     // Read in translation: the voice says the translated page, which stays translated while it plays.
     val listeningTranslatedNow by rememberUpdatedState(listening?.translated == true)
     val listeningPlaying = listening?.playing == true
     val listeningPlayingNow by rememberUpdatedState(listeningPlaying)
-    val readAloudFeatureNow by rememberUpdatedState(readAloudFeature)
-    val readAloudBookIdNow by rememberUpdatedState(readAloud?.bookId)
     val focusReadingState by focusReadingStateFlow.collectAsStateWithLifecycle()
     val focusReadingActive = focusReadingState != null
     val focusReadingActiveNow by rememberUpdatedState(focusReadingActive)
@@ -794,6 +808,16 @@ internal fun ReaderScreen(
     // instead of filed against the new shape.
     var layoutGeneration by remember { mutableIntStateOf(0) }
     val jumpBack by jumpBackFlow.collectAsStateWithLifecycle()
+    var openingAudioPending by rememberSyncedAudioOpening(
+        restoreTarget?.takeIf { it == onBookSyncAction.syncedOpening || bookOrbitFallback != null },
+        audio, moves.generation() - appMoves,
+    )
+    // A live full-screen player normally replaces the navigator. Keep the page until
+    // the opening (including any BookOrbit decision) has had a chance to seek.
+    val liveOpening = openingAudioPending?.takeIf {
+        (onBookSyncAction.syncedOpening != null || bookOrbitFallback != null) &&
+            it.waitsForLivePlayback(audio, readAloud?.listeningRequest)
+    }
     val catchUp by catchUpFlow.collectAsStateWithLifecycle()
     val continuation by continuationFlow.collectAsStateWithLifecycle()
     val annotations by annotationsFlow.collectAsStateWithLifecycle()
@@ -1001,26 +1025,9 @@ internal fun ReaderScreen(
     // the one the book opened on.
     var gateAnchor by remember(navigator) { mutableStateOf(restoreTarget) }
 
-    // A BookOrbit place is adopted only once its passage is on the page
-    // that is actually shown, in the resource it names.
-    suspend fun showsBookOrbitPlace(nav: EpubNavigatorFragment, locator: Locator): Boolean {
-        val root = nav.publicationViewOrNull ?: return false
-        val web = visibleWebView(root) ?: return false
-        val origin = IntArray(2)
-        val bounds = Rect()
-        fun isCurrent(): Boolean {
-            root.getLocationOnScreen(origin)
-            return web === visibleWebView(root) &&
-                web.getGlobalVisibleRect(bounds) &&
-                bounds.contains(origin[0] + root.width / 2, origin[1] + root.height / 2) &&
-                ResourceAddress.shows(web.url, locator.href.toString())
-        }
-        return isCurrent() && ExactLocatorAnchor.verify(web, locator) && isCurrent()
-    }
-
     suspend fun verifyOpeningTarget(nav: EpubNavigatorFragment, locator: Locator): Boolean {
         if (bookOrbitFallback == null) return ExactLocatorAnchor.verify(nav, locator)
-        return showsBookOrbitPlace(nav, locator)
+        return showsExactPlace(nav, locator)
     }
 
     // Point the gate at somewhere the reader is being sent, without
@@ -1042,7 +1049,9 @@ internal fun ReaderScreen(
     // Open for as long as the page is being rebuilt underneath the reader.
     // See ReflowScope: a locator nobody has claimed while this is open is the
     // layout moving, not the reader.
-    val reflow = remember { ReflowScope() }
+    // A WebView query on a discarded navigator may never return. It must
+    // not hold the next navigator's reflow lock after leaving Listen only.
+    val reflow = remember(navigator) { ReflowScope() }
 
     // Which of Readium's four stylesheets this book will be rendered
     // with, and so which of the fine typography settings it can honour.
@@ -1072,7 +1081,7 @@ internal fun ReaderScreen(
     // next change, or each nudge of a slider walks the position a little
     // further from the page being read; the anchor is held until the
     // reader actually moves, and every reflow restores to the same spot.
-    var reflowAnchor by remember { mutableStateOf<Locator?>(null) }
+    var reflowAnchor by remember(navigator) { mutableStateOf<Locator?>(null) }
 
     // The place a scrolled book was last measured at, kept for the
     // moment the reader leaves. Everything that measures one and
@@ -1168,13 +1177,51 @@ internal fun ReaderScreen(
         }
     }
 
+    fun currentAudio() = readAloudFeature.session.value?.takeIf { it.bookId == readAloud?.bookId }?.audiobook
+
+    fun prepareSyncedMove() {
+        returnRequested = false
+        if (listeningPlayingNow) followDetached = true
+    }
+
+    fun syncedLocator(nav: EpubNavigatorFragment) = moves.syncedLocator({ lastDragAt }) {
+        nav.currentLocator.value.takeIf { navigatorNow === nav }
+    }
+
+    suspend fun AudioPlayback.followArrival(nav: EpubNavigatorFragment, target: Locator) {
+        followSyncedViewport(
+            target = target,
+            currentLocator = syncedLocator(nav),
+            pageTranslated = { pageTranslated },
+            currentAudio = ::currentAudio,
+            showsTarget = { showsSyncedPlace(nav, target, effectiveScrollingNow) },
+            measure = { audioDocument?.viewport(false) },
+        )
+    }
+
     suspend fun publishCaptured(
         nav: EpubNavigatorFragment,
         locator: Locator,
         event: NavigatorPositionEvent,
         expectedNative: Locator? = null,
-    ) {
+        stillWanted: () -> Boolean = { true },
+    ): Boolean {
+        val paused = readAloudFeature.session.value?.takeIf {
+            it.bookId == readAloud?.bookId && !it.playing && event.retargetsNarration
+        }?.audiobook?.takeIf { it.recording.source == RecordingSource.EMBEDDED }
+        val revision = paused?.pausedMoveRevision
         val candidate = if (event.persists) candidateFor(nav, locator, expectedNative) else null
+        val viewport = if (paused != null && !pageTranslated) audioDocument?.viewport(false) else null
+        if (!stillWanted()) return false
+        val current = readAloudFeature.session.value
+        if (paused != null && paused.pausedMoveRevision == revision && current?.audiobook === paused && !current.playing) {
+            when {
+                pageTranslated -> paused.clearPausedTarget()
+                viewport != null -> paused.movedWhilePaused(viewport.href, viewport.rawFirst, viewport.rawLast)
+                // A page without text, an illustration say, places itself only as its chapter's first page.
+                locator.locations.progression == 0.0 -> paused.movedWhilePaused(locator.href.toString(), -1, -1)
+            }
+        }
         if (candidate != null) {
             cachedBookOrbitCfi = candidate
             onVerifiedLocatorChanged(
@@ -1185,6 +1232,7 @@ internal fun ReaderScreen(
         } else {
             publishUnverified(locator, event)
         }
+        return true
     }
 
     /**
@@ -1239,6 +1287,42 @@ internal fun ReaderScreen(
         // has gone is a place nobody is standing in.
         currentCoroutineContext().ensureActive()
         return captured
+    }
+
+    /*
+     * The place a scrolled page has reached, published only when the
+     * reader is known to have scrolled there. The chrome asks as it
+     * arrives, and the chapter steps and Go to ask before counting.
+     */
+    val holdReaderScrolledPlace: suspend () -> Unit = hold@{
+        if (!effectiveScrollingNow) return@hold
+        val nav = navigatorNow ?: return@hold
+        // A page nobody has scrolled since it was last placed is
+        // already where the view model thinks: answering it as
+        // movement would read on past a place the reader was
+        // only sent to, and accept a BookOrbit opening unread.
+        val offset = scrollOffset(nav, nav.publicationViewOrNull?.let(::visibleWebView))
+        // Nor while the page is still being moved for them.
+        fun movingForReader() = gate.isGated || pageMovingForReader()
+        if (movingForReader()) return@hold
+        if (!scrollHeldUnreported && !scrollMovement.readerScrolledTo(offset)) return@hold
+        // Held and published through the one path the scroll
+        // loop uses, or a measurement the loop is still carrying
+        // would come back at pause and walk the reader
+        // backwards over the place this just published.
+        val since = heldPlace.mark()
+        val captured = scrolledPlace(nav)
+        if (movingForReader()) return@hold
+        // The loop may have held its own capture while this one was
+        // being answered, refusing this one without reporting its own.
+        // That place is just as fresh, so it is the one to publish.
+        val place = when {
+            captured != null && heldPlace.hold(captured, since) -> captured
+            scrollHeldUnreported -> heldPlace.current()
+            else -> null
+        } ?: return@hold
+        scrollHeldUnreported = false
+        publishCaptured(nav, place, NavigatorPositionEvent.READER_MOVEMENT)
     }
 
     onProgressAction.prepareCatchUp = {
@@ -1313,7 +1397,7 @@ internal fun ReaderScreen(
     suspend fun go(nav: EpubNavigatorFragment, locator: Locator, event: NavigatorPositionEvent): Boolean {
         retargetGate(locator)
         markPendingPositionEvent(event)
-        if (event != NavigatorPositionEvent.LOCAL_JUMP) appMoves++
+        if (!event.localJump) appMoves++
         val token = moves.issue(
             from = nav.currentLocator.value.restorePoint(),
             to = locator.destination(),
@@ -1332,20 +1416,23 @@ internal fun ReaderScreen(
         locator: Locator,
         event: NavigatorPositionEvent,
         verify: Boolean = false,
-    ) {
+    ): Locator? {
         // If the book is still opening, this supersedes the restoration
         // — but only once the reader is actually there. The go below is
         // asynchronous and the marker set with it is single use, so an
         // emission still in flight from the pre-restore position would
         // otherwise take that marker and be saved as the move.
-        go(nav, locator, event)
-        if (!verify || !ExactLocatorAnchor.isExact(locator)) return
+        val went = go(nav, locator, event)
+        if (!verify || !ExactLocatorAnchor.isExact(locator)) return locator.takeIf { went }
+        val generation = moves.generation()
         // The go above is carried out by a script the WebView runs when
         // it gets to it; asking too early answers for the page it is
         // still leaving. Look a few times before declaring it missed.
         repeat(VERIFY_ATTEMPTS) {
             settleLayout()
-            if (ExactLocatorAnchor.verify(nav, locator)) return
+            val verified = ExactLocatorAnchor.verify(nav, locator)
+            if (moves.generation() != generation) return null
+            if (verified) return locator
         }
         // The quote did not land. The chapter it named is still the best
         // thing known about where the reader was: falling straight to a
@@ -1357,7 +1444,7 @@ internal fun ReaderScreen(
             ?: locator.locations.totalProgression
                 ?.takeIf(ResourceAnchor::isFraction)
                 ?.let(onProgressAction.locatorAtOrBeforeProgression)
-            ?: return
+            ?: return null
         retargetGate(fallback)
         markPendingPositionEvent(event)
         appMoves++
@@ -1366,11 +1453,13 @@ internal fun ReaderScreen(
             to = fallback.destination(),
             nowMs = SystemClock.elapsedRealtime(),
         )
-        if (!nav.goIfShown(fallback)) {
+        val sent = nav.goIfShown(fallback)
+        if (!sent) {
             moves.cancel(fallbackToken)
             pendingPositionEvent = null
         }
         onProgressAction.onApproximateResume()
+        return fallback.takeIf { sent }
     }
 
     // Puts the reader back where a reflow found them. A restore to the
@@ -1621,6 +1710,14 @@ internal fun ReaderScreen(
     // Top and bottom padding repaginates the book without changing what
     // is handed to Readium, so the reflow collector below takes it as
     // part of what it compares.
+    var playerHeight by remember { mutableStateOf(0.dp) }
+    LaunchedEffect(listening == null) {
+        if (listening == null) playerHeight = 0.dp
+    }
+    val reservePlayer = if (listening?.player != null) playerHeight else 0.dp
+    val playerReserveNow by rememberUpdatedState(reservePlayer)
+    var appliedPlayerReserve by remember(columnMode, scrollMode, fontKey) { mutableStateOf(reservePlayer) }
+    fun playerReserveApplied() = appliedPlayerReserve == playerReserveNow
     val verticalMargins = verticalPageMargins(
         pageContainerScrolls,
         readingCss,
@@ -1642,8 +1739,11 @@ internal fun ReaderScreen(
 
     // With no navigator nothing is anchored and the collector below is
     // not running, so the padding follows the live value.
-    LaunchedEffect(navigator, verticalMargins) {
-        if (navigator == null) appliedVerticalMargins = verticalMargins
+    LaunchedEffect(navigator, verticalMargins, reservePlayer) {
+        if (navigator == null) {
+            appliedVerticalMargins = verticalMargins
+            appliedPlayerReserve = reservePlayer
+        }
     }
 
     // The samples move to the new shape as soon as it is known, so a
@@ -1702,7 +1802,7 @@ internal fun ReaderScreen(
                 if (event != NavigatorPositionEvent.PREFERENCE_REFLOW) reflowAnchor = null
                 if (listeningPlayingNow && (
                         event == NavigatorPositionEvent.READER_MOVEMENT ||
-                            event == NavigatorPositionEvent.LOCAL_JUMP
+                            event.localJump
                         )
                 ) {
                     // A locator emission can be a move issued before the
@@ -1722,7 +1822,7 @@ internal fun ReaderScreen(
                 // next scroll is measured from, not a scroll itself.
                 val suppressScrollMovement = !emission.holdForPause || requested != null ||
                     companion?.peek?.value != null
-                val retireHeldPlace = requested == NavigatorPositionEvent.REMOTE_ADOPTION ||
+                val retireHeldPlace = requested?.remoteMove == true ||
                     (!event.persists && event != NavigatorPositionEvent.OPENING_RESTORATION) ||
                     companion?.peek?.value != null
                 if (retireHeldPlace) heldPlace.retire()
@@ -1761,7 +1861,7 @@ internal fun ReaderScreen(
                 // Following the voice is not the reader's place either:
                 // listening saves the place it reached itself. Nor is a
                 // source peek, whose place is never saved.
-                if (requested == NavigatorPositionEvent.REMOTE_ADOPTION ||
+                if (requested?.remoteMove == true ||
                     (!event.persists && event != NavigatorPositionEvent.OPENING_RESTORATION) ||
                     companion?.peek?.value != null
                 ) {
@@ -2145,6 +2245,7 @@ internal fun ReaderScreen(
                 ?.takeIf(ResourceAnchor::isFraction)
                 ?.let(onProgressAction.locatorAtOrBeforeProgression)
             ?: return@LaunchedEffect
+        openingAudioPending?.takeIf { it.target == requested }?.target = fallback
         markPendingPositionEvent(NavigatorPositionEvent.FRAGMENT_RECREATION)
         // Retarget rather than release. This navigation is asynchronous
         // and pendingPositionEvent is single-use, so an emission landing
@@ -2197,14 +2298,18 @@ internal fun ReaderScreen(
             // book reflows for nothing. Readium renders a fixed-layout
             // book paginated whatever this says.
             snapshotFlow { Triple(readingThemeNow, columnMode, scrollMode) },
-        ) { p, (theme, columns, scrolling) ->
-            p.toEpubPreferences(theme, columns, scrolling, readingCss) to
+            snapshotFlow { playerReserveNow },
+        ) { p, (theme, columns, scrolling), player ->
+            Triple(
+                p.toEpubPreferences(theme, columns, scrolling, readingCss),
                 verticalPageMargins(
                     containerScrolls(reflowableText, scrolling),
                     readingCss,
                     p.topMargin,
                     p.bottomMargin,
-                )
+                ),
+                player,
+            )
         }
             // Scrolling and columns are keys of the fragment: changing
             // either builds a new navigator with them as its initial
@@ -2233,8 +2338,8 @@ internal fun ReaderScreen(
             // as a margin preference does, so it takes the same capture
             // and restore.
             .distinctUntilChanged()
-            .dropWhile { it == initialPreferences to paddingMargins }
-            .collect { (preferences, margins) ->
+            .dropWhile { it == Triple(initialPreferences, paddingMargins, appliedPlayerReserve) }
+            .collect { (preferences, margins, player) ->
                 reflow.within {
                     // Taken before the anchor rather than with the
                     // restore. The capture below reads the document,
@@ -2263,6 +2368,7 @@ internal fun ReaderScreen(
                     // the padding causes is part of what the settle
                     // below watches for rather than something it races.
                     if (margins != appliedVerticalMargins) appliedVerticalMargins = margins
+                    appliedPlayerReserve = player
                     nav.submitPreferences(preferences)
                     // Type size, margins, columns: the book is about to
                     // be broken into different screens, so the ones
@@ -2537,64 +2643,34 @@ internal fun ReaderScreen(
         }
     }
 
-    // Keep the hit you jumped to marked on the page, so the eye lands on
-    // it rather than hunting the paragraph for the word that matched.
-    LaunchedEffect(navigator, searchHit) {
-        val nav = navigator ?: return@LaunchedEffect
-        nav.applyDecorations(
-            listOfNotNull(
-                searchHit?.let {
-                    Decoration(
-                        id = "search-hit",
-                        locator = it,
-                        style = Decoration.Style.Highlight(
-                            tint = SEARCH_HIT_TINT.toArgb(),
-                            isActive = false,
-                        ),
-                    )
-                },
-            ),
-            SEARCH_DECORATION_GROUP,
-        )
-    }
-
     // The sentence being read aloud, marked for as long as the session
     // lasts, paused or not, so the listener can find where the voice is.
-    val spoken = listening?.utterance
+    val spoken = listening?.utterance?.takeUnless { presentation?.listenOnly == true }
+    val audioNow by rememberUpdatedState(audio?.takeIf { presentation?.followsText == true })
+    fun activeAudioPassage() =
+        audioNow?.takeUnless { pageTranslated || focusReadingActiveNow }?.passage?.value
+    fun requestReturn() {
+        returnRequestedGeneration = moves.generation()
+        returnRequestedAppMoves = appMoves
+        returnRequested = true
+    }
+    AudioHighlights(
+        audioDocument, audio?.takeUnless { pageTranslated || focusReadingActive }, layoutGeneration, eInk,
+        onOffscreen = { landing ->
+            if ((listeningPlaying || landing) && !followDetached && !returnRequested) requestReturn()
+        },
+    ) {
+        followDetached = false
+        requestReturn()
+    }
     // The words a translated page could not mark itself, on a WebView too old for it.
     val spokenUnmarked = remember { MutableStateFlow<Pair<PageSentence, Locator.Text>?>(null) }
-    val unmarked by spokenUnmarked.collectAsStateWithLifecycle()
-    LaunchedEffect(navigator, spoken, pageTranslated, unmarked, focusReadingActive) {
-        val nav = navigator ?: return@LaunchedEffect
-        // Do not highlight the sentence in the underlying text while Focus Reading is active.
-        val marked = if (focusReadingActive) {
-            null
-        } else if (pageTranslated) {
-            spoken?.let { at ->
-                unmarked?.takeIf { it.first == SpeechKey.sentenceAt(at.text.highlight.orEmpty(), at) }
-                    ?.let { at.copy(text = it.second) }
-            }
-        } else {
-            spoken
-        }
-        nav.applyDecorations(
-            listOfNotNull(
-                marked?.let {
-                    Decoration(
-                        id = "read-aloud",
-                        locator = it,
-                        style = Decoration.Style.Highlight(tint = READ_ALOUD_TINT.toArgb(), isActive = false),
-                    )
-                },
-            ),
-            READ_ALOUD_DECORATION_GROUP,
-        )
-    }
+    ReaderHighlights(navigator, searchHit, spoken, spokenUnmarked, pageTranslated, focusReadingActive || audio != null)
 
     // The voice's sentence as a translated page names it, for the page to mark over its translation.
     val spokenOnPage = remember { MutableStateFlow<PageSentence?>(null) }
     SideEffect {
-        spokenOnPage.value = spoken?.takeIf { listening?.translated == true && !focusReadingActive }
+        spokenOnPage.value = spoken?.takeIf { listening.translated && !focusReadingActive }
             ?.let { SpeechKey.sentenceAt(it.text.highlight.orEmpty(), it) }
     }
 
@@ -2609,8 +2685,16 @@ internal fun ReaderScreen(
 
     // Whether the voice's sentence is on screen: found by the book's words,
     // or on a translated page where its translation stands.
-    suspend fun spokenShowing(nav: EpubNavigatorFragment, utterance: Locator): Boolean =
-        if (pageTranslated) TranslatedPages.isShowing(nav, utterance) else SpokenPassage.isShowing(nav, utterance)
+    suspend fun spokenShowing(nav: EpubNavigatorFragment, utterance: Locator): Boolean {
+        val cue = audio?.passage?.value
+        if (cue != null && audioDocument != null) return audioDocument.visible(cue, audio.word.value.takeUnless { eInk })
+        return if (pageTranslated) TranslatedPages.isShowing(nav, utterance) else SpokenPassage.isShowing(nav, utterance)
+    }
+
+    suspend fun spokenTarget(utterance: Locator): Locator? {
+        val cue = audio?.passage?.value ?: return utterance
+        return audioDocument?.anchor(cue, audio.word.value.takeUnless { eInk }, utterance)
+    }
 
     // Whether [utterance] is still the sentence the voice is on. Read from
     // the session itself rather than the collected value, which lags a
@@ -2624,7 +2708,7 @@ internal fun ReaderScreen(
     // is on screen. A reader selecting text, or a page being rebuilt,
     // is left alone until they are done, and a reader who moved away
     // until the voice reaches the page they are on.
-    val followBlocked = selection != null || tappedSelection != null
+    val followBlocked = liveOpening != null || selection != null || tappedSelection != null
 
     // Away from the voice, playing or paused: the player then offers the
     // way back to it, and reading on from the page in front.
@@ -2695,7 +2779,7 @@ internal fun ReaderScreen(
             val target = if (pageTranslated) {
                 TranslatedPages.shownLocator(nav, utterance) ?: utterance.copy(text = Locator.Text())
             } else {
-                utterance
+                spokenTarget(utterance) ?: return@repeatOnLifecycle
             }
             // The page queries above ignore cancellation. On waking, the
             // run for the sentence heard before the screen went off is
@@ -2784,7 +2868,7 @@ internal fun ReaderScreen(
                 target = if (pageTranslated) {
                     TranslatedPages.shownLocator(nav, utterance) ?: utterance.copy(text = Locator.Text())
                 } else {
-                    utterance
+                    spokenTarget(utterance) ?: return@repeatOnLifecycle
                 }
                 currentCoroutineContext().ensureActive()
                 if (!stillOn()) return@repeatOnLifecycle
@@ -2997,63 +3081,55 @@ internal fun ReaderScreen(
     // lands near it but not on it, and it carries no BookOrbit CFI. Once
     // the voice has stopped and that page is in front of the reader, it
     // is shown and saved again as an exact anchor.
-    LaunchedEffect(navigator, listeningPlaying, listening == null, lifecycle, pageTranslated) {
-        val nav = navigator ?: return@LaunchedEffect
-        if (listeningPlaying || readAloud == null) return@LaunchedEffect
+    suspend fun capturePausedPage(nav: EpubNavigatorFragment, reading: ReaderReadAloud) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             // A move still in the air lands first: the reader's own is
             // saved over the place heard, and showing the heard page
             // now would undo it.
             suspend fun settledMark(): Int {
                 while (true) {
+                    reflow.awaitPlayerLayout(::playerReserveApplied)
                     val mark = moves.mark(SystemClock.elapsedRealtime())
                     if (mark != IssuedMoves.NONE) return mark
                     delay(READ_ALOUD_CAPTURE_WAIT_MS)
                 }
             }
             while (gate.isGated) delay(READ_ALOUD_CAPTURE_WAIT_MS)
-            settledMark()
+            val before = settledMark()
             // A translated page holds no exact anchor in the book's words:
             // the place stays the sentence listening saved (ADR 45) until
             // the book's words are back, when this runs again.
             if (pageTranslated) return@repeatOnLifecycle
-            val heard = readAloud.awaitingCapture() ?: return@repeatOnLifecycle
-            if (!SpokenPassage.isShowing(nav, heard)) {
-                navigate(nav, heard, NavigatorPositionEvent.TTS_FOLLOW)
+            val heard = reading.awaitingCapture() ?: return@repeatOnLifecycle
+            fun stillPending(mark: Int) = reading.awaitingCapture() === heard &&
+                moves.unchangedSince(mark) && playerReserveApplied() && !reflow.active
+            if (!spokenShowing(nav, heard)) {
+                val target = spokenTarget(heard) ?: return@repeatOnLifecycle
+                currentCoroutineContext().ensureActive()
+                if (!stillPending(before)) return@repeatOnLifecycle
+                navigate(nav, target, NavigatorPositionEvent.TTS_FOLLOW)
                 delay(READ_ALOUD_CAPTURE_WAIT_MS)
                 settleLayout()
             }
             // Taken after this effect's own move, so only a later one,
             // the reader's, stops the capture.
             val since = settledMark()
-            if (readAloud.awaitingCapture() !== heard || !SpokenPassage.isShowing(nav, heard)) {
+            if (!stillPending(since) || !spokenShowing(nav, heard)) {
                 return@repeatOnLifecycle
             }
             val native = nav.currentLocator.value
             val captured = if (effectiveScrollingNow) scrolledPlace(nav) else capture(nav, native)
             captured ?: return@repeatOnLifecycle
-            if (readAloud.awaitingCapture() !== heard || !moves.unchangedSince(since)) {
-                return@repeatOnLifecycle
-            }
-            publishCaptured(
+            currentCoroutineContext().ensureActive()
+            if (!stillPending(since)) return@repeatOnLifecycle
+            val saved = publishCaptured(
                 nav,
                 captured,
-                NavigatorPositionEvent.LOCAL_JUMP,
+                NavigatorPositionEvent.LISTENING_CAPTURE,
                 expectedNative = native.takeUnless { effectiveScrollingNow },
+                stillWanted = { stillPending(since) },
             )
-            readAloud.captured(captured)
-        }
-    }
-
-    // Closed while paused reading aloud, or opened from the shelf to carry on
-    // listening: what is left of that listening comes back once the page has landed.
-    LaunchedEffect(navigator, readAloudConfigured) {
-        navigator ?: return@LaunchedEffect
-        val reading = readAloud ?: return@LaunchedEffect
-        if (!readAloudFeature.isAvailable || !readAloudConfigured) return@LaunchedEffect
-        reading.unblocked.collect {
-            while (gate.isGated) delay(READ_ALOUD_CAPTURE_WAIT_MS)
-            if (!pageTranslated) reading.continueListening()
+            if (saved) reading.captured(captured)
         }
     }
 
@@ -3094,6 +3170,8 @@ internal fun ReaderScreen(
         reading: ReaderReadAloud,
         startingPoint: suspend () -> Locator,
     ) {
+        // A session opening full page disposes the navigator, as Listen only does.
+        if (readAloudFeature.playerSize.filterNotNull().first() == PlayerSize.FULL) holdReaderScrolledPlace()
         var attempt = pageTranslationStarts.get()
         val run = pageTranslation
         if (
@@ -3128,35 +3206,91 @@ internal fun ReaderScreen(
         )
     }
 
-    // Reading the page in front aloud from where the reader is, which the
-    // menu's item and the player's both do: it replaces a session with one
-    // starting here.
-    val readAloudFromHere: (() -> Unit)? = readAloud
-        ?.takeIf { readAloudFeature.isAvailable && reflowableText }
-        ?.let { reading ->
-            {
-                // Reading on from here answers any ask for the voice's page.
-                returnRequested = false
-                val attempt = pageTranslationStarts.get()
-                effectScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    val nav = navigatorNow ?: return@launch
-                    val captured = if (effectiveScrollingNow) {
-                        scrolledPlace(nav) ?: return@launch
-                    } else {
-                        capture(nav, nav.currentLocator.value)
-                    }
-                    if (
-                        pageTranslationStarts.get() != attempt ||
-                        navigatorNow !== nav
-                    ) {
-                        return@launch
-                    }
-                    startReadAloudFromHere(reading) {
-                        SpokenPassage.startingPoint(nav, captured)
-                    }
-                }
+    // The first sentence on screen, measured on the words shown now.
+    suspend fun placeOnScreen(nav: EpubNavigatorFragment): Locator? =
+        if (effectiveScrollingNow) scrolledPlace(nav) else capture(nav, nav.currentLocator.value)
+
+    suspend fun readPageAloud(reading: ReaderReadAloud, opening: Boolean) {
+        returnRequested = false
+        val nav = navigatorNow ?: return
+        val attempt = pageTranslationStarts.get()
+        fun current() = navigatorNow === nav && pageTranslationStarts.get() == attempt
+        val captured = if (opening) {
+            awaitOpeningPlace(
+                awaitRest = { awaitPageAtRest(nav) },
+                wanted = ::current,
+                capture = { if (reflow.active) null else placeOnScreen(nav) },
+                settle = { settleLayout() },
+            )
+        } else {
+            placeOnScreen(nav)
+        }
+        if (!current()) return
+        if (captured == null) {
+            if (opening) Toast.makeText(context, R.string.read_aloud_notice_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        startReadAloudFromHere(reading) { SpokenPassage.startingPoint(nav, captured) }
+    }
+
+    val pageReader = readAloud?.takeIf { readAloudFeature.isAvailable && reflowableText }
+    val readAloudFromHere: (() -> Unit)? = pageReader?.let { reading ->
+        { effectScope.launch(start = CoroutineStart.UNDISPATCHED) { readPageAloud(reading, opening = false) } }
+    }
+
+    var translationResolved by remember(navigator) { mutableStateOf(false) }
+    @Composable
+    fun narrationAction() = audiobookAction(
+        readAloud, audioDocument, reflowableText && !pageTranslated && !focusReadingActive, { gate.isGated },
+        openingReady = bookOrbitFallback == null,
+        alignOpening = align@{ start ->
+            if (onBookSyncAction.syncedOpening == null) return@align OpeningAudio(start)
+            val pending = openingAudioPending ?: return@align null
+            val nav = navigatorNow ?: return@align null
+            if (!pending.accepts(currentAudio(), moves.generation() - appMoves)) return@align null
+            val drag = lastDragAt
+            val target = pending.target
+            val page = syncedViewport(
+                target, syncedLocator(nav), { pageTranslated },
+                { showsSyncedPlace(nav, target, effectiveScrollingNow) },
+                { audioDocument?.viewport(false) },
+            ) ?: return@align null
+            val aligned = start.alignedTo(page) ?: return@align null
+            OpeningAudio(aligned) {
+                navigatorNow === nav && lastDragAt == drag && openingAudioPending === pending &&
+                    pending.accepts(currentAudio(), moves.generation() - appMoves)
+            }
+        },
+        translationResolved = rememberUpdatedState(translationResolved),
+        settlePlace = holdReaderScrolledPlace,
+        onSpeak = {
+            chromeVisible = false
+            when {
+                pageReader == null -> Toast.makeText(context, R.string.read_aloud_notice_unavailable, Toast.LENGTH_SHORT).show()
+                !readAloudConfigured -> readAloudSetup = true
+                // A failed translation restore must not be bypassed by the chooser's voice action.
+                readAloud?.listeningRequest == ListeningRequest.Start && !translationResolved ->
+                    Toast.makeText(context, R.string.read_aloud_notice_unavailable, Toast.LENGTH_SHORT).show()
+                else -> readPageAloud(pageReader, opening = true)
+            }
+        },
+    ) {
+        autoScrollArmed = false
+        chromeVisible = false
+        followDetached = false
+    }
+
+    val audioAction = narrationAction()
+    fun narrate(dismiss: (() -> Unit)? = null, speak: () -> Unit) {
+        if (audioAction == null) {
+            dismiss?.invoke()
+            speak()
+        } else {
+            audioAction(dismiss) {
+                if (readAloudConfigured) speak() else readAloudSetup = true
             }
         }
+    }
 
     // Starts standalone Focus Reading from the current page.
     // Disabled while page translation is active because FocusReadingCursor
@@ -3266,10 +3400,6 @@ internal fun ReaderScreen(
         effectScope.launch { startTranslatingPage(nav, selection, source, target) }
     }
 
-    // The first sentence on screen, measured on the words shown now.
-    suspend fun placeOnScreen(nav: EpubNavigatorFragment): Locator? =
-        if (effectiveScrollingNow) scrolledPlace(nav) else capture(nav, nav.currentLocator.value)
-
     /**
      * The run's languages, service or model changed from its bar: [save]
      * stores the choice, the book's words come back, and the page is
@@ -3302,69 +3432,135 @@ internal fun ReaderScreen(
     // A book left translated opens translated, once its page is where the
     // reader left it. Only until something else starts or stops a run on
     // this screen: from then on that is what the reader asked for.
-    LaunchedEffect(navigator) {
-        val nav = navigator ?: return@LaunchedEffect
-        if (!reflowableText || pageTranslationStarts.get() != 0) return@LaunchedEffect
-        val mode = pageTranslationModes.saved() ?: return@LaunchedEffect
+    suspend fun restorePageTranslation(nav: EpubNavigatorFragment) {
+        if (!reflowableText || pageTranslationStarts.get() != 0) return
+        val mode = pageTranslationModes.saved() ?: return
         translationMarked = true
         // Read aloud, already on in the book's own words, asked for them.
         // Read in translation, the page shows what the voice says again.
         if (listeningNow && !listeningTranslatedNow) {
             stopTranslatingBook()
-            return@LaunchedEffect
+            return
         }
         fun wanted() = pageTranslationStarts.get() == 0 && navigatorNow === nav && !(listeningNow && !listeningTranslatedNow)
         // The gate opening means the restore may go on, not that the page is ready.
         while (gate.isGated) settleLayout()
-        val start = withTimeoutOrNull<Locator?>(TRANSLATION_RESUME_WAIT_MS) {
-            awaitPageAtRest(nav)
-            var place: Locator? = null
-            while (place == null) {
-                while (reflow.active) settleLayout()
-                if (!wanted()) return@withTimeoutOrNull null
-                // Scrolled, the navigator's own locator lags behind the page.
-                place = if (effectiveScrollingNow) scrolledPlace(nav) else nav.currentLocator.value
-                if (place == null) settleLayout()
-            }
-            place
-        } ?: return@LaunchedEffect
-        if (!wanted()) return@LaunchedEffect
+        val start = awaitOpeningPlace(
+            awaitRest = { awaitPageAtRest(nav) },
+            wanted = ::wanted,
+            capture = {
+                when {
+                    reflow.active -> null
+                    effectiveScrollingNow -> scrolledPlace(nav)
+                    else -> nav.currentLocator.value
+                }
+            },
+            settle = { settleLayout() },
+        ) ?: return
         if (startTranslatingPage(nav, start, mode.source, mode.target)) translationResumedCue = true
     }
 
-    LaunchedEffect(translationResumedCue) {
-        if (!translationResumedCue) return@LaunchedEffect
-        val shown = chromeVisible
-        withTimeoutOrNull(TRANSLATION_RESUMED_CUE_MS) { snapshotFlow { chromeVisible }.first { it != shown } }
-        translationResumedCue = false
-    }
+    val listeningAndTranslationEffects: @Composable () -> Unit = {
+        LaunchedEffect(navigator, liveOpening?.target, onBookSyncAction.syncedOpening, audio) {
+            val pending = liveOpening ?: return@LaunchedEffect
+            if (onBookSyncAction.syncedOpening == null) return@LaunchedEffect
+            val nav = navigator ?: return@LaunchedEffect
+            val playback = audio ?: return@LaunchedEffect
+            if (!pending.accepts(playback, moves.generation() - appMoves)) {
+                openingAudioPending = null
+                return@LaunchedEffect
+            }
+            prepareSyncedMove()
+            val revision = playback.pausedMoveRevision
+            val drag = lastDragAt
+            while (gate.isGated) delay(75L)
+            if (drag == lastDragAt && openingAudioPending === pending && playback.pausedMoveRevision == revision &&
+                pending.accepts(playback, moves.generation() - appMoves)
+            ) {
+                playback.followArrival(nav, pending.target)
+            }
+            openingAudioPending = null
+        }
 
-    // Read aloud in the book's own words has a translated page give them
-    // back, and the book no longer opens translated. A start still on its
-    // way is called off either way. Read in translation, the page stays.
-    LaunchedEffect(listening != null, listening?.translated == true) {
-        if (listening == null || listening.translated) return@LaunchedEffect
-        if (pageTranslation != null || pageTranslated || translationMarked) stopTranslatingBook() else stopTranslatingPage()
-    }
-
-    val eInkPage = LocalEInk.current
-    LaunchedEffect(navigator, pageTranslation) {
-        val nav = navigator ?: return@LaunchedEffect
-        val run = pageTranslation
-        if (run != null) {
-            TranslatedPages.follow(nav, run, translatedViews, eInkPage, spokenOnPage, spokenUnmarked)
-        } else if (pageTranslated) {
-            TranslatedPages.restore(nav, translatedViews) {
-                // Measured on translated words, and maybe still in flight.
-                heldPlace.retire()
-                restoringPageTranslation = null
-                pageTranslated = false
-                pageTranslatedTurns++
-                layoutGeneration++
+        LaunchedEffect(navigator) {
+            if (navigator == null || readAloud == null) return@LaunchedEffect
+            snapshotFlow { appliedPlayerReserve }.drop(1).collectLatest {
+                val readerMoves = moves.generation() - appMoves
+                val follow = readAloud.shouldFollowAfterResize(reflow, ::playerReserveApplied) {
+                    followDetached || moves.generation() - appMoves != readerMoves
+                }
+                if (follow) requestReturn()
             }
         }
+
+        if (readAloud != null) ListeningAfterOpening(
+            readAloud, listening, liveOpening,
+            capturePausedPage = {
+                LaunchedEffect(navigator, listening == null, lifecycle, pageTranslated) {
+                    capturePausedPage(navigator ?: return@LaunchedEffect, readAloud)
+                }
+            },
+        ) {
+            LaunchedEffect(navigator, readAloudConfigured, listening != null, audio) {
+                val reading = readAloud
+                navigator ?: return@LaunchedEffect
+                if (reading.listeningRequest != null && reading.listeningRequest != ListeningRequest.Resume) return@LaunchedEffect
+                if (!readAloudFeature.isAvailable || (!readAloudConfigured && listening?.audiobook == null)) return@LaunchedEffect
+                reading.unblocked.collect {
+                    while (gate.isGated) delay(READ_ALOUD_CAPTURE_WAIT_MS)
+                    if (!pageTranslated || (reading.listeningRequest == ListeningRequest.Resume && listeningTranslatedNow)) {
+                        // A restored voice opens in the remembered size, full page disposing the navigator.
+                        if (readAloudFeature.playerSize.filterNotNull().first() == PlayerSize.FULL) {
+                            holdReaderScrolledPlace()
+                        }
+                        reading.continueListening()
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(navigator) {
+            val nav = navigator ?: return@LaunchedEffect
+            restorePageTranslation(nav)
+            // Starting in the original language would clear a saved translation that failed to reopen.
+            translationResolved = !translationMarked || pageTranslation != null
+        }
+
+        LaunchedEffect(translationResumedCue) {
+            if (!translationResumedCue) return@LaunchedEffect
+            val shown = chromeVisible
+            withTimeoutOrNull(TRANSLATION_RESUMED_CUE_MS) { snapshotFlow { chromeVisible }.first { it != shown } }
+            translationResumedCue = false
+        }
+
+        // Read aloud in the book's own words has a translated page give them
+        // back, and the book no longer opens translated. A start still on its
+        // way is called off either way. Read in translation, the page stays.
+        LaunchedEffect(listening != null, listening?.translated == true) {
+            if (listening == null || listening.translated) return@LaunchedEffect
+            if (pageTranslation != null || pageTranslated || translationMarked) stopTranslatingBook() else stopTranslatingPage()
+        }
+
+        val eInkPage = LocalEInk.current
+        LaunchedEffect(navigator, pageTranslation) {
+            val nav = navigator ?: return@LaunchedEffect
+            val run = pageTranslation
+            if (run != null) {
+                TranslatedPages.follow(nav, run, translatedViews, eInkPage, spokenOnPage, spokenUnmarked)
+            } else if (pageTranslated) {
+                TranslatedPages.restore(nav, translatedViews) {
+                    // Measured on translated words, and maybe still in flight.
+                    heldPlace.retire()
+                    restoringPageTranslation = null
+                    pageTranslated = false
+                    pageTranslatedTurns++
+                    layoutGeneration++
+                }
+            }
+        }
+        DisposableEffect(Unit) { onDispose { pageTranslation?.stop() } }
     }
-    DisposableEffect(Unit) { onDispose { pageTranslation?.stop() } }
+    listeningAndTranslationEffects()
 
     // Draw the marks the reader has made over the page.
     // Off while the page is translated: they mark the book's words.
@@ -3915,11 +4111,11 @@ internal fun ReaderScreen(
                 onHideChrome = { chromeVisible = false },
             )
             listOf(
-                // Before the zones, which it stands in front of: on a
-                // translated page a tap on the sentence being read is
-                // decided against the page's own mark, and a tap it does
-                // not take is handed to the zones — the very listener
-                // below — as it always was.
+                // Before the zones, which it stands in front of: when the
+                // page paints the spoken mark itself (translated-page TTS
+                // or an aligned audiobook highlight), a tap on the marked
+                // words toggles chrome, and any other tap is handed to
+                // the zones — the very listener below — as it always was.
                 SpokenMarkTaps(
                     scope = effectScope,
                     gate = {
@@ -3928,14 +4124,23 @@ internal fun ReaderScreen(
                             pageTranslated = pageTranslated,
                             sentence = spokenOnPage.value,
                             decorationOwnsMark = decorationOwnsSpokenMark(),
+                            audioHighlight = activeAudioPassage()?.let { audioDocument?.paints(it) } == true,
                         )
                     },
-                    sentence = { spokenOnPage.value },
                     isCurrent = { navigatorNow === nav },
                     isPinching = isPinching,
                     onToggleChrome = { chromeVisible = !chromeVisible },
                     onZoneTap = zones::onTap,
-                    markedOnPage = { event, spoken -> nav.publicationViewOrNull?.let { pageMarksAt(it, event, spoken) } == true },
+                    markedOnPage = { event ->
+                        val root = nav.publicationViewOrNull ?: return@SpokenMarkTaps false
+                        if (pageTranslated) {
+                            val spoken = spokenOnPage.value ?: return@SpokenMarkTaps false
+                            pageMarksAt(root, event, spoken)
+                        } else {
+                            val passage = activeAudioPassage() ?: return@SpokenMarkTaps false
+                            audioDocument?.markedAt(root, event, passage) == true
+                        }
+                    },
                 ),
                 zones,
                 ScrollEdgeTurner(
@@ -3954,11 +4159,13 @@ internal fun ReaderScreen(
                         // the slop decides whether a finger on the edge
                         // is a brightness swipe, which moves no page.
                         if (touch.edgeCandidate || touch.edgeSwipe != null) return false
-                        if (!isPinching()) companion?.onUserTurn?.invoke()
-                        if (listeningPlayingNow && !isPinching()) {
+                        if (!isPinching()) {
                             lastDragAt = SystemClock.elapsedRealtime()
-                            followDetached = true
-                            returnRequested = false
+                            companion?.onUserTurn?.invoke()
+                            if (listeningPlayingNow) {
+                                followDetached = true
+                                returnRequested = false
+                            }
                         }
                         return false
                     }
@@ -3988,7 +4195,7 @@ internal fun ReaderScreen(
             navigateLater(target.locator, NavigatorPositionEvent.LOCAL_JUMP)
         }
     }
-    ImmersiveMode(hideSystemBars = if (focusReadingActive) !focusHudVisible else !chromeVisible)
+    ImmersiveMode(hideSystemBars = !audioOnly && if (focusReadingActive) !focusHudVisible else !chromeVisible)
     // While the way-back pill shows, Back takes it (#275). This must be
     // registered before the overlays' handlers: the last one registered
     // wins, so search, the contents, a footnote or an image still close
@@ -4017,42 +4224,6 @@ internal fun ReaderScreen(
     // sentence that carries itself past a screen timeout is one nobody
     // is reading. The reader's own switch still decides everything else.
     KeepScreenOn(enabled = keepScreenOn || autoScrollArmed || focusReadingState?.playing == true)
-
-    /*
-     * The place a scrolled page has reached, published only when the
-     * reader is known to have scrolled there. The chrome asks as it
-     * arrives, and the chapter steps and Go to ask before counting.
-     */
-    suspend fun holdReaderScrolledPlace() {
-        if (!effectiveScrollingNow) return
-        val nav = navigatorNow ?: return
-        // A page nobody has scrolled since it was last placed is
-        // already where the view model thinks: answering it as
-        // movement would read on past a place the reader was
-        // only sent to, and accept a BookOrbit opening unread.
-        val offset = scrollOffset(nav, nav.publicationViewOrNull?.let(::visibleWebView))
-        // Nor while the page is still being moved for them.
-        fun movingForReader() = gate.isGated || pageMovingForReader()
-        if (movingForReader()) return
-        if (!scrollHeldUnreported && !scrollMovement.readerScrolledTo(offset)) return
-        // Held and published through the one path the scroll
-        // loop uses, or a measurement the loop is still carrying
-        // would come back at pause and walk the reader
-        // backwards over the place this just published.
-        val since = heldPlace.mark()
-        val captured = scrolledPlace(nav)
-        if (movingForReader()) return
-        // The loop may have held its own capture while this one was
-        // being answered, refusing this one without reporting its own.
-        // That place is just as fresh, so it is the one to publish.
-        val place = when {
-            captured != null && heldPlace.hold(captured, since) -> captured
-            scrollHeldUnreported -> heldPlace.current()
-            else -> null
-        } ?: return
-        scrollHeldUnreported = false
-        publishCaptured(nav, place, NavigatorPositionEvent.READER_MOVEMENT)
-    }
 
     // The bar's bookmark button advertises the mark of the page it will
     // toggle, and a scrolled page can be a screen ahead of the debounced
@@ -4330,6 +4501,61 @@ internal fun ReaderScreen(
             if (!imageMayWin()) return@launch
             touch.hit?.let(::showImage)
         }
+    }
+
+    val chooseNarration: (() -> Unit)? = if (audioAction != null && readAloudFromHere != null) {
+        {
+            narrate {
+                chromeVisible = false
+                readAloudFromHere()
+            }
+        }
+    } else null
+    val onRecap = if (companion != null && listening != null) listeningRecapAction(companion, listening) else null
+    val effectivePlayerHeight = effectiveBottomHeight(foldPosture)
+    val readAloudNow by rememberUpdatedState(readAloud)
+    val awayFromVoiceNow by rememberUpdatedState(awayFromVoice)
+    val onReturnToVoiceNow by rememberUpdatedState(::requestReturn)
+    val onReadFromHereNow by rememberUpdatedState(readAloudFromHere.takeIf { audio == null })
+    val settlePlaceNow by rememberUpdatedState(holdReaderScrolledPlace)
+    val onBookmarkNow by rememberUpdatedState(onAnnotationAction.bookmarkSpoken)
+    val onRecapNow by rememberUpdatedState(onRecap)
+    val chooseNarrationNow by rememberUpdatedState(chooseNarration)
+    val bookNow by rememberUpdatedState(currentBookFlow.collectAsStateWithLifecycle().value)
+    val displayAuthorsNow by rememberUpdatedState(displayAuthors)
+    val effectivePlayerHeightNow by rememberUpdatedState(effectivePlayerHeight)
+    val player = remember(readAloudFeature) {
+        movableContentOf { modifier: Modifier, cardModifier: Modifier ->
+            readAloudNow?.let {
+                readAloudFeature.Player(
+                    bookId = it.bookId,
+                    theme = readingThemeNow,
+                    away = awayFromVoiceNow,
+                    onReturnToVoice = {
+                        readAloudFeature.session.value?.takeIf { session -> session.bookId == it.bookId }
+                            ?.audiobook?.clearPausedTarget()
+                        onReturnToVoiceNow()
+                    },
+                    onReadFromHere = onReadFromHereNow,
+                    settlePlace = settlePlaceNow,
+                    onBookmark = onBookmarkNow,
+                    onRecap = onRecapNow,
+                    onChooseNarration = chooseNarrationNow,
+                    onOpenBookInfo = { sheet = ReaderSheet.BOOK_INFO },
+                    modifier = modifier,
+                    cardModifier = cardModifier,
+                    book = bookNow,
+                    authors = displayAuthorsNow,
+                    availableHeight = effectivePlayerHeightNow,
+                    start = it.start,
+                )
+            }
+        }
+    }
+    if (audioOnly && liveOpening == null) {
+        BackHandler { listening?.player?.collapse() }
+        player(Modifier.fillMaxSize(), Modifier)
+        return
     }
 
     /**
@@ -4709,6 +4935,7 @@ internal fun ReaderScreen(
             AndroidFragment<EpubNavigatorFragment>(
                 modifier = Modifier
                     .fillMaxSize()
+                    .padding(bottom = appliedPlayerReserve)
                     .then(behindViewer)
                     .then(
                         if (paddingMargins == null) {
@@ -4722,7 +4949,7 @@ internal fun ReaderScreen(
                                 .windowInsetsPadding(WindowInsets.displayCutout)
                                 .padding(
                                     top = topMarginDp,
-                                    bottom = if (footerShowing) {
+                                    bottom = if (footerShowing && appliedPlayerReserve == 0.dp) {
                                         maxOf(footerReserve, bottomMarginDp)
                                     } else {
                                         bottomMarginDp
@@ -4937,17 +5164,10 @@ internal fun ReaderScreen(
         // (#223). The scrubber takes the same inset inside its own
         // paper instead, so the panel reaches the edge while its
         // controls stay where they are.
-        val scrubberShown = !showingEnd && !focusReadingActive && chromeVisible && progress != null
-        val tabletopBottomModifier = if (
-            foldPosture is ReaderFoldPosture.Tabletop &&
-            foldPosture.bottomPaneHeightPx > 0
-        ) {
-            Modifier.heightIn(
-                max = with(LocalDensity.current) { foldPosture.bottomPaneHeightPx.toDp() },
-            )
-        } else {
-            Modifier
-        }
+        // On short screens the two panels together would cover the playback controls.
+        val scrubberShown = !showingEnd && !focusReadingActive && chromeVisible && progress != null &&
+            (listening == null || (presentation?.collapsed != false && effectivePlayerHeight >= READ_ALOUD_SCRUBBER_MIN_HEIGHT))
+        val tabletopBottomModifier = tabletopBottomModifier(foldPosture)
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -5023,24 +5243,16 @@ internal fun ReaderScreen(
                         translate.PageCredit(translationsBy, readingTheme, Modifier.align(Alignment.CenterHorizontally))
                     }
                 }
-                if (!focusReadingActive) {
-                    readAloud?.let {
-                        readAloudFeature.Player(
-                            bookId = it.bookId,
-                            theme = readingTheme,
-                            controls = chromeVisible,
-                            away = awayFromVoice,
-                            onReturnToVoice = {
-                                returnRequestedGeneration = moves.generation()
-                                returnRequestedAppMoves = appMoves
-                                returnRequested = true
-                            },
-                            onReadFromHere = readAloudFromHere,
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                            start = it.start,
-                        )
-                    }
-                }
+            }
+            if (!audioOnly && !focusReadingActive && (!showingEnd || listening != null)) {
+                player(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                    Modifier.onSizeChanged { playerHeight = (it.height / density).dp },
+                )
+            }
+            if (!showingEnd) {
                 // Above the scrubber, so a reader who stopped the page by
                 // raising the chrome finds play right there. The offers
                 // above hold the page still on their own, and two pills
@@ -5103,7 +5315,7 @@ internal fun ReaderScreen(
                             navigateLater(target, NavigatorPositionEvent.LOCAL_JUMP)
                             true
                         },
-                        settlePlace = { holdReaderScrolledPlace() },
+                        settlePlace = holdReaderScrolledPlace,
                         positionNow = onProgressAction.positionNow,
                         onGoTo = { goToOpening = it },
                     )
@@ -5138,7 +5350,7 @@ internal fun ReaderScreen(
         // says, and a scrolled page runs under this corner, so a footer
         // left drawn there prints itself over the text. The figures are
         // one tap away with the rest of the chrome.
-        val footerDrawn = footerShowing && !showingEnd && !focusReadingActive && !chromeVisible && extending == null &&
+        val footerDrawn = listening == null && footerShowing && !showingEnd && !focusReadingActive && !chromeVisible && extending == null &&
             !effectiveScrolling && jumpBack == null && catchUp == null && !translationResumedCue
         // The clock and the battery are read when the footer is drawn,
         // and on electronic paper nothing else nudges them, so a page
@@ -5265,15 +5477,36 @@ internal fun ReaderScreen(
             modifier = Modifier.align(Alignment.TopCenter).then(behindViewer),
         ) {
             Column {
+                // Back, six actions and edge padding take 344 dp before the title.
+                val separateRow = (audio != null || chooseNarration != null) && windowWidth() < 440.dp
+                val narrationButton: @Composable () -> Unit = {
+                    if (audio != null) {
+                        IconButton(
+                            onClick = {
+                                chromeVisible = false
+                                readAloudFeature.stop()
+                            },
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.MenuBook, stringResource(R.string.audiobook_stop))
+                        }
+                    } else if (chooseNarration != null) {
+                        IconButton(onClick = chooseNarration) {
+                            Icon(Icons.Outlined.Headphones, stringResource(R.string.audiobook_choose))
+                        }
+                    }
+                }
+                val bookTitle: @Composable (Modifier) -> Unit = { modifier ->
+                    Text(
+                        text = publication.metadata.title.orEmpty(),
+                        modifier = modifier,
+                        color = readingTheme.chromeForeground,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 TopAppBar(
-                    title = {
-                        Text(
-                            text = publication.metadata.title.orEmpty(),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
+                    title = { if (!separateRow) bookTitle(Modifier) },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(
@@ -5283,6 +5516,7 @@ internal fun ReaderScreen(
                         }
                     },
                     actions = {
+                        if (!separateRow) narrationButton()
                         IconButton(onClick = { searchFor = "" }) {
                             Icon(
                                 Icons.Outlined.Search,
@@ -5343,11 +5577,23 @@ internal fun ReaderScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = readingTheme.background,
-                        titleContentColor = readingTheme.chromeForeground,
                         navigationIconContentColor = readingTheme.chromeForeground,
                         actionIconContentColor = readingTheme.chromeForeground,
                     ),
                 )
+                if (separateRow) {
+                    Surface(color = readingTheme.background, contentColor = readingTheme.chromeForeground) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                                .padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            bookTitle(Modifier.weight(1f))
+                            narrationButton()
+                        }
+                    }
+                }
                 ChromeEdgeFade(theme = readingTheme, solidAtTop = true)
             }
         }
@@ -6051,12 +6297,11 @@ internal fun ReaderScreen(
             },
             translateLabel = translateLabel,
             onReadAloud = readAloud
-                ?.takeIf { readAloudFeature.isAvailable && readAloudConfigured }
+                ?.takeIf { readAloudFeature.isAvailable && (readAloudConfigured || audioAction != null) }
                 ?.let { reading ->
                     {
                         act { live ->
                             val selectionWasTranslated = pageTranslated
-                            dismissSelection()
                             val nav = navigator
                             // Translated words are not in the book; read from the sentence they translate.
                             val original = (pageTranslation ?: restoringPageTranslation)
@@ -6067,9 +6312,12 @@ internal fun ReaderScreen(
                                 val spoken = SpokenPassage.startingPoint(nav, source)
                                 return if (selectionWasTranslated) capture(nav, spoken) else spoken
                             }
-                            effectScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                startReadAloudFromHere(reading, startingPoint = ::startingPoint)
+                            fun speak() {
+                                effectScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    startReadAloudFromHere(reading, startingPoint = ::startingPoint)
+                                }
                             }
+                            narrate(::dismissSelection, ::speak)
                         }
                     }
                 },
@@ -6623,7 +6871,7 @@ internal fun ReaderScreen(
             ReaderNarrateEntry.of(
                 available = readAloudFeature.isAvailable,
                 reflowable = reflowableText,
-                configured = readAloudConfigured,
+                configured = readAloudConfigured || audioAction != null,
             )
         }
 
@@ -6697,11 +6945,12 @@ internal fun ReaderScreen(
             onOpenTranslationSettings = { translationSettingsOpen = true },
             onStopTranslatingBook = ::stopTranslatingBook,
             listening = listening != null,
+            hasAudiobook = audioAction != null,
             hasReadAloudFromHere = readAloudFromHere != null,
             narrateEntry = narrateEntry,
             onReadAloudFromHere = {
                 chromeVisible = false
-                readAloudFromHere?.invoke()
+                readAloudFromHere?.let { narrate(speak = it) }
             },
             onStopReadAloud = readAloudFeature::stop,
             onOpenReadAloudSetup = { readAloudSetup = true },
@@ -6794,44 +7043,40 @@ internal fun ReaderScreen(
         // Taking the other device's position moves the reader there, which is
         // a jump like any other: the way back stays one tap away. The way back
         // is recorded before the move, so it is not done again here.
-        LaunchedEffect(goTo) {
-            goTo.collect { locator ->
+        LaunchedEffect(onBookSyncAction.goTo, navigator) {
+            onBookSyncAction.goTo.collectLatest { move ->
                 showingEnd = false
                 onLeftEndpaper()
                 showToc = false
                 chromeVisible = false
-                navigatorNow?.let { nav ->
-                    navigate(
-                        nav = nav,
-                        locator = locator,
-                        event = NavigatorPositionEvent.REMOTE_ADOPTION,
-                        verify = true,
-                    )
-                }
-            }
-        }
-
-        // Following BookOrbit while the book is open: the view model adopts
-        // the server's place only if its passage is seen here.
-        LaunchedEffect(bookOrbitGoTo) {
-            bookOrbitGoTo.collect { locator ->
-                showingEnd = false
-                onLeftEndpaper()
-                showToc = false
-                chromeVisible = false
-                val nav = navigatorNow
+                openingAudioPending = null
+                prepareSyncedMove()
+                val nav = navigator
                 if (nav == null) {
-                    onBookOrbitCatchUpArrived(locator, false)
-                    return@collect
+                    if (move is PositionMove.BookOrbitCatchUp) move.reportArrival(false) { false }
+                    return@collectLatest
                 }
-                navigate(nav = nav, locator = locator, event = NavigatorPositionEvent.REMOTE_ADOPTION)
-                var shown = false
-                repeat(VERIFY_ATTEMPTS) {
-                    if (shown) return@repeat
-                    settleLayout()
-                    shown = showsBookOrbitPlace(nav, locator)
+                val syncedAudio = currentAudio()
+                val revision = syncedAudio?.pausedMoveRevision
+                val drag = lastDragAt
+                val target = if (move is PositionMove.BookOrbitCatchUp) {
+                    // A seek saves a local position, which would invalidate the offer being verified.
+                    go(nav, move.locator, move.event)
+                    val generation = moves.generation()
+                    val shown = (1..VERIFY_ATTEMPTS).any {
+                        settleLayout()
+                        showsExactPlace(nav, move.locator)
+                    }
+                    if (!move.reportArrival(shown) { navigatorNow === nav && moves.generation() == generation && lastDragAt == drag }) return@collectLatest
+                    move.locator
+                } else {
+                    val destination = navigate(nav, move.locator, move.event, verify = true) ?: return@collectLatest
+                    if (move is PositionMove.Restore) return@collectLatest
+                    destination
                 }
-                onBookOrbitCatchUpArrived(locator, shown)
+                if (drag == lastDragAt && syncedAudio != null && syncedAudio.pausedMoveRevision == revision) {
+                    syncedAudio.followArrival(nav, target)
+                }
             }
         }
 
@@ -6863,7 +7108,25 @@ internal fun ReaderScreen(
                             }
                         } else {
                             onProgressAction.onJump()
-                            navigateLater(place, NavigatorPositionEvent.LOCAL_JUMP)
+                            val soughtAudio = readAloud?.seekBookmark(place) == true
+                            if (soughtAudio) {
+                                followDetached = false
+                                val event = spokenBookmarkNavigationEvent(
+                                    alignedAudioCue = hasAlignedAudioCue(
+                                        readAloudFeature, readAloud, pageTranslated, focusReadingActiveNow,
+                                    ),
+                                    listeningPlaying = listeningPlaying,
+                                )
+                                if (event == NavigatorPositionEvent.TTS_FOLLOW) {
+                                    returnRequestedGeneration = moves.generation()
+                                    returnRequestedAppMoves = appMoves
+                                    returnRequested = true
+                                } else {
+                                    navigateLater(place.withoutListeningMetadata(), event)
+                                }
+                            } else {
+                                navigateLater(place.withoutListeningMetadata(), NavigatorPositionEvent.LOCAL_JUMP)
+                            }
                         }
                     },
                 )
@@ -6940,6 +7203,7 @@ private fun ReaderSheetHost(
     onOpenTranslationSettings: () -> Unit,
     onStopTranslatingBook: () -> Unit,
     listening: Boolean,
+    hasAudiobook: Boolean,
     hasReadAloudFromHere: Boolean,
     narrateEntry: ReaderNarrateEntry?,
     onReadAloudFromHere: () -> Unit,
@@ -6983,6 +7247,7 @@ private fun ReaderSheetHost(
             onOpenTranslationSettings = onOpenTranslationSettings,
             onStopTranslatingBook = onStopTranslatingBook,
             listening = listening,
+            hasAudiobook = hasAudiobook,
             hasReadAloudFromHere = hasReadAloudFromHere,
             narrateEntry = narrateEntry,
             onReadAloudFromHere = onReadAloudFromHere,
@@ -7180,6 +7445,65 @@ private data class BookNoteEditor(
 /** Decorations for search hits live apart from the reader's own marks. */
 private const val SEARCH_DECORATION_GROUP = "search"
 
+@OptIn(ExperimentalReadiumApi::class)
+@Composable
+private fun ReaderHighlights(
+    navigator: EpubNavigatorFragment?,
+    searchHit: Locator?,
+    spoken: Locator?,
+    spokenUnmarked: StateFlow<Pair<PageSentence, Locator.Text>?>,
+    pageTranslated: Boolean,
+    hidden: Boolean,
+) {
+    // Keep the hit you jumped to marked on the page, so the eye lands on
+    // it rather than hunting the paragraph for the word that matched.
+    LaunchedEffect(navigator, searchHit) {
+        val nav = navigator ?: return@LaunchedEffect
+        nav.applyDecorations(
+            listOfNotNull(
+                searchHit?.let {
+                    Decoration(
+                        id = "search-hit",
+                        locator = it,
+                        style = Decoration.Style.Highlight(
+                            tint = SEARCH_HIT_TINT.toArgb(),
+                            isActive = false,
+                        ),
+                    )
+                },
+            ),
+            SEARCH_DECORATION_GROUP,
+        )
+    }
+
+    val unmarked by spokenUnmarked.collectAsStateWithLifecycle()
+    LaunchedEffect(navigator, spoken, pageTranslated, unmarked, hidden) {
+        val nav = navigator ?: return@LaunchedEffect
+        val marked = if (hidden) {
+            null
+        } else if (pageTranslated) {
+            spoken?.let { at ->
+                unmarked?.takeIf { it.first == SpeechKey.sentenceAt(at.text.highlight.orEmpty(), at) }
+                    ?.let { at.copy(text = it.second) }
+            }
+        } else {
+            spoken
+        }
+        nav.applyDecorations(
+            listOfNotNull(
+                marked?.let {
+                    Decoration(
+                        id = "read-aloud",
+                        locator = it,
+                        style = Decoration.Style.Highlight(tint = READ_ALOUD_TINT.toArgb(), isActive = false),
+                    )
+                },
+            ),
+            READ_ALOUD_DECORATION_GROUP,
+        )
+    }
+}
+
 /** The sentence being read aloud is marked apart from everything else. */
 private const val READ_ALOUD_DECORATION_GROUP = "read-aloud"
 private val READ_ALOUD_TINT = Color(0xFFFFD54F)
@@ -7198,9 +7522,6 @@ private const val DRAG_QUIET_MS = 300L
 
 /** How often a moving page is looked at to see whether it has stopped. */
 private const val PAGE_REST_POLL_MS = 150L
-
-/** How long a book reopened translated waits for a still page before giving up until the next one. */
-private const val TRANSLATION_RESUME_WAIT_MS = 10_000L
 
 /** How long the translation bar stays up on its own when a book reopens translated. */
 private const val TRANSLATION_RESUMED_CUE_MS = 3_500L
@@ -7238,6 +7559,7 @@ class ReaderAnnotationActions(
     ) -> String?,
     val saveBookNote: (String, String?) -> Unit,
     val toggleBookmark: (String?, Locator?) -> Unit,
+    val bookmarkSpoken: (Locator) -> Unit,
     val remove: (BookAnnotation) -> Unit,
     val notebookMarkdown: () -> String,
 )
@@ -7405,13 +7727,10 @@ class ReaderProgressActions(
     fun onJump() = jumpFrom(null, true)
 }
 
-/**
- * Syncing this one book on purpose, from the Navigate screen.
- *
- * Only starting it belongs here. Answering the question it may ask is
- * the dialog's business, and the dialog is hosted by the activity.
- */
-class ReaderBookSyncActions(
+/** Sync actions and the positions the reader should display. The activity hosts any choice dialog. */
+internal class ReaderBookSyncActions(
+    val goTo: SharedFlow<PositionMove>,
+    val syncedOpening: Locator?,
     val start: () -> Unit,
     val registerCapture: (suspend () -> Boolean) -> Unit = {},
     val requestEdition: ((bookUrl: String, push: Boolean) -> Unit)? = null,
@@ -7678,6 +7997,37 @@ internal fun settleCapture(
         captured
     }
 
+// Verify the passage on the visible page in the resource it names.
+private suspend fun showsExactPlace(nav: EpubNavigatorFragment, locator: Locator): Boolean {
+    val root = nav.publicationViewOrNull ?: return false
+    val web = visibleWebView(root) ?: return false
+    val origin = IntArray(2)
+    val bounds = Rect()
+    fun isCurrent(): Boolean {
+        root.getLocationOnScreen(origin)
+        return web === visibleWebView(root) &&
+            web.getGlobalVisibleRect(bounds) &&
+            bounds.contains(origin[0] + root.width / 2, origin[1] + root.height / 2) &&
+            ResourceAddress.shows(web.url, locator.href.toString())
+    }
+    return isCurrent() && ExactLocatorAnchor.verify(web, locator) && isCurrent()
+}
+
+private suspend fun showsSyncedPlace(nav: EpubNavigatorFragment, target: Locator, scrolling: Boolean): Boolean {
+    if (ExactLocatorAnchor.isExact(target)) return showsExactPlace(nav, target)
+    val wanted = target.locations.progression ?: return false
+    val root = nav.publicationViewOrNull ?: return false
+    val web = visibleWebView(root) ?: return false
+    fun current() = web === visibleWebView(root) && ResourceAddress.shows(web.url, target.href.toString())
+    if (!current()) return false
+    val shown = if (scrolling) {
+        ScrollProgression.reached(nav, nav.settings.value.verticalText, wanted)
+    } else {
+        SectionScreenProgress.reached(web, wanted)
+    }
+    return shown && current()
+}
+
 /**
  * Where a move is going, in the terms [IssuedMoves] can check against
  * what the navigator later reports. The fragment is carried because a
@@ -7868,3 +8218,35 @@ private class EdgeSwipe(
     val slot: BrightnessSlot,
     var aborted: Boolean = false,
 )
+
+@Composable
+private fun effectiveBottomHeight(foldPosture: ReaderFoldPosture): Dp {
+    val full = windowHeight()
+    return if (foldPosture is ReaderFoldPosture.Tabletop && foldPosture.bottomPaneHeightPx > 0) {
+        minOf(full, with(LocalDensity.current) { foldPosture.bottomPaneHeightPx.toDp() })
+    } else {
+        full
+    }
+}
+
+@Composable
+private fun tabletopBottomModifier(foldPosture: ReaderFoldPosture): Modifier =
+    if (foldPosture is ReaderFoldPosture.Tabletop && foldPosture.bottomPaneHeightPx > 0) {
+        Modifier.heightIn(max = with(LocalDensity.current) { foldPosture.bottomPaneHeightPx.toDp() })
+    } else {
+        Modifier
+    }
+
+private fun hasAlignedAudioCue(
+    readAloudFeature: ReadAloudFeature,
+    readAloud: ReaderReadAloud?,
+    pageTranslated: Boolean,
+    focusReadingActive: Boolean,
+): Boolean {
+    val session = readAloudFeature.session.value
+    return session?.bookId == readAloud?.bookId &&
+        session?.utterance != null &&
+        session.audiobook?.passage?.value != null &&
+        !pageTranslated &&
+        !focusReadingActive
+}

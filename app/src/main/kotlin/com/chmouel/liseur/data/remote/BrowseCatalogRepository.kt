@@ -293,6 +293,7 @@ class BrowseCatalogRepository(
         accountKey: String,
         sha256: String?,
     ) -> Unit)? = null,
+    private val observedBooks: Flow<List<Book>> = books.observeAll(),
 ) {
     private val changing = Mutex()
     private val walks = BrowseWalkCache()
@@ -315,7 +316,7 @@ class BrowseCatalogRepository(
     /** Books from this catalog already in the library, keyed by remote id, with live download state. */
     fun observeOwned(serverId: Long): Flow<Map<String, BrowseOwned>> =
         combine(
-            books.observeAll(),
+            observedBooks,
             downloads.progress,
             saved,
             servers.observe(),
@@ -783,6 +784,8 @@ class BrowseCatalogRepository(
                     )
                     val book = merged.copy(
                         browseServerId = serverId,
+                        // The player can resolve recordings only through the main connection.
+                        hasAudiobook = false,
                         coverUrl = merged.coverUrl?.let { browseCoverUrl(it, server) },
                     )
                     books.upsert(book)

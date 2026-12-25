@@ -7,19 +7,23 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.core.app.ApplicationProvider
 import com.chmouel.liseur.data.calibre.CredentialCipher
 import com.chmouel.liseur.data.db.Book
+import com.chmouel.liseur.data.db.DownloadState
 import com.chmouel.liseur.data.db.LiseurDatabase
 import com.chmouel.liseur.data.db.ReadingProgress
 import com.chmouel.liseur.data.db.RemoteServer
 import com.chmouel.liseur.data.db.SessionTransmission
 import com.chmouel.liseur.data.db.SyncPeerState
 import com.chmouel.liseur.data.db.recordLocal
+import com.chmouel.liseur.data.remote.BookSyncMode
 import com.chmouel.liseur.data.remote.ServerKind
 import com.chmouel.liseur.data.remote.RemoteHttp
 import com.chmouel.liseur.data.library.BookFingerprintStore
+import com.chmouel.liseur.data.library.BookMetadataOverrideRepository
 import com.chmouel.liseur.data.library.FinishedState
 import com.chmouel.liseur.domain.FinishedOverride
 import com.chmouel.liseur.domain.NarrativeCoverage
 import com.chmouel.liseur.domain.ReadingStatus
+import com.chmouel.liseur.domain.searchLibrary
 import com.chmouel.liseur.data.remote.PreviewOutcome
 import com.chmouel.liseur.data.remote.ResumeConfidence
 import com.chmouel.liseur.data.remote.ResolveOutcome
@@ -30,6 +34,8 @@ import com.chmouel.liseur.data.remote.LiveTopic
 import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
 import com.chmouel.liseur.sync.PositionSyncCoordinator
 import com.chmouel.liseur.sync.SyncScope
+import com.chmouel.liseur.translate.SavedTranslations
+import com.chmouel.liseur.translate.TranslationCacheDatabase
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
@@ -3360,6 +3366,24 @@ class LiseurSyncPositionSyncTest {
     }
 
     @Test
+    fun `a live echo with a newer local page only owes progress`() = runTest {
+        connect(deviceId = "phone")
+        db.bookDao().upsert(local())
+        alias(deviceId = "phone")
+        db.readingProgressDao().recordLocal(LOCAL, LOCATOR, 0.4, null, "reading", NOW)
+        db.syncPeerStateDao().settle(LOCAL, peer("phone"), 1, 0.4, "reading", NOW)
+        db.readingProgressDao().recordLocal(LOCAL, LOCATOR, 0.5, null, "reading", NOW + 1)
+        server.enqueue(json("""{"ops":[${op(1, 0.4, deviceId = "phone")}]}"""))
+
+        val result = sync().refresh(
+            LiveIdentity.from(db.remoteServerDao().get()!!), setOf(LiveTopic.POSITIONS),
+        )
+
+        assertEquals(mapOf(LOCAL to BookSyncMode.PROGRESS), result.owedBooks)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun `live positions leave outgoing reading and unseeded aliases to a book run`() = runTest {
         connect()
         db.bookDao().upsert(local())
@@ -3369,7 +3393,7 @@ class LiseurSyncPositionSyncTest {
         val result = sync().refresh(
             LiveIdentity.from(db.remoteServerDao().get()!!), setOf(LiveTopic.POSITIONS),
         )
-        assertEquals(setOf(LOCAL), result.owedBooks)
+        assertEquals(mapOf(LOCAL to BookSyncMode.AUTOMATIC), result.owedBooks)
         assertFalse(db.workIdentityDao().alias(LOCAL, peer())!!.seeded)
         assertEquals(1, server.requestCount)
         assertTrue(requests().single().target.startsWith("/v1/changes"))
@@ -4324,8 +4348,16 @@ class LiseurSyncPositionSyncTest {
         http: LiseurSyncHttp = LiseurSyncHttp(),
         database: LiseurDatabase = db,
         finishedState: FinishedState = FinishedState(database.bookDao(), database.readingProgressDao()),
+        metadataOverrides: LiseurSyncMetadataOverrides? = null,
+        withEvaluations: Boolean = false,
+        translations: SavedTranslations? = null,
     ): LiseurSyncPositionSync {
         val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val works = WorkResolver(
+            dao = database.workIdentityDao(),
+            fingerprints = BookFingerprintStore(context, database.workIdentityDao()) { NOW },
+            now = { NOW },
+        )
         return LiseurSyncPositionSync(
             http = http,
             serverDao = database.remoteServerDao(),
@@ -4338,13 +4370,21 @@ class LiseurSyncPositionSyncTest {
             sessionRefusalDao = database.sessionRefusalDao(),
             sessionTransmissionDao = database.sessionTransmissionDao(),
             supportsMeasuredSessions = { measured },
-            works = WorkResolver(
-                dao = database.workIdentityDao(),
-                fingerprints = BookFingerprintStore(context, database.workIdentityDao()) { NOW },
-                now = { NOW },
-            ),
+            works = works,
+            evaluations = if (withEvaluations) LiseurSyncEvaluations(
+                database.remoteServerDao(), database.workIdentityDao(), database.bookDao(), database.bookEvaluationDao(),
+                inTransaction = { work -> database.withTransaction { work() } },
+                works = works, writerId = { "test-device" },
+            ) else null,
+            translations = translations?.let {
+                LiseurSyncTranslations(
+                    database.remoteServerDao(), database.workIdentityDao(), database.bookDao()::openableUrls,
+                    saved = { it },
+                )
+            },
             deviceKey = { "device-a" },
             finishedState = finishedState,
+            metadataOverrides = metadataOverrides,
             networkAvailability = { online },
             annotations = if (withAnnotations) LiseurSyncAnnotations(
                 serverDao = database.remoteServerDao(),
@@ -4460,6 +4500,97 @@ class LiseurSyncPositionSyncTest {
             """.trimIndent(),
         ),
     )
+
+    private fun metadataSync() = LiseurSyncMetadataOverrides(
+        servers = db.remoteServerDao(),
+        identities = db.workIdentityDao(),
+        books = db.bookDao(),
+        overrides = db.bookMetadataOverrideDao(),
+        repository = BookMetadataOverrideRepository(
+            db.bookDao(), db.bookMetadataOverrideDao(), file.parentFile!!,
+            inTransaction = { block -> db.withTransaction { block() } },
+        ),
+        inTransaction = { block -> db.withTransaction { block() } },
+        writerId = { "test-device" },
+    )
+
+    @Test
+    fun `a page turn in a downloaded book only checks changes and sends progress`() = runTest {
+        connect()
+        val book = "liseur-sync:book-1"
+        db.bookDao().upsert(local().copy(url = book, remoteUuid = "book-1", downloadState = DownloadState.DOWNLOADED))
+        alias(bookUrl = book, sourceSent = true)
+        db.workIdentityDao().markAnnotationsReconciled(book, peer(), NOW)
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val cache = Room.inMemoryDatabaseBuilder(context, TranslationCacheDatabase::class.java).build()
+        try {
+            val store = SavedTranslations(cache, present = { it }, scope = backgroundScope)
+            val client = sync(
+                withAnnotations = true, withEvaluations = true,
+                metadataOverrides = metadataSync(), translations = store,
+            )
+            val coordinator = PositionSyncCoordinator(client)
+            db.readingProgressDao().recordLocal(book, LOCATOR, 0.4, null, "reading", NOW)
+            server.enqueue(json("""{"ops":[],"high_water":4}"""))
+            accepted()
+            server.enqueue(json("""{"ops":[]}"""))
+            accepted(revision = 2)
+            server.enqueue(json("""{"annotations":[],"high_water":7}"""))
+            server.enqueue(json("""{"fields":[]}"""))
+            server.enqueue(json("""{"fields":[]}"""))
+            server.enqueue(json("""{"translations":[],"has_more":false}"""))
+
+            assertEquals(SyncOutcome.Success, coordinator.request(SyncScope.Book(book, BookSyncMode.PROGRESS)))
+            assertEquals(listOf("/v1/changes", "/v1/ops"), requests().map { it.target.substringBefore('?') })
+            assertEquals(1L, db.syncPeerStateDao().get(book, peer())?.ackedRevision)
+            assertEquals(4L, db.remoteServerDao().get()!!.syncCursorSeq)
+            assertNull(db.remoteServerDao().get()!!.positionSyncedAt)
+
+            db.readingProgressDao().recordLocal(book, LOCATOR, 0.5, null, "reading", NOW + 1)
+            assertEquals(SyncOutcome.Success, coordinator.request(SyncScope.Book(book, BookSyncMode.AUTOMATIC)))
+            assertEquals(
+                listOf(
+                    "/v1/changes", "/v1/ops", "/v1/annotations/changes",
+                    "/v1/works/w-1/evaluation", "/v1/works/w-1/metadata", "/v1/works/w-1/translations",
+                ),
+                requests().drop(2).map { it.target.substringBefore('?') },
+            )
+        } finally {
+            cache.close()
+        }
+    }
+
+    @Test
+    fun `full sync makes a private correction searchable before the book is opened or downloaded`() = runTest {
+        connect()
+        val url = "liseur-sync:book-1"
+        val book = local().copy(
+            url = url, remoteUuid = "book-1", localUri = null, lastOpenedAt = null,
+            downloadState = DownloadState.REMOTE, title = "Solitude", catalogTitle = "Solitude",
+            author = "Unknown", catalogAuthor = "Unknown",
+        )
+        db.bookDao().upsert(book)
+        namedTogether("book-1" to "w-1")
+        seeded()
+        server.enqueue(json("""{"ops":[],"has_more":false,"high_water":0}"""))
+        server.enqueue(json("""{"heads":{"w-1":{"author":"edit-1","title":"edit-2"}}}"""))
+        server.enqueue(json("""{"fields":[{"field":"author","value":"García Márquez"},{"field":"title","value":""}]}"""))
+
+        assertEquals(SyncOutcome.Success, sync(metadataOverrides = metadataSync()).syncAll(null))
+
+        val shelf = db.bookDao().allOnce()
+        val updated = shelf.single()
+        assertNull(updated.lastOpenedAt)
+        assertNull(updated.openableUrl)
+        assertEquals("", updated.userTitle)
+        assertEquals("Solitude", updated.title)
+        assertEquals("Unknown", updated.stableAuthor)
+        assertEquals(listOf(updated), searchLibrary("garcia solitude", shelf))
+        val savedBlank = updated.copy(title = "")
+        assertEquals(listOf(savedBlank), searchLibrary("solitude", listOf(savedBlank)))
+        assertTrue(searchLibrary("unknown", shelf).isEmpty())
+        assertTrue(requests().any { it.target == "/v1/works/w-1/metadata" })
+    }
 
     @Test
     fun `a fresh device names its whole catalog in one run and asks once where it stands`() =

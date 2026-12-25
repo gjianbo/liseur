@@ -330,10 +330,10 @@ fun planksOf(
 }
 
 /**
- * The four tiles under "Your shelves" on the Home tab. [ALL] stands in for
- * [SERIES] when the shelf holds no series, so the grid stays two by two.
+ * The third Home tile shows audiobooks, then series, then all books,
+ * depending on what the shelf holds.
  */
-enum class HomeShelfKind { READING, TO_READ, SERIES, FINISHED, ALL }
+enum class HomeShelfKind { READING, TO_READ, AUDIOBOOKS, SERIES, FINISHED, ALL }
 
 /**
  * One tile under "Your shelves": how many books it holds, up to three
@@ -369,6 +369,8 @@ data class HomeDesk(
     val recentlyAdded: List<Book> = emptyList(),
     val starter: Book? = null,
     val shelfSize: Int = 0,
+    /** Whether the book the hero shows has an audiobook, by the Audiobooks tile's rule. */
+    val currentListenable: Boolean = false,
 )
 
 private const val HOME_STRIP_LIMIT = 12
@@ -392,6 +394,7 @@ fun homeDeskOf(
     progressions: Map<String, Double>,
     now: Long,
     thisMonthFrom: Long,
+    downloadedAudiobooks: Set<String> = emptySet(),
     nextUpEligible: (Book) -> Boolean = { true },
     stateOf: (Book) -> LibraryFilterOption,
 ): HomeDesk {
@@ -410,8 +413,15 @@ fun homeDeskOf(
         .filter { it.nextUp != null && (it.inProgressCount > 0 || it.finishedCount > 0) }
         .sortedByDescending { set -> set.volumes.maxOf { it.book.lastOpenedAt ?: 0L } }
 
-    // Third slot: the shelf's series, or every book when there are none.
-    val shelfOrAll = if (series.isNotEmpty()) {
+    val audio = shelf.filter { it.hasAudiobook || it.url in downloadedAudiobooks }
+    val shelfOrAll = if (audio.isNotEmpty()) {
+        HomeShelfTile(
+            kind = HomeShelfKind.AUDIOBOOKS,
+            count = audio.size,
+            covers = audio.sortedByDescending { it.lastOpenedAt ?: it.addedAt }.take(3),
+            note = audio.count { it.url in downloadedAudiobooks },
+        )
+    } else if (series.isNotEmpty()) {
         HomeShelfTile(
             kind = HomeShelfKind.SERIES,
             count = series.size,
@@ -473,6 +483,7 @@ fun homeDeskOf(
             .take(HOME_STRIP_LIMIT),
         starter = unread.firstOrNull().takeIf { current == null },
         shelfSize = shelf.size,
+        currentListenable = books.any { it.url == current && (it.hasAudiobook || it.url in downloadedAudiobooks) },
     )
 }
 

@@ -70,6 +70,11 @@
         </provider>
 
         <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
+        <service
             android:name=".translate.WholeBookTranslationService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
@@ -140,6 +145,8 @@
             android:name="androidx.glance.appwidget.action.InvisibleActionTrampolineActivity"
             android:enabled="false"
             tools:replace="android:enabled" />
+
+        <receiver android:name=".data.DownloadActionReceiver" android:exported="false" />
 
         <receiver
             android:name=".ui.widget.LibraryWidgetReceiver"

@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.chmouel.liseur.container
+import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.BookDao
 import com.chmouel.liseur.data.db.KosyncPeer
 import com.chmouel.liseur.data.db.WorkIdentityDao
@@ -42,6 +43,7 @@ import com.chmouel.liseur.sync.PositionSyncCoordinator
 import com.chmouel.liseur.sync.SyncScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -241,6 +243,7 @@ class ServerAccountViewModel(
     // FORK(gjianbo/liseur): reads the account's unplaceable Markdown positions
     // from mdbooks.db. Defaulted so upstream constructions stay valid.
     private val mdUnplaceableCount: suspend (accountKey: String) -> Int = { 0 },
+    books: Flow<List<Book>> = bookDao.observeAll(),
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ServerAccountUiState())
@@ -328,7 +331,7 @@ class ServerAccountViewModel(
                     combine(
                         identityDao.observeAwaitingAnswer(server.accountKey),
                         identityDao.observeAmbiguityCount(server.accountKey),
-                        bookDao.observeAll(),
+                        books,
                     ) { aliases, ambiguities, books ->
                         val byUrl = books.associateBy { it.url }
                         aliases.mapNotNull { alias ->
@@ -1156,6 +1159,7 @@ class ServerAccountViewModel(
                             MdSyncEvent.REASON_UNPLACEABLE,
                         )
                     },
+                    books = container.libraryRepository.books,
                 )
             }
         }

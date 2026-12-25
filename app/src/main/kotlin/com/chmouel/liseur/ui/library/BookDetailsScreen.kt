@@ -44,13 +44,13 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,8 +91,14 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.chmouel.liseur.AppContainer
 import com.chmouel.liseur.R
+import com.chmouel.liseur.audiobook.OverlayState
+import com.chmouel.liseur.container
 import com.chmouel.liseur.data.calibre.DownloadProgress
+import com.chmouel.liseur.data.label
+import com.chmouel.liseur.data.pausedLabel
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.DownloadState
 import com.chmouel.liseur.data.library.CoverEdit
@@ -100,6 +106,7 @@ import com.chmouel.liseur.data.library.FieldEdit
 import com.chmouel.liseur.data.remote.BookProvenance
 import com.chmouel.liseur.data.remote.DownloadFormat
 import com.chmouel.liseur.data.remote.DownloadFormats
+import com.chmouel.liseur.data.remote.Recording
 import com.chmouel.liseur.domain.BookAccessibility
 import com.chmouel.liseur.domain.BookDetailsBounds
 import com.chmouel.liseur.domain.ContributorRoles
@@ -113,6 +120,7 @@ import com.chmouel.liseur.domain.displayTitle
 import com.chmouel.liseur.domain.seriesIndexLabel
 import com.chmouel.liseur.domain.shelfStateFor
 import com.chmouel.liseur.domain.validSeriesPosition
+import com.chmouel.liseur.reader.ListeningRequest
 import com.chmouel.liseur.ui.BusyIndicator
 import com.chmouel.liseur.ui.LocalEInk
 import com.chmouel.liseur.ui.settings.labelRes
@@ -126,7 +134,9 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Everything the app knows about one book. The book itself and what to do
@@ -146,7 +156,8 @@ fun BookDetailsScreen(
     canDownload: Boolean,
     download: DownloadProgress?,
     onBack: () -> Unit,
-    onRead: () -> Unit,
+    onOpen: (ListeningRequest?) -> Unit,
+    recordings: List<Recording>,
     onDownload: () -> Unit,
     onOpenStats: () -> Unit,
     onChooseFormat: (DownloadFormat) -> Unit = {},
@@ -241,7 +252,10 @@ fun BookDetailsScreen(
             }
             val wide = maxWidth >= WIDE_LAYOUT
             val actions = @Composable {
-                BookActions(details, canDownload, download, onRead, onDownload, onOpenStats, onChooseFormat, onSetReadingChoice)
+                BookActions(
+                    details, canDownload, download, onOpen, recordings, onDownload, onOpenStats, onChooseFormat, onSetReadingChoice,
+                )
+                AudiobookDownloads(details.book.url, recordings)
             }
             val status = readingStatus(details, etaSeconds)
             val publication = publicationView(details.metadata, currentLocale())
@@ -457,17 +471,74 @@ private fun Header(
     }
 }
 
+internal fun detailsListeningRequest(
+    bookId: String,
+    sessionBookId: String?,
+    pausedReadAloud: Boolean,
+    recordingKey: String?,
+): ListeningRequest = when {
+    sessionBookId == bookId || (sessionBookId == null && pausedReadAloud) -> ListeningRequest.Resume
+    recordingKey != null -> ListeningRequest.Audiobook(recordingKey)
+    else -> ListeningRequest.Start
+}
+
 /**
- * Two rows that never change in number or order as a download moves
- * along, so the screen does not jump: what to do with the book, then its
- * reading stats.
+ * What Listen asks of the reader when the book's recordings are not on
+ * screen to decide it, as Book details would: they are looked up once,
+ * and a slow lookup gives way to the reader's own narration chooser.
  */
+internal suspend fun AppContainer.listeningRequestFor(bookUrl: String): ListeningRequest {
+    val sessionBookId = readAloud.session.value?.bookId
+    if (sessionBookId == bookUrl) return ListeningRequest.Resume
+    val paused = pausedListening.record.first()
+    val progress = database.readingProgressDao().get(bookUrl)
+    val pausedHere = readAloud.configured.value && paused?.bookId == bookUrl &&
+        paused.revision == progress?.positionRevision && paused.positionJson == progress.locatorJson
+    if (sessionBookId == null && pausedHere) return ListeningRequest.Resume
+    var found = emptyList<Recording>()
+    withTimeoutOrNull(RECORDINGS_WAIT_MS) {
+        recordings(bookUrl, playback = false).first { options ->
+            found = options.recordings
+            options.state != OverlayState.CHECKING && options.state != OverlayState.PREPARING && !options.remotePending
+        }
+    }
+    return detailsListeningRequest(bookUrl, sessionBookId, pausedHere, audioStorage.resumableRecording(found)?.downloadKey)
+}
+
+private const val RECORDINGS_WAIT_MS = 5_000L
+
+@Composable
+private fun ListenButton(details: BookDetails, recordings: List<Recording>, modifier: Modifier, onListen: (ListeningRequest) -> Unit) {
+    val container = LocalContext.current.container
+    val feature = container.readAloud
+    if (!feature.isAvailable) return
+    val session by feature.session.collectAsStateWithLifecycle()
+    val configured by feature.configured.collectAsStateWithLifecycle()
+    val request = remember(details.book.url, session?.bookId, details.pausedReadAloud, configured, recordings) {
+        detailsListeningRequest(
+            details.book.url, session?.bookId, details.pausedReadAloud && configured,
+            container.audioStorage.resumableRecording(recordings)?.downloadKey,
+        )
+    }
+    OutlinedButton(onClick = { onListen(request) }, modifier = modifier, shape = CircleShape) {
+        ButtonIcon(Icons.Outlined.Headphones)
+        Text(
+            stringResource(
+                if (request == ListeningRequest.Start) R.string.book_details_start_listening
+                else R.string.book_details_continue_listening,
+            ),
+            style = MaterialTheme.typography.titleSmall,
+        )
+    }
+}
+
 @Composable
 private fun BookActions(
     details: BookDetails,
     canDownload: Boolean,
     download: DownloadProgress?,
-    onRead: () -> Unit,
+    onOpen: (ListeningRequest?) -> Unit,
+    recordings: List<Recording>,
     onDownload: () -> Unit,
     onOpenStats: () -> Unit,
     onChooseFormat: (DownloadFormat) -> Unit,
@@ -480,7 +551,7 @@ private fun BookActions(
         when {
             book.openableUrl != null -> {
                 Button(
-                    onClick = onRead,
+                    onClick = { onOpen(null) },
                     modifier = primaryModifier,
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
@@ -515,22 +586,26 @@ private fun BookActions(
                         )
                     }
                 }
+                ListenButton(details, recordings, primaryModifier, onOpen)
             }
 
             download != null || state == DownloadState.QUEUED || state == DownloadState.DOWNLOADING -> {
-                FilledTonalButton(onClick = {}, enabled = false, modifier = primaryModifier, shape = CircleShape) {
-                    BusyIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        stringResource(
-                            if (download?.queued ?: (state == DownloadState.QUEUED)) {
-                                R.string.state_download_queued
-                            } else {
-                                R.string.download_in_progress
+                Row(primaryModifier, verticalAlignment = Alignment.CenterVertically) {
+                    val queued = download?.queued ?: (state == DownloadState.QUEUED)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            when {
+                                download?.paused == true -> download.transfer.pausedLabel(LocalContext.current)
+                                queued -> stringResource(R.string.state_download_queued)
+                                else -> download?.transfer?.label(LocalContext.current) ?: stringResource(R.string.download_in_progress)
                             },
-                        ),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        download?.fraction?.let { fraction ->
+                            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    download?.workId?.let { PauseDownloadButton(it, download.paused) }
                 }
             }
 

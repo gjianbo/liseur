@@ -14,6 +14,9 @@ import android.os.Build
 import android.util.Log
 import android.provider.DocumentsContract
 import androidx.annotation.RequiresApi
+import com.chmouel.liseur.data.calibre.BookDownloader
+import com.chmouel.liseur.data.calibre.DownloadFailure
+import com.chmouel.liseur.data.calibre.DownloadOutcome
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.BookDao
 import com.chmouel.liseur.data.db.BookMetadata
@@ -21,7 +24,9 @@ import com.chmouel.liseur.data.db.DownloadState
 import com.chmouel.liseur.data.db.LibraryFolder
 import com.chmouel.liseur.data.db.LibraryFolderDao
 import com.chmouel.liseur.data.markdown.isMarkdownBook
+import com.chmouel.liseur.data.remote.RemoteHttp
 import com.chmouel.liseur.data.remote.ServerKind
+import com.chmouel.liseur.domain.BookFingerprints
 import com.chmouel.liseur.domain.MetadataSource
 import com.chmouel.liseur.domain.SeriesMetadata
 import com.chmouel.liseur.domain.isSameWork
@@ -43,6 +48,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Publication
 import org.readium.r2.shared.publication.services.cover
@@ -52,6 +58,7 @@ import org.readium.r2.shared.util.asset.AssetRetriever
 import org.readium.r2.shared.util.getOrElse
 import org.readium.r2.shared.util.mediatype.MediaType
 import org.readium.r2.shared.util.toAbsoluteUrl
+import org.readium.r2.shared.util.toDebugDescription
 import org.readium.r2.streamer.PublicationOpener
 
 /**
@@ -86,7 +93,16 @@ class LocalLibraryRepository(
     private val bookRemoval: BookRemoval,
     private val fingerprints: BookFingerprintStore,
     scope: CoroutineScope? = null,
+    private val onAudiobookNetwork: suspend (suspend () -> DownloadOutcome) -> DownloadOutcome? = { null },
 ) {
+    // A sample comes from an https address; a redirect to plain http is refused, not followed.
+    private val sampleDownloader by lazy {
+        BookDownloader(
+            http = RemoteHttp(RemoteHttp.forDownloads().newBuilder().followSslRedirects(false).build()),
+            validateOpdsEpub = true,
+        )
+    }
+
     val books: Flow<List<Book>> =
         scope?.let { bookDao.observeAll().shareLatest(it) } ?: bookDao.observeAll()
     val mostRecent: Flow<Book?> = bookDao.observeMostRecent()
@@ -133,6 +149,8 @@ class LocalLibraryRepository(
                         treeUri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                     )
+                }.onFailure { readErr ->
+                    Log.w(TAG, "Could not persist read permission for $treeUri", readErr)
                 }
             }
             folderDao.upsert(
@@ -285,35 +303,114 @@ class LocalLibraryRepository(
             ?: ImportResult.Failed
     }
 
-    suspend fun importSampleBook(locale: Locale = Locale.getDefault()): ImportResult {
-        val spec = SampleBooks.specFor(locale)
-        val target = withContext(Dispatchers.IO) {
-            var spool: File? = null
+    internal suspend fun sampleCatalog(): List<SampleEntry> = withContext(Dispatchers.IO) {
+        try {
+            SampleCatalog.parse(context.assets.open(SampleCatalog.ASSET).bufferedReader().use { it.readText() })
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not read the sample catalog", e)
+            emptyList()
+        }
+    }
+
+    /**
+     * Shelves a catalog sample, copying it from the APK or downloading it
+     * first. Null means the network policy blocked or interrupted the transfer.
+     */
+    internal suspend fun importSample(
+        entry: SampleEntry,
+        onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+    ): ImportResult? = withContext(Dispatchers.IO) {
+        val dir = File(context.filesDir, "books").apply { mkdirs() }
+        val file = File(dir, entry.fileName)
+        val uri = Uri.fromFile(file)
+        if (file.isFile && file.length() > 0L) return@withContext importBook(uri)
+
+        try {
+            val asset = entry.bundledAsset
+            val staged = if (asset != null) {
+                File.createTempFile("sample-${entry.id}-", ".part", dir)
+            } else {
+                // Keep resumable partials in cache, outside the permanent library.
+                File(File(context.cacheDir, "samples").apply { mkdirs() }, entry.fileName)
+            }
             try {
-                val dir = File(context.filesDir, "books").apply { mkdirs() }
-                val file = File(dir, spec.targetFileName)
-                if (file.isFile && file.length() > 0L) return@withContext file
-                val temp = File.createTempFile("sample-${spec.code}-", ".part", dir)
-                spool = temp
-                context.assets.open(spec.assetPath).use { input ->
-                    temp.outputStream().use { output ->
-                        input.copyTo(output)
+                if (asset != null) {
+                    context.assets.open(asset).use { input ->
+                        staged.outputStream().use { output -> input.copyTo(output) }
+                    }
+                } else {
+                    val outcome = downloadSample(entry, staged, onProgress) ?: return@withContext null
+                    if (outcome !is DownloadOutcome.Done) {
+                        if (outcome is DownloadOutcome.Failed) {
+                            when (outcome.reason) {
+                                DownloadFailure.OutOfSpace,
+                                DownloadFailure.Gone,
+                                DownloadFailure.NotAllowed,
+                                DownloadFailure.Authentication,
+                                -> {
+                                    File(staged.parentFile, "${staged.name}.part").delete()
+                                    File(staged.parentFile, "${staged.name}.etag").delete()
+                                }
+                                is DownloadFailure.Network,
+                                DownloadFailure.InvalidEpub,
+                                is DownloadFailure.BrowserRequired,
+                                -> Unit
+                            }
+                        }
+                        Log.w(TAG, "Sample ${entry.id} did not download: $outcome")
+                        return@withContext ImportResult.Failed
                     }
                 }
-                if (temp.length() <= 0L) return@withContext null
-                if (!temp.renameTo(file) && !(file.isFile && file.length() > 0L)) {
-                    return@withContext null
+                if (staged.length() <= 0L) return@withContext ImportResult.Failed
+                if (entry.sha256 != null) {
+                    val actual = staged.inputStream().use { BookFingerprints.of(it).sha256 }
+                    if (!actual.equals(entry.sha256, ignoreCase = true)) {
+                        Log.w(TAG, "Sample ${entry.id} failed its checksum")
+                        return@withContext ImportResult.Failed
+                    }
                 }
-                file.takeIf { it.isFile && it.length() > 0L }
-            } catch (e: IOException) {
-                Log.w(TAG, "Could not copy bundled sample ${spec.assetPath}", e)
-                null
+                currentCoroutineContext().ensureActive()
+                if (!staged.renameTo(file)) {
+                    // A cross-filesystem copy must also be complete before the cache can reuse it.
+                    val temp = File.createTempFile("sample-${entry.id}-", ".part", dir)
+                    try {
+                        staged.copyTo(temp, overwrite = true)
+                        currentCoroutineContext().ensureActive()
+                        if (!temp.renameTo(file)) return@withContext ImportResult.Failed
+                    } finally {
+                        temp.delete()
+                    }
+                }
             } finally {
-                spool?.takeIf { it.exists() }?.delete()
+                staged.delete()
             }
-        } ?: return ImportResult.Failed
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not fetch sample ${entry.id}", e)
+            return@withContext ImportResult.Failed
+        }
 
-        return importBook(Uri.fromFile(target))
+        try {
+            importBook(uri)
+        } finally {
+            // A cancelled import may already have committed, and a duplicate may use another file.
+            withContext(NonCancellable) {
+                importLock.withLock {
+                    if (!bookDao.referencesFile(uri.toString())) file.delete()
+                }
+            }
+        }
+    }
+
+    private suspend fun downloadSample(
+        entry: SampleEntry,
+        staged: File,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+    ): DownloadOutcome? {
+        val request = Request.Builder().url(entry.url!!)
+        val transfer = suspend {
+            sampleDownloader.download(request, staged) { done, total -> onProgress(done, total ?: entry.bytes) }
+        }
+        return if (entry.kind == SampleKind.Audiobook) onAudiobookNetwork(transfer) else transfer()
     }
 
     private suspend fun isOpenableUriReadable(uriString: String?): Boolean {
@@ -906,7 +1003,11 @@ class LocalLibraryRepository(
         val duplicates = mutableListOf<String>()
 
         for (file in found) {
-            val url = file.uri.toAbsoluteUrl() ?: continue
+            val url = file.uri.toAbsoluteUrl()
+            if (url == null) {
+                Log.w(TAG, "Skipping EPUB with unparseable URI: ${file.uri}")
+                continue
+            }
             val urlText = url.toString()
             val identity = documentIdentity(urlText)
             foundUrls += urlText
@@ -1079,8 +1180,11 @@ class LocalLibraryRepository(
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId)
             val cursor = runCatching {
                 context.contentResolver.query(children, projection, null, null, null)
+            }.onFailure {
+                Log.w(TAG, "Could not query folder children $children", it)
             }.getOrNull()
             if (cursor == null) {
+                Log.w(TAG, "Null cursor querying folder children $children")
                 // A directory that would not answer is not an empty one.
                 // Saying so here is what stops the walk's shortfall being
                 // read as books that are no longer on disk.
@@ -1101,20 +1205,37 @@ class LocalLibraryRepository(
                 ) {
                     complete = false
                 }
+                val idCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                if (idCol < 0) {
+                    Log.w(TAG, "Folder cursor missing document_id column for $children")
+                    complete = false
+                    return
+                }
+                val nameCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                if (nameCol < 0 || mimeCol < 0) {
+                    Log.w(TAG, "Folder cursor missing display_name or mime_type column for $children")
+                    complete = false
+                }
+                val modifiedCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                val sizeCol = it.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                 while (it.moveToNext()) {
-                    val id = it.getString(0) ?: continue
-                    val name = it.getString(1).orEmpty()
-                    val mime = it.getString(2)
+                    val id = it.getString(idCol) ?: continue
+                    val name = if (nameCol >= 0) it.getString(nameCol).orEmpty() else ""
+                    val mime = if (mimeCol >= 0) it.getString(mimeCol) else null
                     when {
                         mime == DocumentsContract.Document.MIME_TYPE_DIR -> walk(id)
                         mime == "application/epub+zip" ||
                             name.endsWith(".epub", ignoreCase = true) -> {
-                            val modifiedAt = (if (it.isNull(3)) 0L else it.getLong(3))
-                                .takeIf { at -> at > 0 }
+                            val modifiedAt = (
+                                if (modifiedCol < 0 || it.isNull(modifiedCol)) 0L else it.getLong(modifiedCol)
+                                ).takeIf { at -> at > 0 }
+                            val sizeBytes =
+                                if (sizeCol < 0 || it.isNull(sizeCol)) null else it.getLong(sizeCol)
                             found += ScannedEpub(
                                 DocumentsContract.buildDocumentUriUsingTree(treeUri, id),
                                 modifiedAt,
-                                if (it.isNull(4)) null else it.getLong(4),
+                                sizeBytes,
                             )
                         }
                     }
@@ -1123,8 +1244,10 @@ class LocalLibraryRepository(
         }
 
         val rootId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }
+            .onFailure { Log.w(TAG, "Could not resolve tree document id for $treeUri", it) }
             .getOrNull() ?: return null
         walk(rootId)
+        Log.i(TAG, "Scanned folder $treeUri: ${found.size} EPUBs (complete=$complete)")
         // Nothing came back and something refused: the folder did not
         // open, which is not the same as it being empty.
         if (!complete && found.isEmpty()) return null
@@ -1258,9 +1381,13 @@ class LocalLibraryRepository(
         modifiedAt: Long? = null,
         sizeBytes: Long? = null,
     ): Book? {
-        val asset = assetRetriever.retrieve(url).getOrElse { return null }
+        val asset = assetRetriever.retrieve(url).getOrElse {
+            Log.w(TAG, "Could not retrieve book asset $url: ${it.toDebugDescription()}")
+            return null
+        }
         val publication = publicationOpener.open(asset, allowUserInteraction = false)
             .getOrElse {
+                Log.w(TAG, "Could not open book publication $url: ${it.toDebugDescription()}")
                 asset.close()
                 return null
             }

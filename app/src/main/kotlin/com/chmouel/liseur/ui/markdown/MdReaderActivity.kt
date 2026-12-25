@@ -46,6 +46,7 @@ import com.chmouel.liseur.tts.SpeechReadAloud
 import com.chmouel.liseur.container
 import android.graphics.BitmapFactory
 import com.chmouel.liseur.data.markdown.MdImporter
+import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.reader.chrome.ImageViewer
 import com.chmouel.liseur.reader.chrome.ViewedImage
 import com.chmouel.liseur.data.markdown.MdBook
@@ -693,6 +694,11 @@ class MdReaderActivity : ComponentActivity() {
                 jumpOccurrence = 0
             }
         }
+        // The shelf's stub row for this book: what the shared player reads its
+        // title and cover from.
+        val shelfBook by remember(bookId) {
+            container.database.bookDao().observeByUrl(MdShelfBridge.urlFor(bookId))
+        }.collectAsState(initial = null)
         MdReaderScreen(
             state = MdReaderUiState(
                 title = book?.title ?: "",
@@ -792,14 +798,38 @@ class MdReaderActivity : ComponentActivity() {
                 container.readAloud.dismissProblem(bookId)
                 scope.launch { narrateFromVisible() }
             },
-            readAloudPlayer = { modifier, controls ->
+            readAloudPlayer = { modifier, _ ->
                 container.readAloud.Player(
                     bookId = bookId,
                     theme = theme,
-                    controls = controls,
                     away = awayFromVoice,
                     onReturnToVoice = returnToVoice,
                     onReadFromHere = { scope.launch { narrateFromVisible() } },
+                    settlePlace = {},
+                    onChooseNarration = null,
+                    book = shelfBook,
+                    authors = listOfNotNull(book?.author?.takeIf { it.isNotBlank() }),
+                    onBookmark = { locator ->
+                        val chapter = chapters.firstOrNull { it.chapterId == narrationChapterId(locator) }
+                        val quote = locator.text.highlight.orEmpty()
+                        if (chapter != null && quote.isNotBlank()) {
+                            val ref = MdAnchorRef(
+                                selector = locator.locations.otherLocations[ExactLocatorAnchor.CSS_SELECTOR] as? String,
+                                before = locator.text.before,
+                                highlight = quote,
+                                after = locator.text.after,
+                            )
+                            scope.launch {
+                                annotations.toggleBookmark(
+                                    bookId, chapter.chapterId, chapter.title, quote,
+                                    ref.selector ?: quote, ref,
+                                )
+                                Toast.makeText(this@MdReaderActivity, bookmarkUpdated, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    onRecap = null,
+                    onOpenBookInfo = { showBookInfo = true },
                     modifier = modifier,
                     start = { place, translation -> scope.launch { narrateFrom(place, translation) } },
                 )
