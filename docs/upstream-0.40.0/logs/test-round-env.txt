@@ -1,0 +1,8 @@
+# upstream-0.40.0 · test round · 环境
+时间: 2026-12-26 09:33–10:08 CST (UTC+8)
+uname: Darwin 27.3.0 Darwin Kernel Version 27.3.0: Sat Nov 14 16:55:23 PST 2026; root:xnu-13432.61.2~6/RELEASE_ARM64_T8103 arm64
+macOS: 27.3 (arm64)
+JDK: java version "17.0.8" 2023-07-18 LTS — Oracle Corporation 17.0.8+9-LTS-211
+Gradle: 9.9.3 (wrapper) · Kotlin 2.4.21 · Groovy 4.0.33 · Launcher JVM 17.0.8
+HEAD: a2e26deafa56952d2ce8ae742f476f36a66d87ec
+cwd: repository root

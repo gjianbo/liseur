@@ -1,0 +1,24 @@
+# upstream-0.40.0 · dev-1 · 验收判定的机器读数
+
+M1_ancestor_exit: 0
+M1_count_57a..HEAD: 66
+M1_count_HEAD..57a: 0
+M1_count_c7f..HEAD(actual): 178
+M1_count_c7f..HEAD(spec): 177
+M1_verdict: FAIL (178 != 177)
+M2_parents: 4e12123b68506a87a54545bdd49ff8c3f4538237 57a69bf543fb932e39d13d490ac969bee99765ec
+M2_subject: merge: Sync upstream v0.40.0
+M3_name_status: ["M\tapp/build.gradle.kts","A\tdocs/release-notes/v0.40.0.md","A\tfastlane/metadata/android/en-US/changelogs/144.txt"]
+M3_shortstat: "3 files changed, 39 insertions(+), 2 deletions(-)"
+M4_conflict_grep_exit: 1
+M4_status: ["?? .codex-attachments/","?? .dsh-vision-toolkit/","?? .pipeline/","?? docs/upstream-0.40.0/","?? docs/upstream-audiobook/","?? hack/reproducer/webdav-fixture.py"]
+M5_audiobook_diff: ""
+M6_ancestor_exit: 0
+M6_merge_base: be66a450c0d1bd906bcf667ed8fd04f19e0e9a46
+V1_lines: ["app/build.gradle.kts:60:        versionCode = 144","app/build.gradle.kts:61:        versionName = \"0.40.0\"","app/build.gradle.kts:123:            versionNameSuffix = \"-dev\""]
+V2_numstat: "2\t2\tapp/build.gradle.kts"
+V3_blob_release_notes: 618e1ab35f0833abc396d75cfdd98b0c220a59ed
+V3_blob_changelog: 6c7045a9751c80105f3285eba75ea7402f419a82
+V3_diff_empty: true
+V4_files: ["app/build.gradle.kts","docs/release-notes/v0.40.0.md","fastlane/metadata/android/en-US/changelogs/144.txt"]
+N1_tags_at_HEAD: ""

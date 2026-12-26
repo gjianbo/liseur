@@ -1,0 +1,20 @@
+Reusing configuration cache.
+> Task :app:preBuild UP-TO-DATE
+> Task :app:prePlayDebugBuild UP-TO-DATE
+> Task :app:generatePlayDebugBuildConfig UP-TO-DATE
+> Task :app:extractPlayDebugSupportedLocales UP-TO-DATE
+> Task :app:generatePlayDebugResources UP-TO-DATE
+> Task :app:mapPlayDebugSourceSetPaths UP-TO-DATE
+> Task :app:generatePlayDebugLocaleConfig UP-TO-DATE
+> Task :app:packagePlayDebugResources UP-TO-DATE
+> Task :app:processPlayDebugNavigationResources UP-TO-DATE
+> Task :app:parsePlayDebugLocalResources UP-TO-DATE
+> Task :app:generatePlayDebugRFile UP-TO-DATE
+> Task :app:kspPlayDebugKotlin UP-TO-DATE
+> Task :app:compilePlayDebugKotlin UP-TO-DATE
+
+BUILD SUCCESSFUL in 3s
+11 actionable tasks: 11 up-to-date
+Configuration cache entry reused.
+
+EXIT=0

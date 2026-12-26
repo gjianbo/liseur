@@ -1,0 +1,72 @@
+Starting a Gradle Daemon, 3 busy Daemons could not be reused, use --status for details
+Calculating task graph as configuration cache cannot be reused because file 'app/build.gradle.kts' has changed.
+w: app/build.gradle.kts:147:13: 'fun srcDir(srcDir: Any): Any' is deprecated. Use `directories` mutable set instead.
+w: app/build.gradle.kts:249:46: 'fun srcDir(srcDir: Any): Any' is deprecated. Use `directories` mutable set instead.
+
+> Configure project :app
+WARNING: BuildType 'devOptimized' is both debuggable and has 'isMinifyEnabled' set to true.
+All code optimizations and obfuscation are disabled for debuggable builds.
+Add android.sync.suppressAgpWarnings=DEBUGGABLE_AND_MINIFIED_ENABLED to the gradle.properties file to suppress this warning.
+WARNING: BuildType 'devOptimized' is both debuggable and has 'isMinifyEnabled' set to true.
+All code optimizations and obfuscation are disabled for debuggable builds.
+Add android.sync.suppressAgpWarnings=DEBUGGABLE_AND_MINIFIED_ENABLED to the gradle.properties file to suppress this warning.
+
+> Task :app:generateFossDebugAssets UP-TO-DATE
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFossDebugBuild UP-TO-DATE
+> Task :app:mergeFossDebugNativeDebugMetadata NO-SOURCE
+> Task :app:javaPreCompileFossDebug UP-TO-DATE
+> Task :app:generateFossDebugGlobalSynthetics UP-TO-DATE
+> Task :app:l8DexDesugarLibFossDebug UP-TO-DATE
+> Task :app:extractFossDebugSupportedLocales UP-TO-DATE
+> Task :app:mapFossDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateFossDebugResources UP-TO-DATE
+> Task :app:generateFossDebugLocaleConfig UP-TO-DATE
+> Task :app:createFossDebugCompatibleScreenManifests
+> Task :app:generateFossDebugBuildConfig
+> Task :app:desugarFossDebugFileDependencies UP-TO-DATE
+> Task :app:extractDeepLinksFossDebug UP-TO-DATE
+> Task :app:mergeFossDebugJniLibFolders UP-TO-DATE
+> Task :app:packageFossDebugResources UP-TO-DATE
+> Task :app:validateSigningFossDebug UP-TO-DATE
+> Task :app:writeFossDebugAppMetadata UP-TO-DATE
+> Task :app:writeFossDebugSigningConfigVersions UP-TO-DATE
+> Task :app:checkFossDebugDuplicateClasses UP-TO-DATE
+> Task :app:checkFossDebugAarMetadata UP-TO-DATE
+> Task :app:processFossDebugNavigationResources UP-TO-DATE
+> Task :app:mergeFossDebugResources UP-TO-DATE
+> Task :app:mergeLibDexFossDebug UP-TO-DATE
+> Task :app:mergeFossDebugAssets UP-TO-DATE
+> Task :app:parseFossDebugLocalResources UP-TO-DATE
+> Task :app:compileFossDebugNavigationResources UP-TO-DATE
+> Task :app:generateFossDebugRFile UP-TO-DATE
+> Task :app:compressFossDebugAssets UP-TO-DATE
+> Task :app:mergeFossDebugNativeLibs UP-TO-DATE
+> Task :app:stripFossDebugDebugSymbols UP-TO-DATE
+> Task :app:mergeExtDexFossDebug UP-TO-DATE
+> Task :app:processFossDebugMainManifest
+> Task :app:processFossDebugManifest
+> Task :app:processFossDebugManifestForPackage
+> Task :app:processFossDebugResources
+> Task :app:kspFossDebugKotlin
+
+> Task :app:compileFossDebugKotlin
+w: app/src/main/kotlin/com/chmouel/liseur/tts/OpenAiTtsClient.kt:707:23 'when' expression over a subject of type 'Any?' is not exhaustive. Add a 'null' or 'else' branch.
+w: app/src/main/kotlin/com/chmouel/liseur/ui/settings/SettingsScreen.kt:288:29 'fun ClickableText(text: AnnotatedString, modifier: Modifier = ..., style: TextStyle = ..., softWrap: Boolean = ..., overflow: TextOverflow = ..., maxLines: Int = ..., onTextLayout: (TextLayoutResult) -> Unit = ..., onClick: (Int) -> Unit): Unit' is deprecated. Use Text or BasicText and pass an AnnotatedString that contains a LinkAnnotation. Check LinkAnnotation's documentation for more details and samples.
+w: app/src/main/kotlin/com/chmouel/liseur/ui/settings/SettingsScreen.kt:538:5 'fun ListItem(headlineContent: ComposableFunction0<Unit>, modifier: Modifier = ..., overlineContent: ComposableFunction0<Unit>? = ..., supportingContent: ComposableFunction0<Unit>? = ..., leadingContent: ComposableFunction0<Unit>? = ..., trailingContent: ComposableFunction0<Unit>? = ..., colors: ListItemColors = ..., tonalElevation: Dp = ..., shadowElevation: Dp = ...): Unit' is deprecated. Use the overload where `headlineContent` is now a trailing `content` lambda.
+w: app/src/main/kotlin/com/chmouel/liseur/ui/settings/SettingsScreen.kt:621:5 'fun ListItem(headlineContent: ComposableFunction0<Unit>, modifier: Modifier = ..., overlineContent: ComposableFunction0<Unit>? = ..., supportingContent: ComposableFunction0<Unit>? = ..., leadingContent: ComposableFunction0<Unit>? = ..., trailingContent: ComposableFunction0<Unit>? = ..., colors: ListItemColors = ..., tonalElevation: Dp = ..., shadowElevation: Dp = ...): Unit' is deprecated. Use the overload where `headlineContent` is now a trailing `content` lambda.
+
+> Task :app:compressFossDebugJavaRes UP-TO-DATE
+> Task :app:mergeFossDebugJavaResource UP-TO-DATE
+> Task :app:compileFossDebugJavaWithJavac
+> Task :app:dexBuilderFossDebug
+> Task :app:mergeProjectDexFossDebug
+> Task :app:packageFossDebug
+> Task :app:assembleFossDebug
+> Task :app:createFossDebugApkListingFileRedirect
+
+[Incubating] Problems report is available at: build/reports/problems/problems-report.html
+
+BUILD SUCCESSFUL in 1m 6s
+42 actionable tasks: 13 executed, 29 up-to-date
+Configuration cache entry stored.

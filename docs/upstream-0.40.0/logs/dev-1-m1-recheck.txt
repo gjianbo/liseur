@@ -1,0 +1,60 @@
+# upstream-0.40.0 · 04-REVIEW-1 #1 · M-1 第 4 子句 177↔178 复核（dev-1）
+
+结论：01-SPEC §4 M-1 第 4 子句的 177 是 01-SPEC 的算术笔误；实测 178 正确，记录无误。按 FROZEN 原文 M-1 仍记「未通过（原文）」，不写成通过；不改 01-SPEC。
+
+论证：merge 前 c7f6026..4e12123 = 176（01-SPEC §7.1 同值）；merge 新可达的提交有 2 个（57a69bf5 + merge commit a2e26de）；176 + 2 = 178。原文只 +1，漏了 57a69bf5 自身也是新可达的提交。
+
+$ git rev-parse HEAD
+[exit 0]
+a2e26deafa56952d2ce8ae742f476f36a66d87ec
+
+$ git rev-list --count c7f6026..HEAD
+[exit 0]
+178
+
+$ git rev-list --count c7f6026..4e12123
+[exit 0]
+176
+
+$ git rev-list --count 4e12123..HEAD
+[exit 0]
+2
+
+$ git rev-list --oneline 4e12123..HEAD
+[exit 0]
+a2e26de merge: Sync upstream v0.40.0
+57a69bf chore: release v0.40.0
+
+$ git merge-base --is-ancestor 57a69bf5 4e12123
+[exit 1]
+
+$ git rev-list --count 57a69bf5..HEAD
+[exit 0]
+66
+
+$ git rev-list --count HEAD..57a69bf5
+[exit 0]
+0
+
+$ git rev-list --count c7f6026..57a69bf5
+[exit 0]
+112
+
+$ git show -s --format=%H %P %s 57a69bf5
+[exit 0]
+57a69bf543fb932e39d13d490ac969bee99765ec be66a450c0d1bd906bcf667ed8fd04f19e0e9a46 chore: release v0.40.0
+
+$ git rev-list --count --first-parent c7f6026..HEAD
+[exit 0]
+66
+
+$ git rev-list --count --no-merges c7f6026..HEAD
+[exit 0]
+175
+
+$ git rev-list --count --merges c7f6026..HEAD
+[exit 0]
+3
+
+判定：177 不可达（176+2=178，且 merge 前 57a69bf5 不是 4e12123 的祖先 → 它加入计数器；merge commit 自身也 +1）。
+处理：01-SPEC §4 不改（FROZEN）；M-1 仍按原文记「未通过（原文）」；交 01-SPEC 所有者出勘误。

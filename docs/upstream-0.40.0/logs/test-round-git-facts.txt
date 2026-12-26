@@ -1,0 +1,217 @@
+# upstream-0.40.0 · test round · git facts 实测
+# time: 2026-12-26T01:33:36.432Z
+
+$ git rev-parse HEAD
+[exit 0]
+a2e26deafa56952d2ce8ae742f476f36a66d87ec
+
+$ git log -1 --format='%H%n%P%n%s'
+[exit 0]
+a2e26deafa56952d2ce8ae742f476f36a66d87ec
+4e12123b68506a87a54545bdd49ff8c3f4538237 57a69bf543fb932e39d13d490ac969bee99765ec
+merge: Sync upstream v0.40.0
+
+$ git merge-base --is-ancestor 57a69bf543fb932e39d13d490ac969bee99765ec HEAD; echo "exit=$?"
+[exit 0]
+exit=0
+
+$ git rev-list --count 57a69bf5..HEAD
+[exit 0]
+66
+
+$ git rev-list --count HEAD..57a69bf5
+[exit 0]
+0
+
+$ git rev-list --count c7f6026..HEAD
+[exit 0]
+178
+
+$ git rev-list --count c7f6026..4e12123
+[exit 0]
+176
+
+$ git rev-list --count 4e12123..HEAD
+[exit 0]
+2
+
+$ git log --oneline 4e12123..HEAD
+[exit 0]
+a2e26de merge: Sync upstream v0.40.0
+57a69bf chore: release v0.40.0
+
+$ git log -1 --format=%P
+[exit 0]
+4e12123b68506a87a54545bdd49ff8c3f4538237 57a69bf543fb932e39d13d490ac969bee99765ec
+
+$ git log -1 --format=%s
+[exit 0]
+merge: Sync upstream v0.40.0
+
+$ git diff --name-status 4e12123 HEAD
+[exit 0]
+M	app/build.gradle.kts
+A	docs/release-notes/v0.40.0.md
+A	fastlane/metadata/android/en-US/changelogs/144.txt
+
+$ git diff --shortstat 4e12123 HEAD
+[exit 0]
+ 3 files changed, 39 insertions(+), 2 deletions(-)
+
+$ git diff --numstat 4e12123 HEAD
+[exit 0]
+2	2	app/build.gradle.kts
+36	0	docs/release-notes/v0.40.0.md
+1	0	fastlane/metadata/android/en-US/changelogs/144.txt
+
+$ git grep -nE '^(<<<<<<< |=======$|>>>>>>> )' -- . ':!docs/upstream-0.40.0'; echo "exit=$?"
+[exit 0]
+exit=1
+
+$ git status --porcelain
+[exit 0]
+?? .codex-attachments/
+?? .dsh-vision-toolkit/
+?? .pipeline/
+?? docs/upstream-0.40.0/
+?? docs/upstream-audiobook/
+?? hack/reproducer/webdav-fixture.py
+
+$ git diff --name-only 4e12123 HEAD -- docs/upstream-audiobook
+[exit 0]
+
+
+$ git merge-base --is-ancestor 4e12123 HEAD; echo "exit=$?"
+[exit 0]
+exit=0
+
+$ git merge-base 4e12123 57a69bf5
+[exit 0]
+be66a450c0d1bd906bcf667ed8fd04f19e0e9a46
+
+$ git grep -nE 'versionCode|versionName' -- app/build.gradle.kts
+[exit 0]
+app/build.gradle.kts:60:        versionCode = 144
+app/build.gradle.kts:61:        versionName = "0.40.0"
+app/build.gradle.kts:123:            versionNameSuffix = "-dev"
+
+$ git diff 4e12123 HEAD -- app/build.gradle.kts
+[exit 0]
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 9d68756..18cdd36 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -57,8 +57,8 @@ android {
+         applicationId = "com.hnwd.liseur"
+         minSdk = 26
+         targetSdk = 37
+-        versionCode = 133
+-        versionName = "0.39.5"
++        versionCode = 144
++        versionName = "0.40.0"
+         // FORK(gjianbo/liseur): this build is only ever installed on 64-bit ARM
+         // phones, so the x86, x86_64 and armeabi native libraries are dead
+         // weight — 44 MB of the APK, most of it ML Kit's translation library.
+
+$ git grep -nE "FORK\(gjianbo/liseur\)|applicationId|abiFilters" -- app/build.gradle.kts
+[exit 0]
+app/build.gradle.kts:55:        // FORK(gjianbo/liseur): the fork installs beside the real app, so it
+app/build.gradle.kts:57:        applicationId = "com.hnwd.liseur"
+app/build.gradle.kts:62:        // FORK(gjianbo/liseur): this build is only ever installed on 64-bit ARM
+app/build.gradle.kts:65:        ndk { abiFilters += "arm64-v8a" }
+app/build.gradle.kts:107:        // it. The debug build carries the production applicationId, so
+app/build.gradle.kts:122:            applicationIdSuffix = ".dev"
+app/build.gradle.kts:127:                abiFilters += "arm64-v8a"
+
+$ sed -n "55,70p" app/build.gradle.kts
+[exit 0]
+        // FORK(gjianbo/liseur): the fork installs beside the real app, so it
+        // cannot carry upstream's application id. See docs/UPSTREAM_EDITS.md.
+        applicationId = "com.hnwd.liseur"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 144
+        versionName = "0.40.0"
+        // FORK(gjianbo/liseur): this build is only ever installed on 64-bit ARM
+        // phones, so the x86, x86_64 and armeabi native libraries are dead
+        // weight — 44 MB of the APK, most of it ML Kit's translation library.
+        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    signingConfigs {
+        if (releaseKeystoreFile != null) {
+            create("release") {
+
+$ git rev-parse HEAD:docs/release-notes/v0.40.0.md
+[exit 0]
+618e1ab35f0833abc396d75cfdd98b0c220a59ed
+
+$ git rev-parse HEAD:fastlane/metadata/android/en-US/changelogs/144.txt
+[exit 0]
+6c7045a9751c80105f3285eba75ea7402f419a82
+
+$ git diff 57a69bf5 HEAD -- docs/release-notes/v0.40.0.md fastlane/metadata/android/en-US/changelogs/144.txt; echo "exit=$?"
+[exit 0]
+exit=0
+
+$ git diff --name-only 4e12123 HEAD | wc -l
+[exit 0]
+       3
+
+$ git diff --name-only 4e12123 HEAD
+[exit 0]
+app/build.gradle.kts
+docs/release-notes/v0.40.0.md
+fastlane/metadata/android/en-US/changelogs/144.txt
+
+$ git tag --points-at HEAD | wc -l
+[exit 0]
+       0
+
+$ git tag --points-at HEAD
+[exit 0]
+
+
+$ git rev-list --count HEAD..57a69bf5
+[exit 0]
+0
+
+$ git rev-list --count 57a69bf5..4e12123; echo "exit=$?"
+[exit 0]
+65
+exit=0
+
+$ git cat-file -t 618e1ab35f0833abc396d75cfdd98b0c220a59ed
+[exit 0]
+blob
+
+$ git cat-file -s 618e1ab35f0833abc396d75cfdd98b0c220a59ed
+[exit 0]
+4972
+
+$ git cat-file -s 6c7045a9751c80105f3285eba75ea7402f419a82
+[exit 0]
+375
+
+$ wc -l docs/release-notes/v0.40.0.md fastlane/metadata/android/en-US/changelogs/144.txt
+[exit 0]
+      36 docs/release-notes/v0.40.0.md
+       1 fastlane/metadata/android/en-US/changelogs/144.txt
+      37 total
+
+$ git diff 4e12123 HEAD -- docs/UPSTREAM_EDITS.md | wc -l
+[exit 0]
+       0
+
+$ git grep -c '^### ' -- docs/UPSTREAM_EDITS.md
+[exit 0]
+docs/UPSTREAM_EDITS.md:33
+
+$ git rev-parse --is-shallow-repository
+[exit 0]
+true
+
+$ git tag --points-at 57a69bf5
+[exit 0]
+code/144
+v0.40.0

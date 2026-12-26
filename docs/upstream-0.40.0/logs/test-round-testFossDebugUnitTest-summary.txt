@@ -1,0 +1,10 @@
+classes=579 tests=6890 failures=0 errors=0 skipped=0
+command=./gradlew :app:testFossDebugUnitTest --offline --rerun-tasks
+result=BUILD SUCCESSFUL in 7m 13s (36 actionable tasks: 36 executed)
+xml_dir=app/build/test-results/testFossDebugUnitTest/ (579 TEST-*.xml, mtime 2026-12-26 09:51:02 CST)
+LiseurSyncPositionSyncTest=180 tests / 0 failures / 0 errors
+RemoteCatalogRepositoryTest=80 tests / 0 failures / 0 errors
+SettingsBackupRepositoryTest=77 tests / 0 failures / 0 errors
+MigrationTest=57 tests / 0 failures / 0 errors
+ReadAloudPlaybackTest=53 tests / 0 failures / 0 errors
+nonzero_failures_errors_skipped_suites=0

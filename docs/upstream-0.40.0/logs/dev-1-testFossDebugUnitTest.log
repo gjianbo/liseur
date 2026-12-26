@@ -1,0 +1,55 @@
+Calculating task graph as configuration cache cannot be reused because file 'app/build.gradle.kts' has changed.
+
+> Configure project :app
+WARNING: BuildType 'devOptimized' is both debuggable and has 'isMinifyEnabled' set to true.
+All code optimizations and obfuscation are disabled for debuggable builds.
+Add android.sync.suppressAgpWarnings=DEBUGGABLE_AND_MINIFIED_ENABLED to the gradle.properties file to suppress this warning.
+WARNING: BuildType 'devOptimized' is both debuggable and has 'isMinifyEnabled' set to true.
+All code optimizations and obfuscation are disabled for debuggable builds.
+Add android.sync.suppressAgpWarnings=DEBUGGABLE_AND_MINIFIED_ENABLED to the gradle.properties file to suppress this warning.
+
+> Task :app:preBuild UP-TO-DATE
+> Task :app:generateFossDebugAssets UP-TO-DATE
+> Task :app:preFossDebugBuild UP-TO-DATE
+> Task :app:extractFossDebugSupportedLocales UP-TO-DATE
+> Task :app:mapFossDebugSourceSetPaths UP-TO-DATE
+> Task :app:javaPreCompileFossDebug UP-TO-DATE
+> Task :app:preFossDebugUnitTestBuild UP-TO-DATE
+> Task :app:generateFossDebugBuildConfig UP-TO-DATE
+> Task :app:generateFossDebugResources UP-TO-DATE
+> Task :app:createFossDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:extractDeepLinksFossDebug UP-TO-DATE
+> Task :app:processFossDebugNavigationResources UP-TO-DATE
+> Task :app:compileFossDebugNavigationResources UP-TO-DATE
+> Task :app:generateFossDebugLocaleConfig UP-TO-DATE
+> Task :app:packageFossDebugResources UP-TO-DATE
+> Task :app:mergeFossDebugAssets UP-TO-DATE
+> Task :app:parseFossDebugLocalResources UP-TO-DATE
+> Task :app:javaPreCompileFossDebugUnitTest UP-TO-DATE
+> Task :app:generateFossDebugRFile UP-TO-DATE
+> Task :app:checkFossDebugAarMetadata UP-TO-DATE
+> Task :app:mergeFossDebugResources UP-TO-DATE
+> Task :app:kspFossDebugKotlin UP-TO-DATE
+> Task :app:processFossDebugMainManifest UP-TO-DATE
+> Task :app:processFossDebugManifest UP-TO-DATE
+> Task :app:processFossDebugManifestForPackage UP-TO-DATE
+> Task :app:processFossDebugResources UP-TO-DATE
+> Task :app:compileFossDebugKotlin UP-TO-DATE
+> Task :app:compressFossDebugJavaRes UP-TO-DATE
+> Task :app:compileFossDebugJavaWithJavac UP-TO-DATE
+> Task :app:mergeFossDebugUnitTestManifest
+> Task :app:processFossDebugUnitTestManifest UP-TO-DATE
+> Task :app:packageFossDebugUnitTestForUnitTest
+> Task :app:bundleFossDebugClassesToRuntimeJar
+> Task :app:bundleFossDebugClassesToCompileJar
+> Task :app:kspFossDebugUnitTestKotlin
+> Task :app:compileFossDebugUnitTestKotlin
+> Task :app:compileFossDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:compressFossDebugUnitTestJavaRes UP-TO-DATE
+> Task :app:extractFossDebugUnitTestJavaRes UP-TO-DATE
+> Task :app:generateFossDebugUnitTestConfig
+> Task :app:testFossDebugUnitTest
+
+BUILD SUCCESSFUL in 2m 8s
+36 actionable tasks: 8 executed, 28 up-to-date
+Configuration cache entry stored.

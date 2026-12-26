@@ -1,0 +1,47 @@
+# upstream-0.40.0 · test round · 验收判定读数（01-SPEC §4，含 §9 勘误）
+M1_ancestor_exit: 0
+M1_count_57a..HEAD: 66
+M1_count_HEAD..57a: 0
+M1_count_c7f..HEAD: 178 (per §9 errata; original text 177 is an arithmetic slip)
+M1_count_c7f..4e12123: 176
+M1_count_4e12123..HEAD: 2
+M1_verdict: PASS
+M2_parents: 4e12123b68506a87a54545bdd49ff8c3f4538237 57a69bf543fb932e39d13d490ac969bee99765ec
+M2_subject: merge: Sync upstream v0.40.0
+M2_verdict: PASS
+M3_name_status: ["M\tapp/build.gradle.kts","A\tdocs/release-notes/v0.40.0.md","A\tfastlane/metadata/android/en-US/changelogs/144.txt"]
+M3_shortstat: "3 files changed, 39 insertions(+), 2 deletions(-)"
+M3_verdict: PASS
+M4_conflict_grep_exit: 1 (0 hits)
+M4_status_entries: 6 (5 original untracked + docs/upstream-0.40.0/)
+M4_verdict: PASS
+M5_audiobook_diff: ""
+M5_verdict: PASS
+M6_ancestor_exit: 0
+M6_merge_base: be66a450c0d1bd906bcf667ed8fd04f19e0e9a46
+M6_verdict: PASS
+V1_line60: app/build.gradle.kts:60:        versionCode = 144
+V1_line61: app/build.gradle.kts:61:        versionName = "0.40.0"
+V1_line123: app/build.gradle.kts:123:            versionNameSuffix = "-dev"
+V1_verdict: PASS
+V2_numstat: "2\t2\tapp/build.gradle.kts"
+V2_fork_comment_lines: 55,62; applicationId: 57; ndk: 65
+V2_verdict: PASS
+V3_blob_release_notes: 618e1ab35f0833abc396d75cfdd98b0c220a59ed
+V3_blob_changelog: 6c7045a9751c80105f3285eba75ea7402f419a82
+V3_diff_empty: true
+V3_verdict: PASS
+V4_files_count: 3
+V4_verdict: PASS
+B1_assemble: BUILD SUCCESSFUL in 15s; 42 actionable tasks: 42 up-to-date; APK 57311114 B
+B1_verdict: PASS
+B2_tests: classes=579 tests=6890 failures=0 errors=0 skipped=0; BUILD SUCCESSFUL in 7m 13s; 36 actionable tasks: 36 executed
+B2_verdict: PASS
+B3_lint: 0 errors, 841 warnings, 8 hints; BUILD SUCCESSFUL in 16m 54s
+B3_verdict: PASS
+B4_compilePlayDebugKotlin: BUILD SUCCESSFUL in 3s; 11 actionable tasks: 11 up-to-date
+B4_verdict: PASS
+N1_tags_at_HEAD: ""
+N1_audiobook_diff: ""
+N1_verdict: PASS
+SUMMARY: total=15 pass=15 exempt=0 fail=0

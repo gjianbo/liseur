@@ -1,0 +1,36 @@
+# upstream-0.40.0 · dev-1 · FORK(gjianbo/liseur) 基线对照（HEAD a2e26de vs 4e12123）
+
+HEAD files=28 lines=81 | 4e12123 files=28 lines=81
+
+| file | 4e12123 | HEAD | same |
+|---|---:|---:|:---:|
+| .github/workflows/release.yml | 1 | 1 | yes |
+| app/build.gradle.kts | 2 | 2 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/AppContainer.kt | 8 | 8 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/MainActivity.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/calibre/BookDownloadRepository.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/library/BookFingerprintStore.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/liseursync/LiseurSyncAnnotations.kt | 5 | 5 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/liseursync/LiseurSyncPositionSync.kt | 4 | 4 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/liseursync/LiseurSyncSnapshots.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/liseursync/WorkResolver.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/markdown/MdDatabase.kt | 4 | 4 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/remote/BookUploadWorker.kt | 2 | 2 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/remote/BrowseCatalogRepository.kt | 2 | 2 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/remote/RemoteAccountRepository.kt | 6 | 6 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/remote/RemoteCatalogRepository.kt | 8 | 8 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/settings/ReaderPreferencesRepository.kt | 2 | 2 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/data/settings/ReaderPrefs.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/domain/WorkIdentifiers.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/reader/ReaderScreen.kt | 3 | 3 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/reader/annotations/SelectionActionLayout.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/reader/annotations/SelectionPopup.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/reader/dictionary/DefinitionSheet.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/ui/settings/ReadingNavigationScreen.kt | 1 | 1 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/ui/settings/ServerAccountScreen.kt | 2 | 2 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/ui/settings/ServerAccountViewModel.kt | 3 | 3 | yes |
+| app/src/main/kotlin/com/chmouel/liseur/ui/stats/ReadingStatsViewModel.kt | 1 | 1 | yes |
+| app/src/test/kotlin/com/chmouel/liseur/data/remote/RemoteBundleAutoFetchTest.kt | 1 | 1 | yes |
+| docs/UPSTREAM_EDITS.md | 16 | 16 | yes |
+
+per-file identical: true

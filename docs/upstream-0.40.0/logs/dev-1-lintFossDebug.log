@@ -1,0 +1,54 @@
+Calculating task graph as configuration cache cannot be reused because file 'app/build.gradle.kts' has changed.
+
+> Configure project :app
+WARNING: BuildType 'devOptimized' is both debuggable and has 'isMinifyEnabled' set to true.
+All code optimizations and obfuscation are disabled for debuggable builds.
+Add android.sync.suppressAgpWarnings=DEBUGGABLE_AND_MINIFIED_ENABLED to the gradle.properties file to suppress this warning.
+WARNING: BuildType 'devOptimized' is both debuggable and has 'isMinifyEnabled' set to true.
+All code optimizations and obfuscation are disabled for debuggable builds.
+Add android.sync.suppressAgpWarnings=DEBUGGABLE_AND_MINIFIED_ENABLED to the gradle.properties file to suppress this warning.
+
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preFossDebugBuild UP-TO-DATE
+> Task :app:generateFossDebugBuildConfig UP-TO-DATE
+> Task :app:extractFossDebugSupportedLocales UP-TO-DATE
+> Task :app:mapFossDebugSourceSetPaths UP-TO-DATE
+> Task :app:generateFossDebugResources UP-TO-DATE
+> Task :app:javaPreCompileFossDebug UP-TO-DATE
+> Task :app:createFossDebugCompatibleScreenManifests UP-TO-DATE
+> Task :app:preFossDebugUnitTestBuild UP-TO-DATE
+> Task :app:preFossDebugAndroidTestBuild SKIPPED
+> Task :app:extractDeepLinksFossDebug UP-TO-DATE
+> Task :app:generateFossDebugLocaleConfig UP-TO-DATE
+> Task :app:packageFossDebugResources UP-TO-DATE
+> Task :app:checkFossDebugAarMetadata UP-TO-DATE
+> Task :app:processFossDebugNavigationResources UP-TO-DATE
+> Task :app:parseFossDebugLocalResources UP-TO-DATE
+> Task :app:extractProguardFiles UP-TO-DATE
+> Task :app:compileFossDebugNavigationResources UP-TO-DATE
+> Task :app:processFossDebugMainManifest UP-TO-DATE
+> Task :app:mergeFossDebugResources UP-TO-DATE
+> Task :app:generateFossDebugRFile UP-TO-DATE
+> Task :app:processFossDebugManifest UP-TO-DATE
+> Task :app:processFossDebugManifestForPackage UP-TO-DATE
+> Task :app:kspFossDebugKotlin UP-TO-DATE
+> Task :app:processFossDebugResources UP-TO-DATE
+> Task :app:compileFossDebugKotlin UP-TO-DATE
+> Task :app:compileFossDebugJavaWithJavac UP-TO-DATE
+> Task :app:bundleFossDebugClassesToCompileJar UP-TO-DATE
+> Task :app:generateFossDebugUnitTestLintModel
+> Task :app:generateFossDebugAndroidTestLintModel
+> Task :app:generateFossDebugLintReportModel
+> Task :app:lintAnalyzeFossDebugAndroidTest
+> Task :app:lintAnalyzeFossDebug
+> Task :app:lintAnalyzeFossDebugUnitTest
+
+> Task :app:lintReportFossDebug
+Wrote HTML report to app/build/reports/lint-results-fossDebug.html
+Wrote SARIF report to app/build/reports/lint-results-fossDebug.sarif
+
+> Task :app:lintFossDebug
+
+BUILD SUCCESSFUL in 7m 36s
+32 actionable tasks: 8 executed, 24 up-to-date
+Configuration cache entry stored.
