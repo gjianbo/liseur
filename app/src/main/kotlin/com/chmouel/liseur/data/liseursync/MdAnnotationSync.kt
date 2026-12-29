@@ -54,6 +54,12 @@ internal suspend fun mdWorkBindings(
         val alias = aliases[book.url] ?: continue
         if (!alias.usable) continue
         val digest = identityDao.fingerprint(book.url)?.sha256?.takeIf { it.isNotBlank() } ?: continue
+        // A work name resolved from a catalog answer belongs to the bytes the
+        // catalog described. If this device's digest says another edition,
+        // the name is not a binding: using it would sync its reading into a
+        // work that has none.
+        val edition = alias.editionSha?.takeIf { it.isNotBlank() }
+        if (edition != null && !edition.equals(digest, ignoreCase = true)) continue
         out[alias.workId] = MdWorkBinding(
             workId = alias.workId,
             bookId = book.url.removePrefix(MdShelfBridge.URL_PREFIX),

@@ -7,6 +7,7 @@ import java.io.FileOutputStream
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -42,6 +43,50 @@ class MdBundleExporter(
 
     internal suspend fun exportForBackup(bookId: String): Result = export(bookId, isSettingsBackup = true)
 
+    /** A caller-owned upload archive also lets sync prove an older publication's edition. */
+    internal suspend fun writeUploadSnapshot(stored: MdBook, target: File): Result = withContext(Dispatchers.IO) {
+        val chapters = chapterDao.list(stored.bookId)
+        if (chapters.isEmpty()) return@withContext Result.Fail("the book has no chapters")
+        val sourceRoot = bookRootOf(File(stored.rootPath, "src"))
+            ?: return@withContext Result.Fail("the source tree is gone")
+        try {
+            val book = if (stored.sourceFingerprint == null) {
+                stored.copy(sourceFingerprint = MdBundle.sourceFingerprint(sourceRoot))
+            } else {
+                stored
+            }
+            writeBundle(book, chapters, sourceRoot, target, isSettingsBackup = false)
+            val output = MdBundleOutput(target, MdBundle.archiveDigest(target), target.length(), chapters.size)
+            if (bookDao.get(book.bookId) == stored) Result.Ok(output)
+            else Result.Fail("the book changed while it was being exported")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.i(TAG, "the upload bundle could not be written", error)
+            Result.Fail(error.message ?: "the bundle could not be written")
+        }
+    }
+
+    private suspend fun writeBundle(
+        book: MdBook,
+        chapters: List<MdChapter>,
+        sourceRoot: File,
+        target: File,
+        isSettingsBackup: Boolean,
+    ) {
+        MdBundleWriter.write(
+            MdBundleWriter.Input(
+                book = book,
+                chapters = chapters,
+                assets = assetDao.list(book.bookId),
+                sourceRoot = sourceRoot,
+                cover = book.coverPath?.let(::File)?.takeIf { it.isFile },
+                isSettingsBackup = isSettingsBackup,
+            ),
+            target,
+        )
+    }
+
     private suspend fun export(bookId: String, isSettingsBackup: Boolean): Result = withContext(Dispatchers.IO) {
         val stored = bookDao.get(bookId) ?: return@withContext Result.Fail("not imported")
         val chapters = chapterDao.list(bookId)
@@ -63,22 +108,11 @@ class MdBundleExporter(
             stored
         }
 
-        val cover = book.coverPath?.let(::File)?.takeIf { it.isFile }
         val name = if (isSettingsBackup) "$bookId.backup" else bookId
         val target = File(storage.apply { mkdirs() }, "$name.zip")
         val temporary = File(storage, "$name.export")
         try {
-            MdBundleWriter.write(
-                MdBundleWriter.Input(
-                    book = book,
-                    chapters = chapters,
-                    assets = assetDao.list(bookId),
-                    sourceRoot = sourceRoot,
-                    cover = cover,
-                    isSettingsBackup = isSettingsBackup,
-                ),
-                temporary,
-            )
+            writeBundle(book, chapters, sourceRoot, temporary, isSettingsBackup)
             if (target.exists() && !target.delete()) {
                 return@withContext Result.Fail("the previous bundle could not be replaced")
             }

@@ -1163,6 +1163,15 @@ class AppContainer(
                 ),
                 gate = accountWriteGate,
             ),
+            markdownRepair = com.chmouel.liseur.data.liseursync.MdBundleFingerprintRepair(
+                md = mdDatabase,
+                library = database,
+                importer = mdImporter,
+                exporter = mdBundleExporter,
+                cacheDir = context.cacheDir,
+                http = liseurSyncHttp,
+                gate = accountWriteGate,
+            ),
             accountGate = accountWriteGate,
             translations = liseurSyncTranslations,
             evaluations = com.chmouel.liseur.data.liseursync.LiseurSyncEvaluations(

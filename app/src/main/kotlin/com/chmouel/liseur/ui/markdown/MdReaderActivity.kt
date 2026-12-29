@@ -53,6 +53,7 @@ import com.chmouel.liseur.data.markdown.MdBook
 import com.chmouel.liseur.data.markdown.MdDatabase
 import com.chmouel.liseur.data.markdown.MdLanguage
 import com.chmouel.liseur.data.markdown.MdNote
+import com.chmouel.liseur.data.markdown.MdPositionGuard
 import com.chmouel.liseur.data.markdown.MdProgress
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdReadingState
@@ -297,7 +298,8 @@ class MdReaderActivity : ComponentActivity() {
         var bookProgress by remember { mutableStateOf(0.0) }
         var jumpAnchor by remember { mutableStateOf<String?>(null) }
         var resumeChapterFraction by remember { mutableStateOf<Double?>(null) }
-        var awaitingRemoteRestore by remember { mutableStateOf(false) }
+        val positionGuard = remember(bookId) { MdPositionGuard() }
+        var pendingRestore by remember { mutableStateOf<MdProgress?>(null) }
         // The words that anchor sits on, when the mark knows them.
         var jumpRef by remember { mutableStateOf(MdAnchorRef()) }
         // Synced-in marks land only on their own anchor or quoted block.
@@ -429,14 +431,46 @@ class MdReaderActivity : ComponentActivity() {
                 val progress = db.progress().observe(bookId).firstOrNull()?.takeIf {
                     db.chapters().get(it.chapterId)?.bookId == bookId
                 }
+                positionGuard.opened(progress)
                 currentId = progress?.chapterId
                 jumpAnchor = progress?.anchor
                 jumpRef = progress?.anchorRef() ?: MdAnchorRef()
                 resumeChapterFraction = progress?.chapterFraction
-                awaitingRemoteRestore = progress?.origin == MdProgress.ORIGIN_REMOTE
                 session?.onReaderReady()
             }
             loaded = true
+        }
+        LaunchedEffect(bookId, loaded) {
+            if (!loaded) return@LaunchedEffect
+            db.progress().observe(bookId).collect { stored ->
+                if (stored == null) return@collect
+                if (stored.chapterId.let { id -> db.chapters().get(id)?.bookId } != bookId) return@collect
+                val shown = latestPosition
+                val alreadyHere = currentId == stored.chapterId && shown != null && when {
+                    stored.anchor != null -> shown.anchor == stored.anchor
+                    stored.chapterFraction != null -> shown.fraction == stored.chapterFraction
+                    else -> false
+                }
+                if (positionGuard.onStored(stored, alreadyHere)) pendingRestore = stored
+            }
+        }
+        LaunchedEffect(pendingRestore, chapters, loaded) {
+            val target = pendingRestore ?: return@LaunchedEffect
+            if (chapters.none { it.chapterId == target.chapterId }) return@LaunchedEffect
+            pendingRestore = null
+            val sameChapter = currentId == target.chapterId
+            currentId = target.chapterId
+            jumpAnchor = target.anchor
+            jumpRef = target.anchorRef()
+            resumeChapterFraction = target.chapterFraction
+            jumpToText = null
+            // Bumping the tick makes the screen jump even when the anchor value did not change.
+            jumpOccurrence += 1
+            jumpExact = false
+            selected = null
+            if (sameChapter && target.anchor == null) {
+                target.chapterFraction?.let { pageWeb?.scrollToFraction(it) }
+            }
         }
         if (!loaded) return
         if (book == null) {
@@ -559,7 +593,7 @@ class MdReaderActivity : ComponentActivity() {
             if (!fromVoice && listeningPlaying) followDetached = true
             currentId = id
             resumeChapterFraction = null
-            awaitingRemoteRestore = false
+            positionGuard.readerMoved()
             jumpAnchor = anchor ?: fragment.takeIf(String::isNotBlank)?.let { "h:$it" }
             jumpToText = text
             jumpOccurrence = occurrence
@@ -749,11 +783,12 @@ class MdReaderActivity : ComponentActivity() {
                     val index = chapters.indexOfFirst { it.chapterId == position.chapterId }
                     if (index >= 0) {
                         bookProgress = (index + position.fraction) / chapters.size
-                        if (awaitingRemoteRestore) {
-                            awaitingRemoteRestore = false
-                            session?.onPageTurned(bookProgress)
-                        } else {
-                            reading?.record(position.chapterId, position.anchor, bookProgress, position.fraction, position.ref)
+                        when (positionGuard.onReport(position.chapterId, position.anchor)) {
+                            MdPositionGuard.Report.SAME_PLACE, MdPositionGuard.Report.SETTLED_DEFAULT -> Unit
+                            MdPositionGuard.Report.SETTLED_RESTORED -> session?.onPageTurned(bookProgress)
+                            MdPositionGuard.Report.RECORD -> reading?.record(
+                                position.chapterId, position.anchor, bookProgress, position.fraction, position.ref,
+                            )
                         }
                     }
                 }

@@ -11,12 +11,15 @@ import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.BookFingerprintRow
 import com.chmouel.liseur.data.db.UploadRefusal
 import com.chmouel.liseur.data.library.openableUri
+import com.chmouel.liseur.data.liseursync.mdWorkBindings
+import com.chmouel.liseur.data.markdown.MdBook
 import com.chmouel.liseur.data.markdown.MdBundleExporter
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.domain.BookFingerprint
 import com.chmouel.liseur.domain.BookFingerprints
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -40,6 +43,7 @@ class BookUploadWorker(
         val book = bookDao.getByUrl(bookUrl) ?: return giveUp("unknown book $bookUrl")
         if (book.remoteUuid != null) return Result.success()
 
+        val accountEpoch = container.accountWriteGate.epoch()
         val server = container.remoteAccount.current() ?: return giveUp("no server")
         // Queued for one account, woken on another: WorkManager keeps a
         // job across a disconnect and a sign-in, and the folder id in
@@ -50,6 +54,14 @@ class BookUploadWorker(
         val expected = inputData.getString(BookUploadRepository.KEY_ACCOUNT_KEY)
         if (expected != null && expected != account) {
             return giveUp("$bookUrl was queued for another account")
+        }
+        // A Markdown book that already has a usable work binding is on the
+        // server; a re-export from this device would mint another work and
+        // leave the reading on the old one. Its own identity is the answer.
+        if (book.isMarkdownBook() &&
+            mdWorkBindings(bookDao, container.database.workIdentityDao(), account, book.url).isNotEmpty()
+        ) {
+            return Result.success()
         }
         val credentials = server.credentials ?: return giveUp("no credentials")
         val uploader = container.remoteRouter.uploaderFor(server.kind)
@@ -67,16 +79,24 @@ class BookUploadWorker(
                 UploadRefusal.FILE_UNREADABLE, null, null,
                 "no readable file for $bookUrl",
             )
+        if (book.isMarkdownBook() && snapshot.markdown != null) {
+            val known = container.database.workIdentityDao().fingerprint(book.url)?.sha256
+            if (!known.isNullOrBlank() && !known.equals(snapshot.fingerprint.sha256, ignoreCase = true)) {
+                snapshot.cleanup()
+                return giveUp("$bookUrl: the bundle digest no longer matches the recorded edition")
+            }
+        }
 
         // The account is checked again here rather than only at the top:
         // the request *is* the side effect, and everything above it —
         // listing folders, hashing tens of megabytes — takes long enough
         // for a reader to have disconnected in the middle of it.
-        if (container.remoteAccount.current()?.accountKey != account) {
-            return giveUp("$bookUrl: the account changed before it was sent")
-        }
-
         return try {
+            if (container.remoteAccount.current()?.accountKey != account ||
+                (snapshot.markdown != null && container.accountWriteGate.epoch() != accountEpoch)
+            ) {
+                return giveUp("$bookUrl: the account changed before it was sent")
+            }
             when (val result = uploader.upload(
                 baseUrl = server.baseUrl,
                 credentials = credentials,
@@ -94,7 +114,7 @@ class BookUploadWorker(
                 accountKey = account,
             )) {
                 is ServerUploadResult.Uploaded ->
-                    adopt(container, account, book, snapshot, uploader, result)
+                    adopt(container, account, book, snapshot, uploader, result, accountEpoch)
                 is ServerUploadResult.UploadedUnlinked -> record(
                     container, account, book,
                     UploadRefusal.UNLINKED, result.reason, snapshot,
@@ -218,6 +238,7 @@ class BookUploadWorker(
         snapshot: Snapshot,
         uploader: BookUploader,
         result: ServerUploadResult.Uploaded,
+        accountEpoch: Long,
     ): Result {
         // The bytes the server answered about. If the file underneath
         // has moved on since — a library folder is somebody else's to
@@ -239,7 +260,8 @@ class BookUploadWorker(
         // Looking and linking are one transaction: a pass landing
         // between the two would otherwise insert the row just after it
         // was looked for and leave the duplicate this is here to stop.
-        container.bookRemoval.together {
+        val markdown = snapshot.markdown
+        suspend fun link() = container.bookRemoval.together {
             // Everything below writes, so everything below is
             // conditional: an answer for an account the reader has left
             // must not delete its rows, link its books or turn its
@@ -250,9 +272,9 @@ class BookUploadWorker(
             // A watched-folder row has no local_uri and opens through its
             // folder, so the whole opened address has to match.
             val current = dao.getByUrl(book.url) ?: return@together
-            if (current.id != book.id || current.localUri != book.localUri ||
+            if (!current.sameGeneration(book) || current.localUri != book.localUri ||
                 current.openableUri() != book.openableUri() ||
-                current.fileModifiedAt != book.fileModifiedAt
+                current.remoteUuid != book.remoteUuid
             ) return@together
             val duplicates = dao.byRemoteUuids(listOf(result.remoteUuid))
                 .map { it.url }
@@ -276,10 +298,31 @@ class BookUploadWorker(
                 remoteUpdatedAt = System.currentTimeMillis(),
             )
             uploader.adopted(book.url, account, result, snapshot.fingerprint.sha256)
+            // FORK(gjianbo/liseur): the Markdown pass needs the digest of
+            // the accepted upload even though the shelf stub has no file.
+            if (markdown != null) {
+                container.database.workIdentityDao().upsert(
+                    BookFingerprintRow(
+                        bookUrl = book.url,
+                        sha256 = snapshot.fingerprint.sha256,
+                        partialMd5 = "",
+                        fileSize = snapshot.fingerprint.size,
+                        fileModifiedAt = current.fileModifiedAt,
+                        computedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
             // A book that went up is one this account has: whatever it
             // once refused about these bytes is spent.
             container.database.uploadRefusalDao().clear(book.url, account)
             linked = true
+        }
+        if (markdown == null) {
+            link()
+        } else {
+            container.accountWriteGate.writing(accountEpoch) {
+                container.mdImporter.withCurrentBook(markdown) { link() }
+            }
         }
         if (blocked) {
             return record(
@@ -289,6 +332,7 @@ class BookUploadWorker(
             )
         }
         if (!linked) return giveUp("${book.url}: nothing left to link it to")
+        if (markdown != null) container.requestBookSync(book.url)
         container.remoteCatalog.refreshDetached()
         return Result.success()
     }
@@ -353,28 +397,35 @@ class BookUploadWorker(
     /**
      * The bundle a Markdown book is sent as.
      *
-     * Not temporary: the file lives beside the book's other exported state, so
-     * a retry after a lost response sends the same bytes and the server's
-     * digest answers with the book the first attempt made. The fingerprint is
-     * the archive's digest with no KOReader half — a bundle is never named by
-     * one, and the server is told the same thing.
+     * Each request owns its archive while it is in flight. A retry regenerates
+     * the same bytes from the same committed edition.
      */
     private suspend fun markdownSnapshot(book: Book): Snapshot? {
         val bookId = book.url.removePrefix(MdShelfBridge.URL_PREFIX)
-        return when (val exported = applicationContext.container.mdBundleExporter.export(bookId)) {
-            is MdBundleExporter.Result.Ok -> Snapshot(
-                exported.output.file,
-                BookFingerprint(
-                    sha256 = exported.output.sha256,
-                    partialMd5 = "",
-                    size = exported.output.bytes,
-                ),
-                temporary = false,
-            )
-            is MdBundleExporter.Result.Fail -> {
-                Log.w(TAG, "could not export ${book.url}: ${exported.reason}")
-                null
+        val container = applicationContext.container
+        val markdown = container.mdDatabase.books().get(bookId) ?: return null
+        val spool = try {
+            File.createTempFile("markdown-upload", ".zip", applicationContext.cacheDir)
+        } catch (error: IOException) {
+            Log.w(TAG, "could not prepare the Markdown upload", error)
+            return null
+        }
+        var ready = false
+        try {
+            return when (val exported = container.mdBundleExporter.writeUploadSnapshot(markdown, spool)) {
+                is MdBundleExporter.Result.Ok -> Snapshot(
+                    exported.output.file,
+                    BookFingerprint(exported.output.sha256, "", exported.output.bytes),
+                    temporary = true,
+                    markdown = markdown,
+                ).also { ready = true }
+                is MdBundleExporter.Result.Fail -> {
+                    Log.w(TAG, "could not export ${book.url}: ${exported.reason}")
+                    null
+                }
             }
+        } finally {
+            if (!ready) spool.delete()
         }
     }
 
@@ -385,6 +436,7 @@ class BookUploadWorker(
         val file: File,
         val fingerprint: BookFingerprint,
         private val temporary: Boolean,
+        val markdown: MdBook? = null,
     ) {
         /**
          * Whether the book's source still holds these bytes.
@@ -398,6 +450,10 @@ class BookUploadWorker(
         suspend fun stillDescribes(
             book: Book,
         ): Boolean = withContext(Dispatchers.IO) {
+            if (markdown != null) {
+                return@withContext file.isFile && file.length() == fingerprint.size &&
+                    applicationContext.container.mdDatabase.books().get(markdown.bookId) == markdown
+            }
             if (!temporary) return@withContext file.isFile && file.length() == fingerprint.size
             val source = book.openableUri()?.toUri() ?: return@withContext false
             runCatching {

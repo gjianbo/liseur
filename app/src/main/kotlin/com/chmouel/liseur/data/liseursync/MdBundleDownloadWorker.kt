@@ -12,6 +12,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.chmouel.liseur.container
+import com.chmouel.liseur.data.db.BookDao
 import com.chmouel.liseur.data.markdown.MdImporter
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import java.io.File
@@ -62,6 +63,7 @@ class MdBundleDownloadWorker(
                         container.mdImporter.importBundle(fetched.file, sha256).also { result ->
                             if (result is MdImporter.Result.Ok) {
                                 rememberDigest(container, result.bookId, result.bundleSha256)
+                                linkDownloadedBundle(container.database.bookDao(), result.bookId, bookId)
                                 container.requestBookSync(MdShelfBridge.urlFor(result.bookId))
                             }
                         }
@@ -178,4 +180,28 @@ class MdBundleDownloadWorker(
             )
         }
     }
+}
+
+/**
+ * Gives a freshly imported Markdown shelf row the server's own name for it.
+ *
+ * A bundle fetched from the server is not a book that lives only on this
+ * device. Without the link the library would offer it back for upload —
+ * and a re-export has a different zip digest, so that upload would make
+ * a second catalog book and a work with none of the reading in it.
+ */
+internal suspend fun linkDownloadedBundle(bookDao: BookDao, localBookId: String, remoteBookId: String) {
+    val url = MdShelfBridge.urlFor(localBookId)
+    val current = bookDao.getByUrl(url) ?: return
+    if (current.remoteUuid != null && current.remoteUuid != remoteBookId) {
+        Log.w("MdBundleDownload", "not linking $url: already linked to ${current.remoteUuid}")
+        return
+    }
+    bookDao.linkToRemote(
+        url = url,
+        remoteUuid = remoteBookId,
+        downloadHref = "/v1/books/$remoteBookId/download",
+        coverUrl = null,
+        remoteUpdatedAt = System.currentTimeMillis(),
+    )
 }

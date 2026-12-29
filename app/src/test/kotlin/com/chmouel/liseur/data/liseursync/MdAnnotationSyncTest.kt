@@ -2,9 +2,16 @@ package com.chmouel.liseur.data.liseursync
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.chmouel.liseur.data.db.WorkAlias
+import com.chmouel.liseur.data.markdown.MdBundle
+import com.chmouel.liseur.data.markdown.MdBundleExporter
+import com.chmouel.liseur.data.markdown.MdImporter
 import com.chmouel.liseur.data.markdown.MdAnnotationSync as SyncRow
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdWireId
+import com.chmouel.liseur.data.remote.AccountWriteGate
+import com.chmouel.liseur.data.remote.RemoteCredentials
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import org.json.JSONObject
@@ -42,6 +49,26 @@ class MdAnnotationSyncTest {
     @After
     fun close() {
         h.close()
+    }
+
+    @Test
+    fun `a work alias naming another edition is not a binding`() = runBlocking {
+        h.library.workIdentityDao().upsert(
+            WorkAlias(
+                bookUrl = MdShelfBridge.urlFor(h.bookId),
+                peerId = h.account,
+                workId = h.work,
+                confidence = WorkAlias.HIGH,
+                editionSha = "another-edition",
+                resolvedAt = 1,
+            ),
+        )
+
+        val bindings = mdWorkBindings(
+            h.library.bookDao(), h.library.workIdentityDao(), h.account, null,
+        )
+
+        assertTrue(bindings.isEmpty())
     }
 
     private fun itemOf(note: com.chmouel.liseur.data.markdown.MdNote, baseRev: Long = 0) =
@@ -650,5 +677,85 @@ class MdAnnotationSyncTest {
             h.library.workIdentityDao().alias(MdShelfBridge.urlFor("b1"), h.account),
         )
         assertEquals("all marks stay local", 6, h.md.notes().list("b1").size)
+    }
+
+    @Test
+    fun `an old upload repaired for sync pushes its marks once under the original work`() = runBlocking {
+        h.seedCursor()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(context.cacheDir, "repair-annotation-${System.nanoTime()}").apply { mkdirs() }
+        val src = File(root, "src").apply { mkdirs() }
+        File(src, "SUMMARY.md").writeText("- [One](chapters/01.md)\n- [Two](chapters/02.md)\n")
+        File(src, "chapters").mkdirs()
+        File(src, "chapters/01.md").writeText("# One\n\nOne body.\n")
+        File(src, "chapters/02.md").writeText("# Two\n\nTwo body.\n")
+        val old = h.md.books().get("b1")!!.copy(rootPath = root.absolutePath, sourceFingerprint = "fp-old")
+        h.md.books().upsert(old)
+        val exporter = MdBundleExporter(
+            File(root, "bundles").apply { mkdirs() }, h.md.books(), h.md.chapters(), h.md.assets(),
+        )
+        val probe = File(root, "probe.zip")
+        val snapshot = exporter.writeUploadSnapshot(old, probe) as MdBundleExporter.Result.Ok
+        val digest = snapshot.output.sha256
+        val shelfUrl = MdShelfBridge.urlFor("b1")
+
+        // The old upload has a catalog link and a work binding, but no digest yet.
+        h.library.workIdentityDao().forgetFingerprints(listOf(shelfUrl))
+        h.library.workIdentityDao().upsert(
+            WorkAlias(
+                bookUrl = shelfUrl,
+                peerId = h.account,
+                workId = h.work,
+                confidence = WorkAlias.HIGH,
+                editionSha = digest,
+                resolvedAt = 1,
+            ),
+        )
+        h.library.bookDao().upsert(
+            h.library.bookDao().getByUrl(shelfUrl)!!.copy(remoteUuid = "catalog-1"),
+        )
+        h.queue.addLast(
+            h.json(
+                JSONObject()
+                    .put("book_id", "catalog-1")
+                    .put("status", "active")
+                    .put("media_type", MdBundle.MEDIA_TYPE)
+                    .put("sha256", digest)
+                    .put("size_bytes", snapshot.output.bytes)
+                    .toString(),
+            ),
+        )
+        val gate = AccountWriteGate()
+        val failure = MdBundleFingerprintRepair(
+            md = h.md,
+            library = h.library,
+            importer = MdImporter(context, h.library.bookDao(), h.md),
+            exporter = exporter,
+            cacheDir = File(root, "cache").apply { mkdirs() },
+            http = LiseurSyncHttp(),
+            gate = gate,
+        ).repair(h.baseUrl(), RemoteCredentials.Anonymous, h.account, null, gate.epoch())
+        assertNull(failure)
+        assertEquals(digest, h.library.workIdentityDao().fingerprint(shelfUrl)!!.sha256)
+
+        h.repo().saveHighlight("b1", "c1", "One", "the passage", "YELLOW", "r:1:2")
+        h.pushResponder = h.autoApplied(rev = 1)
+        val first = h.sync()
+        assertEquals(1, first.pushed)
+        val bodies = h.pushBodies()
+        assertEquals(1, bodies.size)
+        val pushed = JSONObject(bodies.single()).getJSONArray("annotations").getJSONObject(0)
+        assertEquals(h.work, pushed.getString("work_id"))
+        assertEquals(digest, pushed.getString("edition_sha"))
+        assertEquals("chapters/01.md", pushed.getJSONObject("locator").getString("path"))
+        assertEquals("r:1:2", pushed.getJSONObject("locator").getString("anchor"))
+        val row = h.md.annotationSync().syncFor(h.account).single()
+        assertEquals(h.work, row.workId)
+        assertEquals("b1", row.bookId)
+
+        h.sync()
+        assertEquals("the mark is pushed only once", 1, h.pushBodies().size)
+        assertEquals("the mark is not duplicated locally", 1, h.md.notes().list("b1").size)
+        assertEquals(h.work, h.library.workIdentityDao().alias(shelfUrl, h.account)!!.workId)
     }
 }

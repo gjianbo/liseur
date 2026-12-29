@@ -108,6 +108,11 @@ class LiseurSyncPositionSync(
      */
     private val markdown: MdSyncRunner? = null,
     /**
+     * Restores the stored bundle digest of older uploaded Markdown books
+     * before [markdown] runs, so both Markdown passes can bind them.
+     */
+    private val markdownRepair: MdBundleFingerprintRepair? = null,
+    /**
      * The sentence translation pass (ADR-0052), folded in for the same
      * reason the annotation pass is. Null in tests that are only about
      * positions and marks.
@@ -966,17 +971,39 @@ class LiseurSyncPositionSync(
         if (canSyncExtras()) {
             try {
                 moreMarkdown = timedStage("markdown") {
-                    // FORK(gjianbo/liseur): the Markdown pass returns a small
-                    // report; `.more` schedules the next run and the counts
-                    // say how many positions this copy had to skip.
-                    val pass = markdown?.sync(
+                    // FORK(gjianbo/liseur): older uploads get their bundle
+                    // digest back first, so this same run binds and sends
+                    // their positions and annotations. A transient failure
+                    // stays owed and makes the run retry.
+                    val repairFailure = markdownRepair?.repair(
                         baseUrl = account.baseUrl,
                         credentials = account.credentials,
-                        accountKey = account.peerId,
-                        serverDeviceId = account.deviceId,
+                        account = account.peerId,
                         onlyBookUrl = book,
                         epoch = markdownEpoch,
                     )
+                    if (repairFailure is MdBundleLocalFailure) {
+                        // A local re-export that failed is owed another try,
+                        // not proof the server is unreachable for every stage.
+                        trouble.refused(SyncFailure.Malformed)
+                    } else if (repairFailure != null) {
+                        trouble.failed(repairFailure, reasonFor(repairFailure))
+                    }
+                    // FORK(gjianbo/liseur): the Markdown pass returns a small
+                    // report; `.more` schedules the next run and the counts
+                    // say how many positions this copy had to skip.
+                    val pass = if (trouble.unreachable == null) {
+                        markdown?.sync(
+                            baseUrl = account.baseUrl,
+                            credentials = account.credentials,
+                            accountKey = account.peerId,
+                            serverDeviceId = account.deviceId,
+                            onlyBookUrl = book,
+                            epoch = markdownEpoch,
+                        )
+                    } else {
+                        null
+                    }
                     pass?.annotationFailure?.let { trouble.failed(it, reasonFor(it)) }
                     pass?.positionFailure?.let { trouble.failed(it, reasonFor(it)) }
                     pass?.more == true
@@ -1341,6 +1368,27 @@ class LiseurSyncPositionSync(
         for (candidate in ordered) {
             if (trouble.unreachable != null) break
             val cached = known[candidate.url]
+            if (cached != null && cached.usable && works.conflicts(cached, candidate)) {
+                // The cached name belongs to another edition. Let resolve()
+                // drop it and ask again on the local fingerprint instead of
+                // treating this book as already named.
+                if (afford(candidate)) {
+                    when (
+                        val resolved = works.resolve(
+                            candidate, account.peerId, account.baseUrl, account.credentials,
+                        )
+                    ) {
+                        is WorkResolution.Named -> {
+                            out += candidate to resolved.alias
+                            fresh++
+                            owed += candidate to resolved.alias
+                        }
+                        is WorkResolution.NeedsConfirming, is WorkResolution.Ambiguous -> Unit
+                        is WorkResolution.Unresolved -> note(resolved.cause)
+                    }
+                }
+                continue
+            }
             if (cached != null && cached.usable) {
                 var alias = cached
                 // A name that predates the catalog-id identifier owes

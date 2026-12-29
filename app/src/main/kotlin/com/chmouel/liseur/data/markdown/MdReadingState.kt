@@ -56,6 +56,13 @@ internal class MdReadingState(
         // down with it. A position for a book that is gone has nowhere to go.
         if (md.books().get(bookId) == null) return
         try {
+            val current = md.progress().get(bookId)
+            // A report at the remote place already stored is not a page turn.
+            if (current != null && current.origin == MdProgress.ORIGIN_REMOTE &&
+                current.chapterId == event.chapter && event.anchor != null && current.anchor == event.anchor
+            ) {
+                return
+            }
             md.progress().upsert(
                 MdProgress(
                     bookId, event.chapter, event.anchor, event.at,

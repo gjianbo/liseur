@@ -176,6 +176,12 @@ class MdImporter(
             ?.forEach(File::deleteRecursively)
     }
 
+    /** Holds the imported content in place while a verified publication is linked on the shelf. */
+    internal suspend fun <T> withCurrentBook(book: MdBook, block: suspend () -> T): T? =
+        importLock.withLock {
+            if (db.books().get(book.bookId) == book) block() else null
+        }
+
     /**
      * Re-keys books imported while chapter paths were measured against a
      * non-canonical root.

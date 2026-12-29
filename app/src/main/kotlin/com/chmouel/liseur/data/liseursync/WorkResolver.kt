@@ -195,6 +195,14 @@ class WorkResolver(
         credentials: RemoteCredentials,
     ): WorkResolution {
         val existing = dao.alias(book.url, peerId)
+        val mismatch = existing?.takeIf { conflicts(it, book) }
+        if (mismatch != null) {
+            // A name tied to another edition is not evidence about this one.
+            // Drop it and let the local fingerprint answer instead of the
+            // catalog id it was matched with.
+            dao.deleteAliasIfStale(book.url, peerId, mismatch.workId)
+            return resolveByIdentifiers(book, null, peerId, baseUrl, credentials)
+        }
         existing?.let {
             when {
                 // A usable name that never told the server which catalog
@@ -232,6 +240,11 @@ class WorkResolver(
         timeoutMillis: Long? = null,
     ): WorkResolution {
         val existing = dao.alias(book.url, peerId)
+        val mismatch = existing?.takeIf { conflicts(it, book) }
+        if (mismatch != null) {
+            dao.deleteAliasIfStale(book.url, peerId, mismatch.workId)
+            return resolveByIdentifiers(book, null, peerId, baseUrl, credentials)
+        }
         existing?.let {
             when {
                 it.usable -> return WorkResolution.Named(it)
@@ -239,6 +252,16 @@ class WorkResolver(
             }
         }
         return resolveCatalog(book, catalogBookId, existing, peerId, baseUrl, credentials, timeoutMillis)
+    }
+
+    /** Whether [alias] was named for different bytes than this device's copy. */
+    internal suspend fun conflicts(alias: WorkAlias, book: Book): Boolean {
+        // Only a Markdown book's edition digest comes from the catalog and
+        // is comparable this way; an EPUB's edition is settled by its file.
+        if (!book.isMarkdownBook()) return false
+        val edition = alias.editionSha?.takeIf { it.isNotBlank() } ?: return false
+        val local = fingerprints.of(book)?.sha256?.takeIf { it.isNotBlank() } ?: return false
+        return !edition.equals(local, ignoreCase = true)
     }
 
     /**
