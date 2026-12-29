@@ -3,6 +3,7 @@ package com.chmouel.liseur.ui.markdown
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.graphics.Rect
 import android.view.ActionMode
 import android.view.Menu
@@ -68,6 +69,61 @@ internal fun mdRangesJson(marks: List<MdVisualMark>): String = JSONArray().apply
         put(entry)
     }
 }.toString().replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+/** The yellow highlight rule, with literal colours old WebViews can paint. */
+internal fun mdHighlightCss(theme: ReaderTheme): String {
+    val p = mdPalette(theme)
+    return "::highlight(md-yellow) { background-color:${p.markBackground}; color:${p.markForeground}; }"
+}
+
+private data class MdPalette(
+    val background: String,
+    val foreground: String,
+    val surface: String,
+    val border: String,
+    val link: String,
+    val markBackground: String,
+    val markForeground: String,
+    val dark: Boolean,
+)
+
+private fun mdPalette(theme: ReaderTheme): MdPalette {
+    val dark = theme.isDarkPage
+    return MdPalette(
+        background = cssHex(theme.background),
+        foreground = cssHex(theme.foreground),
+        surface = if (dark) cssHex(theme.background, lighten = 0.10f, towardWhite = true)
+                  else cssHex(theme.background, darken = 0.05f),
+        border = cssHex(theme.foreground, lighten = 0.75f, towardWhite = !dark),
+        link = if (dark) "#8ab4f8" else "#4a90d9",
+        markBackground = if (dark) "#7a5c1e" else "#ffe08a",
+        markForeground = if (dark) "#f2e6c8" else cssHex(theme.foreground),
+        dark = dark,
+    )
+}
+
+private fun cssHex(
+    color: Color,
+    lighten: Float = 0f,
+    darken: Float = 0f,
+    towardWhite: Boolean = false,
+): String {
+    var r = (color.red * 255).toInt().coerceIn(0, 255)
+    var g = (color.green * 255).toInt().coerceIn(0, 255)
+    var b = (color.blue * 255).toInt().coerceIn(0, 255)
+    if (lighten > 0f) {
+        val t = if (towardWhite) 255 else 0
+        r = (r + (t - r) * lighten).toInt().coerceIn(0, 255)
+        g = (g + (t - g) * lighten).toInt().coerceIn(0, 255)
+        b = (b + (t - b) * lighten).toInt().coerceIn(0, 255)
+    }
+    if (darken > 0f) {
+        r = (r * (1 - darken)).toInt().coerceIn(0, 255)
+        g = (g * (1 - darken)).toInt().coerceIn(0, 255)
+        b = (b * (1 - darken)).toInt().coerceIn(0, 255)
+    }
+    return "#%02x%02x%02x".format(r, g, b)
+}
 
 internal class MdWebView(
     private val context: Context,
@@ -269,7 +325,7 @@ internal class MdWebView(
         val css = buildCss(typography, theme, imageDim)
         // The WebView is painted the page colour before the document lands, or a
         // dark page flashes white on the way in.
-        view.setBackgroundColor(android.graphics.Color.parseColor(palette(theme).background))
+        view.setBackgroundColor(AndroidColor.parseColor(mdPalette(theme).background))
         val page = buildString {
             append("<!doctype html><html><head><meta charset=\"utf-8\">")
             append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
@@ -281,7 +337,9 @@ internal class MdWebView(
             for (script in rendererFiles.filter { it.endsWith(".js") }) {
                 append("<script nonce=\"$nonce\" src=\"/renderer/$script\"></script>")
             }
-            append("<style>").append(css).append("</style></head><body><main id=\"md-content\">")
+            append("<style>").append(css).append("</style>")
+            append("<style id=\"md-mark-rule\">").append(mdHighlightCss(theme)).append("</style>")
+            append("</head><body><main id=\"md-content\">")
             append(sanitizedHtml)
             append("</main>")
             append("<script nonce=\"$nonce\">")
@@ -507,14 +565,13 @@ internal class MdWebView(
     /**
      * Repaints the page in [theme], without reloading it.
      *
-     * Every colour the theme decides is a custom property, for the same reason
-     * the type is: a chapter is a single page, so reloading to change the paper
-     * put the reader back at its top. Picking a dark page at midnight should not
-     * cost the reader their place.
+     * The page colours are custom properties and the yellow highlight rule is
+     * rewritten alongside them: a chapter is a single page, so reloading to
+     * change the paper put the reader back at its top.
      */
     fun applyTheme(theme: ReaderTheme) {
-        val p = palette(theme)
-        view.setBackgroundColor(android.graphics.Color.parseColor(p.background))
+        val p = mdPalette(theme)
+        view.setBackgroundColor(AndroidColor.parseColor(p.background))
         val json = buildString {
             append("{")
             append("\"bg\":\"${p.background}\",")
@@ -524,6 +581,7 @@ internal class MdWebView(
             append("\"link\":\"${p.link}\",")
             append("\"markBg\":\"${p.markBackground}\",")
             append("\"markFg\":\"${p.markForeground}\",")
+            append("\"markRule\":\"${mdHighlightCss(theme)}\",")
             append("\"dark\":${p.dark}")
             append("}")
         }
@@ -549,44 +607,12 @@ internal class MdWebView(
         else "brightness(${"%.2f".format(java.util.Locale.ROOT, clamped)})"
     }
 
-    /** The colours one theme puts on the page. */
-    private data class MdPalette(
-        val background: String,
-        val foreground: String,
-        val surface: String,
-        val border: String,
-        val link: String,
-        val markBackground: String,
-        val markForeground: String,
-        val dark: Boolean,
-    )
-
-    private fun palette(theme: ReaderTheme): MdPalette {
-        val dark = theme.isDarkPage
-        return MdPalette(
-            background = cssHex(theme.background),
-            foreground = cssHex(theme.foreground),
-            // Secondary surfaces: dark themes blend paper toward white (lighter
-            // chips), light themes blend it toward black (darker chips).
-            surface = if (dark) cssHex(theme.background, lighten = 0.10f, towardWhite = true)
-                      else cssHex(theme.background, darken = 0.05f),
-            // Borders blend ink toward paper so every preset stays coherent.
-            border = cssHex(theme.foreground, lighten = 0.75f, towardWhite = !dark),
-            link = if (dark) "#8ab4f8" else "#4a90d9",
-            // Highlight must stay legible on the paper: a warm yellow on light
-            // themes, a muted amber on dark ones (a bright #ffe08a glares there).
-            markBackground = if (dark) "#7a5c1e" else "#ffe08a",
-            markForeground = if (dark) "#f2e6c8" else "inherit",
-            dark = dark,
-        )
-    }
-
     /** The CSS `font-family` value for the face the reader chose. */
     private fun fontFamilyCss(t: MdTypography): String =
         t.fontFamily?.let { "\"$it\", -webkit-system-font, sans-serif" } ?: "-webkit-system-font, sans-serif"
 
     private fun buildCss(t: MdTypography, theme: ReaderTheme, imageDim: Float = 1f): String {
-        val p = palette(theme)
+        val p = mdPalette(theme)
         val faces = t.fontFaces.joinToString("\n") { face ->
             "@font-face { font-family: '${face.family}'; src: url('${face.url}'); " +
                 "font-style: ${if (face.italic) "italic" else "normal"}; " +
@@ -654,7 +680,6 @@ internal class MdWebView(
         table { border-collapse: collapse; width:100%; margin:1em 0; }
         th,td { border:1px solid var(--md-border); padding:6px 8px; }
         .math-block { display:block; overflow-x:auto; }
-        ::highlight(md-yellow) { background-color:var(--md-mark-bg); color:var(--md-mark-fg); }
         ::highlight(md-green) { background-color:#bde8ad; color:#182111; }
         ::highlight(md-blue) { background-color:#b6dbf9; color:#142539; }
         ::highlight(md-pink) { background-color:#ffc9e3; color:#3e122f; }
@@ -675,30 +700,6 @@ internal class MdWebView(
             padding:1px 0; border-radius:2px;
         }
         """.trimIndent()
-    }
-
-    /** Compose Color -> "#RRGGBB", optionally blended toward white/black. */
-    private fun cssHex(
-        color: Color,
-        lighten: Float = 0f,
-        darken: Float = 0f,
-        towardWhite: Boolean = false,
-    ): String {
-        var r = (color.red * 255).toInt().coerceIn(0, 255)
-        var g = (color.green * 255).toInt().coerceIn(0, 255)
-        var b = (color.blue * 255).toInt().coerceIn(0, 255)
-        if (lighten > 0f) {
-            val t = if (towardWhite) 255 else 0
-            r = (r + (t - r) * lighten).toInt().coerceIn(0, 255)
-            g = (g + (t - g) * lighten).toInt().coerceIn(0, 255)
-            b = (b + (t - b) * lighten).toInt().coerceIn(0, 255)
-        }
-        if (darken > 0f) {
-            r = (r * (1 - darken)).toInt().coerceIn(0, 255)
-            g = (g * (1 - darken)).toInt().coerceIn(0, 255)
-            b = (b * (1 - darken)).toInt().coerceIn(0, 255)
-        }
-        return "#%02x%02x%02x".format(r, g, b)
     }
 
     companion object {
@@ -921,11 +922,12 @@ internal class MdWebView(
         /**
          * Repaints the page in another theme without touching its content.
          *
-         * The colours are custom properties for the same reason the type is, and
-         * the scroll offset is held across the repaint so a reader who picks a
-         * dark page at midnight keeps the paragraph they were on. `color-scheme`
-         * travels with them, or the form controls and scrollbars inside a chapter
-         * would stay on the old side of the divide.
+         * The page colours are custom properties; the yellow highlight rule is
+         * literal so older WebViews paint it. The scroll offset is held across
+         * the repaint so a reader who picks a dark page at midnight keeps the
+         * paragraph they were on. `color-scheme` travels with them, or the form
+         * controls and scrollbars inside a chapter would stay on the old side
+         * of the divide.
          */
         private const val THEME_JS = """
             <script>
@@ -939,6 +941,8 @@ internal class MdWebView(
                     s.setProperty('--md-link', t.link);
                     s.setProperty('--md-mark-bg', t.markBg);
                     s.setProperty('--md-mark-fg', t.markFg);
+                    var mark = document.getElementById('md-mark-rule');
+                    if (mark && t.markRule) mark.textContent = t.markRule;
                     s.colorScheme = t.dark ? 'dark' : 'light';
                     var hl = document.getElementById('md-hl-theme');
                     if (hl) hl.href = '/renderer/highlight-' + (t.dark ? 'dark' : 'light') + '.min.css';
