@@ -42,7 +42,13 @@ class MdMarkExactnessTest {
     }
 
     /** Runs the real page `rangeFor` with stubs and reports which range it chose. */
-    private fun runRangeFor(anchorText: String?, quote: Boolean, nearby: Boolean, exact: Boolean?): String {
+    private fun runRangeFor(
+        anchorText: String?,
+        quote: Boolean,
+        nearby: Boolean,
+        exact: Boolean?,
+        highlight: String = "wanted",
+    ): String {
         val rangeExpr = anchorText?.let {
             "{ name: 'anchor', toString: function () { return ${JSONObject.quote(it)}; } }"
         } ?: "null"
@@ -54,12 +60,13 @@ class MdMarkExactnessTest {
             var quoteRange = ${if (quote) "quoteObj" else "null"};
             var nearbyRange = ${if (nearby) "nearbyObj" else "null"};
             var nearbyCalls = 0;
+            function squash(text) { return (text || '').replace(/\s+/g, ''); }
             function rangeAt(anchor) { return anchorRange; }
             function quoteAt(selector, before, highlight, after) { return quoteRange; }
             function nearby(text) { nearbyCalls++; return nearbyRange; }
             $rangeForSource
             var __result = rangeFor(
-                'r:10:20', 'body > p:nth-of-type(1)', 'before', 'wanted', 'after'$exactArg
+                'r:10:20', 'body > p:nth-of-type(1)', 'before', ${JSONObject.quote(highlight)}, 'after'$exactArg
             );
             [__result === null ? 'null' : __result.name, nearbyCalls].join(':');
         """.trimIndent()
@@ -87,6 +94,20 @@ class MdMarkExactnessTest {
     @Test
     fun `an exact mark lands on its anchor when it still reads the stored passage`() {
         assertEquals("anchor:0", runRangeFor("wanted", quote = false, nearby = true, exact = true))
+    }
+
+    @Test
+    fun `an anchor still matches when only the line breaks between blocks differ`() {
+        assertEquals(
+            "anchor:0",
+            runRangeFor(
+                "first line\nsecond line",
+                quote = false,
+                nearby = true,
+                exact = true,
+                highlight = "first line\n\nsecond line",
+            ),
+        )
     }
 
     @Test

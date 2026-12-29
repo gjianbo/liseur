@@ -1081,7 +1081,23 @@ internal class MdWebView(
                     }
                     return null;
                 }
-                function nearby(text) { return nearbyAt(text, 0); }
+                function squash(text) { return (text || '').replace(/\s+/g, ''); }
+                function nearby(text) {
+                    var needle = squash(text).toLocaleLowerCase();
+                    if (!needle) return null;
+                    var raw = '', nodes = textNodes();
+                    for (var node of nodes) raw += node.nodeValue;
+                    var haystack = [], index = [];
+                    for (var i = 0; i < raw.length; i++) {
+                        var ch = raw.charAt(i);
+                        if (/\s/.test(ch)) continue;
+                        haystack.push(ch.toLocaleLowerCase());
+                        index.push(i);
+                    }
+                    var at = haystack.join('').indexOf(needle);
+                    if (at < 0) return null;
+                    return rangeAt('r:' + index[at] + ':' + (index[at + needle.length - 1] + 1));
+                }
                 /*
                  * The nth time [text] appears in the chapter, 0 being the first.
                  *
@@ -1171,8 +1187,8 @@ internal class MdWebView(
                 function rangeFor(anchor, selector, before, highlight, after, exactOnly) {
                     var range = rangeAt(anchor);
                     if (range) {
-                        var seen = range.toString().trim();
-                        if (!highlight || seen === highlight.trim()) return range;
+                        var seen = squash(range.toString());
+                        if (!highlight || seen === squash(highlight)) return range;
                     }
                     if (selector && highlight) {
                         var quoted = quoteAt(selector, before, highlight, after);
