@@ -7864,18 +7864,39 @@ private fun KeepScreenOn(enabled: Boolean) {
     }
 }
 
-/** Tells [onFirstPageShown] once the navigator has laid out the first page. */
+/**
+ * Tells [onFirstPageShown] once the navigator has laid out the first page.
+ *
+ * Readium's `currentLocator` is not a readiness signal: it is non-null
+ * from the moment the navigator exists, initialised from the opening
+ * locator rather than from a page that has been drawn. Waiting on it
+ * raised the opening screen while the WebView was still empty — on a
+ * large book that is seconds of a blank page that looks frozen.
+ *
+ * Wait for the visible WebView to finish loading its document instead.
+ * A timeout fails open so a page that never loads back to the same
+ * place it was before this gate existed.
+ */
 @Composable
 private fun ReportFirstPageShown(navigator: EpubNavigatorFragment?, onFirstPageShown: () -> Unit) {
     LaunchedEffect(navigator) {
         val nav = navigator ?: return@LaunchedEffect
-        nav.currentLocator.filterNotNull().first()
-        // One more frame so the page has actually been drawn before the
-        // opening screen is taken away.
-        withFrameNanos { }
+        val shown = withTimeoutOrNull(FIRST_PAGE_READY_TIMEOUT_MS) {
+            while (true) {
+                val web = nav.publicationViewOrNull?.let(::visibleWebView)
+                if (web != null && web.progress >= 100 && web.contentHeight > 0) break
+                delay(FIRST_PAGE_READY_POLL_MS)
+            }
+            true
+        }
+        if (shown == true) withFrameNanos { }
         onFirstPageShown()
     }
 }
+
+/** How long the opening screen waits for the first page before letting go anyway. */
+private const val FIRST_PAGE_READY_TIMEOUT_MS = 8_000L
+private const val FIRST_PAGE_READY_POLL_MS = 50L
 
 /**
  * The screen a book opens onto, before there is a book.
