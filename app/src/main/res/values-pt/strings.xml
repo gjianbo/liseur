@@ -2767,4 +2767,9 @@
     <string name="md_sync_reason_waiting">Aguardando nova tentativa</string>
     <string name="md_sync_reason_relocate">Precisa ser reposicionado</string>
     <string name="md_sync_relocate_hint">A posição original mudou, precisa ser reconfirmada</string>
+    <string name="reader_loading_opening">Abrindo o livro…</string>
+    <string name="reader_loading_indexing">Preparando as páginas…</string>
+    <string name="reader_loading_first_page">Carregando a primeira página…</string>
+    <string name="reader_loading_large">Arquivo grande (%1$s). Isso pode demorar um pouco.</string>
+    <string name="upload_offer_large">Arquivos de 20 MB ou mais só são enviados depois que você confirmar.</string>
 </resources>

@@ -2882,4 +2882,9 @@
     <string name="md_sync_reason_waiting">Ожидание повторной попытки</string>
     <string name="md_sync_reason_relocate">Нужно новое расположение</string>
     <string name="md_sync_relocate_hint">Исходное положение изменилось, нужно подтвердить заново</string>
+    <string name="reader_loading_opening">Открываем книгу…</string>
+    <string name="reader_loading_indexing">Готовим страницы…</string>
+    <string name="reader_loading_first_page">Загружается первая страница…</string>
+    <string name="reader_loading_large">Большой файл (%1$s). Это может занять немного времени.</string>
+    <string name="upload_offer_large">Файлы от 20 МБ отправляются только после вашего подтверждения.</string>
 </resources>

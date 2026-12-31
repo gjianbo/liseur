@@ -67,5 +67,6 @@ class BooksToSendUpTest {
         source = null,
         addedAt = 0,
         lastOpenedAt = null,
+        sizeBytes = 1_000,
     )
 }

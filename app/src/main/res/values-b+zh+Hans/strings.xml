@@ -2606,4 +2606,9 @@
     <string name="md_sync_reason_waiting">等待重试</string>
     <string name="md_sync_reason_relocate">需重新定位</string>
     <string name="md_sync_relocate_hint">原文位置已变化，需重新确认</string>
+    <string name="reader_loading_opening">正在打开书籍…</string>
+    <string name="reader_loading_indexing">正在准备页面…</string>
+    <string name="reader_loading_first_page">正在加载第一页…</string>
+    <string name="reader_loading_large">大文件（%1$s），可能需要一会儿。</string>
+    <string name="upload_offer_large">20 MB 及以上的文件只会在你确认后发送。</string>
 </resources>

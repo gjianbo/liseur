@@ -118,6 +118,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -620,9 +621,11 @@ internal fun ReaderScreen(
     foldPosture: ReaderFoldPosture = ReaderFoldPosture.Flat,
     initialEditAnnotationId: String? = null,
     onInitialEditAnnotationHandled: () -> Unit = {},
+    onFirstPageShown: () -> Unit = {},
 ) {
     val builtNavigator = remember { mutableStateOf<EpubNavigatorFragment?>(null) }
     val navigator by rememberViewedFragment(builtNavigator, ::consumeInsetsForReadium)
+    ReportFirstPageShown(navigator, onFirstPageShown)
     val navigatorNow by rememberUpdatedState(navigator)
     val bookOrbitFallbackNow by rememberUpdatedState(bookOrbitFallback)
     val readingThemeNow by rememberUpdatedState(readingTheme)
@@ -7861,6 +7864,19 @@ private fun KeepScreenOn(enabled: Boolean) {
     }
 }
 
+/** Tells [onFirstPageShown] once the navigator has laid out the first page. */
+@Composable
+private fun ReportFirstPageShown(navigator: EpubNavigatorFragment?, onFirstPageShown: () -> Unit) {
+    LaunchedEffect(navigator) {
+        val nav = navigator ?: return@LaunchedEffect
+        nav.currentLocator.filterNotNull().first()
+        // One more frame so the page has actually been drawn before the
+        // opening screen is taken away.
+        withFrameNanos { }
+        onFirstPageShown()
+    }
+}
+
 /**
  * The screen a book opens onto, before there is a book.
  *
@@ -7870,14 +7886,49 @@ private fun KeepScreenOn(enabled: Boolean) {
  * `loadingAccentOn`.
  */
 @Composable
-fun ReaderLoadingScreen(accent: Color = ProgressIndicatorDefaults.circularColor) {
+fun ReaderLoadingScreen(
+    accent: Color = ProgressIndicatorDefaults.circularColor,
+    title: String? = null,
+    message: String? = null,
+    note: String? = null,
+) {
     Box(
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.Center,
     ) {
-        BusyIndicator(color = accent)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(horizontal = 32.dp),
+        ) {
+            BusyIndicator(color = accent)
+            if (!title.isNullOrBlank()) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (!message.isNullOrBlank()) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (!note.isNullOrBlank()) {
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
     }
 }
 

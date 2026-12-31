@@ -208,5 +208,6 @@ class UploadDestinationTest {
         source = null,
         addedAt = addedAt,
         lastOpenedAt = null,
+        sizeBytes = 1_000,
     )
 }

@@ -35,11 +35,17 @@ fun UploadBookOfferDialog(
     onSend: () -> Unit,
     onAlways: () -> Unit,
     onDismiss: () -> Unit,
+    large: Boolean = false,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.upload_offer_one_title, title)) },
-        text = { Text(stringResource(R.string.upload_offer_one_message)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.upload_offer_one_message))
+                if (large) Text(stringResource(R.string.upload_offer_large))
+            }
+        },
         confirmButton = {
             Column(
                 horizontalAlignment = Alignment.End,

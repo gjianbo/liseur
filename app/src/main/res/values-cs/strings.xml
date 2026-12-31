@@ -2914,4 +2914,9 @@
     <string name="md_sync_reason_waiting">Čeká na další pokus</string>
     <string name="md_sync_reason_relocate">Vyžaduje nové umístění</string>
     <string name="md_sync_relocate_hint">Původní umístění se změnilo, nutno znovu potvrdit</string>
+    <string name="reader_loading_opening">Otevírání knihy…</string>
+    <string name="reader_loading_indexing">Příprava stránek…</string>
+    <string name="reader_loading_first_page">Načítání první stránky…</string>
+    <string name="reader_loading_large">Velký soubor (%1$s). Může to chvíli trvat.</string>
+    <string name="upload_offer_large">Soubory od 20 MB se odešlou až po potvrzení.</string>
 </resources>

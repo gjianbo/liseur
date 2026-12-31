@@ -1420,6 +1420,7 @@ internal fun LibraryScreen(
                 onSend = onUploadPending,
                 onAlways = onUploadPendingAlways,
                 onDismiss = onDismissUploadPrompt,
+                large = state.pendingUploadsLarge,
             )
         } else {
             UploadOfferDialog(
@@ -1427,6 +1428,7 @@ internal fun LibraryScreen(
                 onConfirm = onUploadPending,
                 onAlways = onUploadPendingAlways,
                 onDismiss = onDismissUploadPrompt,
+                large = state.pendingUploadsLarge,
             )
         }
     }
@@ -1698,12 +1700,16 @@ internal fun UploadOfferDialog(
     onConfirm: () -> Unit,
     onAlways: () -> Unit,
     onDismiss: () -> Unit,
+    large: Boolean = false,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.upload_offer_title)) },
         text = {
-            Text(pluralStringResource(R.plurals.upload_offer_message, count, count))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(pluralStringResource(R.plurals.upload_offer_message, count, count))
+                if (large) Text(stringResource(R.string.upload_offer_large))
+            }
         },
         confirmButton = {
             Column(horizontalAlignment = Alignment.End) {

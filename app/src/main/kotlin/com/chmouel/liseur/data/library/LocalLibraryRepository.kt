@@ -1950,6 +1950,19 @@ internal suspend fun measuredFileSize(context: Context, uri: Uri): Long? = withC
 }
 
 /**
+ * The size of the local file a book would be uploaded from, in bytes.
+ *
+ * Not [Book.sizeBytes]: that column is a catalog's claim about a server
+ * file and is null for every local book. A null answer means this
+ * device could not measure the file, which the upload gate treats as
+ * unknown rather than small.
+ */
+internal suspend fun uploadFileSize(context: Context, book: Book): Long? {
+    val uri = book.openableUri()?.let(Uri::parse) ?: return null
+    return measuredFileSize(context, uri)
+}
+
+/**
  * Whether a file inside a book is named as its cover.
  *
  * The extension is dropped before comparing, so `cover.jpg`, `cover.png`

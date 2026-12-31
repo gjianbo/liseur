@@ -65,6 +65,7 @@ import com.chmouel.liseur.data.library.primaryEpubAuthors
 import com.chmouel.liseur.data.library.LocalLibraryRepository
 import com.chmouel.liseur.data.library.shareLatest
 import com.chmouel.liseur.data.library.ReadingSessionManager
+import com.chmouel.liseur.data.library.uploadFileSize
 import com.chmouel.liseur.data.settings.AppSettingsRepository
 import com.chmouel.liseur.data.settings.BrightnessSlot
 import com.chmouel.liseur.data.settings.DefinitionTarget
@@ -106,6 +107,7 @@ import com.chmouel.liseur.reader.annotations.HighlightTint
 import com.chmouel.liseur.reader.annotations.NoteText
 import com.chmouel.liseur.reader.annotations.locator
 import com.chmouel.liseur.ui.messageRes
+import com.chmouel.liseur.ui.library.UPLOAD_CONFIRM_BYTES
 import com.chmouel.liseur.reader.progress.BookPositions
 import com.chmouel.liseur.reader.progress.ExactLocatorAnchor
 import com.chmouel.liseur.reader.progress.BookChapter
@@ -120,6 +122,7 @@ import com.chmouel.liseur.reader.progress.ReadingSpeedEstimator
 import com.chmouel.liseur.reader.progress.ResourceAnchor
 import com.chmouel.liseur.reader.progress.StableBookProgress
 import com.chmouel.liseur.reader.progress.namesItsPage
+import com.chmouel.liseur.reader.progress.openingLocatorWithoutPositions
 import com.chmouel.liseur.reader.progress.samePage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -203,6 +206,8 @@ class ReaderViewModel(
     private val library: LocalLibraryRepository,
     private val prefsRepo: ReaderPreferencesRepository,
     private val readingPace: ReadingPaceRepository,
+    /** The size of the local file the book would be read from; null when it cannot be measured. */
+    private val localFileSize: suspend (Book) -> Long? = { it.sizeBytes },
     private val positionSync: PositionSyncCoordinator,
     private val appSettings: AppSettingsRepository,
     private val positionPublisher: ReadingPositionPublisher,
@@ -411,6 +416,31 @@ class ReaderViewModel(
     }
     private val _state = MutableStateFlow<UiState>(UiState.Loading)
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    /** What the reader is waiting on while the book is opening. */
+    enum class OpenStage {
+        /** Reading the file's container and manifest. */
+        OPENING,
+
+        /** Building the whole-book position index; only a book that needs it gets this. */
+        INDEXING,
+
+        /** The page is being laid out; the navigator has not reported its first locator yet. */
+        WAITING_FOR_PAGE,
+    }
+
+    private val _openStage = MutableStateFlow(OpenStage.OPENING)
+    val openStage: StateFlow<OpenStage> = _openStage.asStateFlow()
+
+    private val _firstPageShown = MutableStateFlow(false)
+
+    /** Whether the navigator has reported its first page for the book now in [UiState.Ready]. */
+    val firstPageShown: StateFlow<Boolean> = _firstPageShown.asStateFlow()
+
+    /** Called by the screen once the navigator has laid out the first page. */
+    fun markFirstPageShown() {
+        _firstPageShown.value = true
+    }
 
     private val _progress = MutableStateFlow<ReaderProgress?>(null)
 
@@ -1512,6 +1542,7 @@ class ReaderViewModel(
 
     private fun open() {
         viewModelScope.launch {
+            _openStage.value = OpenStage.OPENING
             if (!positionPublisher.flush(bookId)) {
                 _bookSync.value = BookSync.Note(R.string.reader_open_position_not_saved)
             }
@@ -1646,8 +1677,31 @@ class ReaderViewModel(
                 bookPace = stored?.readingPace
                     ?: ReadingPace.Unknown,
             )
-            val positions = positionsFor(publication)
-            repairBookmarkPages(positions)
+            // A book read before can say where it was without the index:
+            // only a book whose saved place is a bare whole-book percentage
+            // has to wait for it. Building it reads every chapter's size,
+            // which is the slow part on a large file.
+            val cheapTarget = stored?.let { progress ->
+                val saved = runCatching { Locator.fromJSON(JSONObject(progress.locatorJson)) }.getOrNull()
+                openingLocatorWithoutPositions(saved, progress.totalProgression, readingOrderPaths())
+                    ?.let(::prepareLocator)
+            }
+            val largeBook = bookDao.getByUrl(bookId)?.let { localFileSize(it) }
+                ?.let { it >= UPLOAD_CONFIRM_BYTES } == true
+            // Defer only a plain reading open: BookOrbit, a quote target,
+            // listen-from-here and an automatic sync landing all read the
+            // position index while they decide where to start.
+            val positions: BookPositions? =
+                if (
+                    largeBook && openedBookOrbit == null && openAt == null && listening == null &&
+                    pulledAutomatically == null && (stored == null || cheapTarget != null)
+                ) {
+                    bookHandle?.positionsOrNull ?: bookPositions
+                } else {
+                    _openStage.value = OpenStage.INDEXING
+                    positionsFor(publication)
+                }
+            if (positions != null) repairBookmarkPages(positions)
             this@ReaderViewModel.publication = publication
             if (pulledAutomatically != null) {
                 val localLocator = beforeSync?.locatorJson
@@ -1671,11 +1725,11 @@ class ReaderViewModel(
                     saved = saved,
                     totalProgression = progress?.totalProgression,
                     readingOrder = readingOrderPaths(),
-                    byProgression = positions::locatorAtOrBeforeProgression,
+                    byProgression = { positions?.locatorAtOrBeforeProgression(it) },
                 )?.let(::prepareLocator)
             }
             val localTarget = localTargetFor(stored)
-            val safeFallback = localTarget ?: positions.locatorAtOrBeforeProgression(0.0)
+            val safeFallback = localTarget ?: positions?.locatorAtOrBeforeProgression(0.0)
             val freshBook = BookOrbitIncomingAnchor.mayOfferOnOpen(
                 stored?.locatorJson, stored?.totalProgression,
             )
@@ -1758,7 +1812,7 @@ class ReaderViewModel(
             // the reader moves on from it.
             val approximateTarget = approximate
                 ?.takeIf { stillCurrent && incoming == null && choicePreview == null }
-                ?.let { positions.locatorAtOrBeforeProgression(it.progression) }
+                ?.let { positions?.locatorAtOrBeforeProgression(it.progression) }
                 ?.let(::prepareLocator)
             approximateOpening = approximate?.takeIf { approximateTarget != null }
             approximateOpeningSettlementPending = false
@@ -1790,7 +1844,7 @@ class ReaderViewModel(
                             saved = asked,
                             totalProgression = null,
                             readingOrder = chapters,
-                            byProgression = positions::locatorAtOrBeforeProgression,
+                            byProgression = { positions?.locatorAtOrBeforeProgression(it) },
                         )
                 }?.let(::prepareLocator)
             // Where Return goes. A book marked read before it was ever
@@ -1854,6 +1908,22 @@ class ReaderViewModel(
                 bookOrbitFallback = safeFallback.takeIf { lookTarget == null && incoming != null && stillCurrent },
                 bookOrbitChoicePending = bookOrbitOpening.choice?.second != null,
             )
+            _openStage.value = OpenStage.WAITING_FOR_PAGE
+            _firstPageShown.value = false
+            if (positions == null) {
+                viewModelScope.launch {
+                    val built = try {
+                        positionsFor(publication)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w("reader-open", "the book's positions could not be built", error)
+                        return@launch
+                    }
+                    repairBookmarkPages(built)
+                    lastLocator?.let { _progress.value = progressAt(it) }
+                }
+            }
             if (openingChoice != null && openingChoice.second == null) {
                 _bookSync.value = bookOrbitChoice(openingChoice.first, offer = null)
             }
@@ -1865,7 +1935,7 @@ class ReaderViewModel(
                 ?.let { placeShown(it, false) }
             viewModelScope.launch {
                 focusReadingController.state
-                    .map { state -> state?.locator?.let(positions::resolve)?.progression }
+                    .map { state -> state?.locator?.let { bookPositions?.resolve(it) }?.progression }
                     .distinctUntilChanged()
                     .filterNotNull()
                     .collect(sessions::onPageTurned)
@@ -2135,8 +2205,12 @@ class ReaderViewModel(
         // Paired with an approximate decline, it waits for the same save, so a retry still sends both.
         bookOrbitDeclinedPending = declinedBookOrbit.takeIf { declinedApproximate != null }
         _catchUp.value = null
-        val totalProgression = stable?.progression ?: return
-        if (effectiveEvent.teachesPace) {
+        // While a large book's positions are still being built after its
+        // first page is up, the stable progression is not known yet.
+        // Readium's own totalProgression still is, and a page turn must
+        // not be dropped because the index has not landed.
+        val totalProgression = stable?.progression ?: prepared.locations.totalProgression ?: return
+        if (effectiveEvent.teachesPace && stable != null) {
             val sample = speed.record(
                 position = stable.coordinate,
                 atMillis = SystemClock.elapsedRealtime(),
@@ -2919,14 +2993,16 @@ class ReaderViewModel(
     /** Builds the synthetic and printed-page indexes together, once per book. */
     private suspend fun positionsFor(publication: Publication): BookPositions {
         bookPositions?.let { return it }
-        return (bookHandle?.positions() ?: BookPositions.of(publication)).also { positions ->
-            bookPositions = positions
-            goToPageResolver = GoToPageResolver(
-                pageList = publication.pageList,
-                positions = positions,
-                locatorFromLink = publication::locatorFromLink,
-            )
+        val positions = withContext(Dispatchers.Default) {
+            bookHandle?.positions() ?: BookPositions.of(publication)
         }
+        bookPositions = positions
+        goToPageResolver = GoToPageResolver(
+            pageList = publication.pageList,
+            positions = positions,
+            locatorFromLink = publication::locatorFromLink,
+        )
+        return positions
     }
 
     private fun progressAt(
@@ -3841,6 +3917,7 @@ class ReaderViewModel(
                     library = container.libraryRepository,
                     prefsRepo = container.readerPreferences,
                     readingPace = container.readingPace,
+                    localFileSize = { book -> uploadFileSize(application, book) },
                     positionSync = container.positionSync,
                     appSettings = container.appSettings,
                     positionPublisher = container.readingPositions,

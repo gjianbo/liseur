@@ -2776,4 +2776,9 @@
     <string name="md_sync_reason_waiting">Waiting to retry</string>
     <string name="md_sync_reason_relocate">Needs repositioning</string>
     <string name="md_sync_relocate_hint">The original position has changed and needs to be confirmed again</string>
+    <string name="reader_loading_opening">Opening the book…</string>
+    <string name="reader_loading_indexing">Getting the pages ready…</string>
+    <string name="reader_loading_first_page">Loading the first page…</string>
+    <string name="reader_loading_large">Large file (%1$s). This can take a moment.</string>
+    <string name="upload_offer_large">Files of 20 MB or larger are only sent after you confirm.</string>
 </resources>

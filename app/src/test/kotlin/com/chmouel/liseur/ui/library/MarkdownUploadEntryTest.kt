@@ -172,6 +172,7 @@ class MarkdownUploadEntryTest {
         source = null,
         addedAt = 0,
         lastOpenedAt = null,
+        sizeBytes = 1_000,
     )
 
     private fun markdown() = Book(
@@ -182,6 +183,7 @@ class MarkdownUploadEntryTest {
         source = "github",
         addedAt = 0,
         lastOpenedAt = null,
+        sizeBytes = 1_000,
     )
 
     private fun server(kind: ServerKind, canUpload: Boolean = true) = RemoteServer(

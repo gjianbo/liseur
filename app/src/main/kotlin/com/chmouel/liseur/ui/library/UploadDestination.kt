@@ -100,3 +100,28 @@ internal fun LibraryUploadTarget.alreadyTaken(books: List<Book>, owns: (Book) ->
     books
         .filter { it.url in queued || it.url in held || owns(it) }
         .mapTo(mutableSetOf()) { it.url }
+
+/**
+ * The size from which sending a book stops being something the app may do
+ * without asking, whatever the upload policy says.
+ *
+ * "Send automatically" is a standing yes to the ordinary book, not to a
+ * two-hundred-megabyte file going over whatever connection happens to be
+ * there. At or above this size the automatic paths ask, the same way
+ * `ASK` does; a book whose file is unknown or empty is treated as large
+ * rather than guessed small.
+ */
+internal const val UPLOAD_CONFIRM_BYTES = 20L * 1024 * 1024
+
+/**
+ * Whether [this] measured size is one the confirmation gate covers.
+ *
+ * A size nobody could measure is treated as large: guessing small is the
+ * one answer that could send a file the reader never agreed to.
+ */
+internal fun Long?.isLargeUpload(): Boolean =
+    this == null || this <= 0L || this >= UPLOAD_CONFIRM_BYTES
+
+/** Whether sending [this] book must go through the confirmation dialog. */
+internal fun Book.requiresUploadConfirmation(fileSizeBytes: Long? = sizeBytes): Boolean =
+    fileSizeBytes.isLargeUpload()

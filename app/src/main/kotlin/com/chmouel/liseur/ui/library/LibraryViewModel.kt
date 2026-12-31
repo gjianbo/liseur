@@ -34,6 +34,7 @@ import com.chmouel.liseur.data.library.SampleEntry
 import com.chmouel.liseur.data.library.shareLatest
 import com.chmouel.liseur.data.library.fileBookInSeries
 import com.chmouel.liseur.data.library.openableUri
+import com.chmouel.liseur.data.library.uploadFileSize
 import com.chmouel.liseur.data.markdown.isMarkdownBook
 import com.chmouel.liseur.data.remote.BookSyncMode
 import com.chmouel.liseur.data.remote.BookUploadRepository
@@ -329,6 +330,8 @@ data class LibraryUiState(
      * offered. Empty unless the reader asked to be asked.
      */
     val pendingUploads: List<Book> = emptyList(),
+    /** Whether the offer in [pendingUploads] is there because the confirmation gate held it back. */
+    val pendingUploadsLarge: Boolean = false,
     /** Whether a shared liseur-sync series claim can be cleared. */
     val canResetSharedSeries: Boolean = false,
     /**
@@ -662,6 +665,8 @@ class LibraryViewModel(
      * the write that holds their answer.
      */
     private val appScope: CoroutineScope,
+    /** The size of the file a book would be uploaded from; null when it cannot be measured. */
+    private val localFileSize: suspend (Book) -> Long? = { it.sizeBytes },
     /** Books whose translations the account could be asked to clear (ADR-0050). */
     accountTranslationBookUrls: Flow<Set<String>> = flowOf(emptySet()),
     /** Records the account's clear of a book's translations; whether there was one to record. */
@@ -693,6 +698,23 @@ class LibraryViewModel(
 ) : ViewModel() {
     private val libraryBooks: Flow<List<Book>> = library.books.shareLatest(viewModelScope)
     private val sessions = readingSessions.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val uploadSizeCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * The measured upload size of [book], remembered for this ViewModel.
+     *
+     * The state mapper re-runs on every progress and catalogue emission,
+     * and a content resolver query for every candidate on each of those
+     * is too much work for a number that changes only with the file.
+     */
+    private suspend fun uploadSizeOf(book: Book): Long? {
+        val key = "${book.url}|${book.fileModifiedAt}|${book.localUri}"
+        val cached = uploadSizeCache[key]
+        if (cached != null) return if (cached >= 0L) cached else null
+        val measured = localFileSize(book)
+        uploadSizeCache[key] = measured ?: -1L
+        return measured
+    }
 
     /** Today's minutes and the day streak for the Home header; null when there is nothing to show. */
     val pulse: StateFlow<ReadingPulse?> =
@@ -1202,6 +1224,25 @@ class LibraryViewModel(
             val current =
                 recent ?: continueReadingFrom(onTheShelf, progressions, overrides, readAt)
 
+            val pendingUploadCandidates =
+                if (promptDismissed) {
+                    emptyList()
+                } else {
+                    books
+                        .awaitingUpload(
+                            canUpload = destination != null,
+                            refused = refusedForUpload,
+                            bundlesAccepted = canUploadBundlesTo(server, router),
+                        )
+                        .filterNot { it.url in uploadingUrls || it.url in answered }
+                }
+            val pendingUploadSizes =
+                if (settings.uploadPolicy == UploadPolicy.ALWAYS) {
+                    pendingUploadCandidates.associate { it.url to uploadSizeOf(it) }
+                } else {
+                    emptyMap()
+                }
+
             LibraryUiState(
                 loading = false,
                 books = filteredBooks,
@@ -1251,25 +1292,26 @@ class LibraryViewModel(
                 // snackbar, and a reader coming back to a book to ask
                 // why it never went up deserves an answer there.
                 refusedUploads = refusedRows.filterValues { it.worthSaying },
-                // Only under Ask: Always has already sent them and Never
-                // is an answer that does not want asking again. Books
-                // answered in the reader are gone from here too, or
-                // pressing back would ask a second time about a book
-                // that was just declined.
+                // What [uploadOnOpen] says is ASK: under Ask every book
+                // waiting to go up, under Always the large ones the
+                // confirmation gate took back out of the automatic path,
+                // and none at all under Never. Books answered in the
+                // reader are gone from here too, or pressing back would
+                // ask a second time about a book that was just declined.
                 pendingUploads =
-                    if (
-                        promptDismissed || settings.uploadPolicy != UploadPolicy.ASK
-                    ) {
+                    if (promptDismissed) {
                         emptyList()
                     } else {
-                        books
-                            .awaitingUpload(
-                                canUpload = destination != null,
-                                refused = refusedForUpload,
-                                bundlesAccepted = canUploadBundlesTo(server, router),
-                            )
-                            .filterNot { it.url in uploadingUrls || it.url in answered }
+                        booksToAsk(
+                            pendingUploadCandidates,
+                            settings.uploadPolicy,
+                            canUpload = destination != null,
+                            refused = refusedForUpload,
+                            bundlesAccepted = canUploadBundlesTo(server, router),
+                            fileSizeBytesOf = { pendingUploadSizes[it.url] },
+                        )
                     },
+                pendingUploadsLarge = pendingUploadSizes.any { it.value.isLargeUpload() },
                 canResetSharedSeries = server?.kind == ServerKind.LISEUR_SYNC && server.canAdmin,
                 canRenameSeries =
                     server?.kind == ServerKind.LISEUR_SYNC &&
@@ -1558,6 +1600,15 @@ class LibraryViewModel(
                             target?.notOffered(books) { librarySync.ownsBook(it) } ?: emptySet()
                         else -> refused.filterValues { it.stillApplies }.keys
                     }
+                val sendCandidates =
+                    if (settings.uploadPolicy == UploadPolicy.ALWAYS) {
+                        books.filter {
+                            it.uploadableHere(canUploadBundlesTo(server, router)) && it.url !in refusedForUpload
+                        }
+                    } else {
+                        emptyList()
+                    }
+                val sendSizes = sendCandidates.associate { it.url to uploadSizeOf(it) }
                 destination to
                     booksToSendUp(
                         books,
@@ -1565,6 +1616,7 @@ class LibraryViewModel(
                         destination != null,
                         refusedForUpload,
                         bundlesAccepted = canUploadBundlesTo(server, router),
+                        fileSizeBytesOf = { sendSizes[it.url] },
                     )
             }.collect { (destination, pending) ->
                 when (destination) {
@@ -2387,6 +2439,7 @@ class LibraryViewModel(
                         externalLibrarySyncActive = container.librarySync.active,
                         librarySync = container.librarySync,
                         appScope = container.applicationScope,
+                        localFileSize = { book -> uploadFileSize(app, book) },
                         accountTranslationBookUrls = container.accountTranslationClears.observeBooks(),
                         requestAccountTranslationClear = container::requestAccountTranslationClear,
                         readingSessions = container.database.readingSessionDao().observeAll(),
@@ -2519,6 +2572,7 @@ internal fun uploadOnOpen(
     alreadyAnswered: Boolean,
     refused: Set<String> = emptySet(),
     bundlesAccepted: Boolean = true,
+    fileSizeBytes: Long? = book.sizeBytes,
 ): UploadDecision =
     when {
         // Offering what the server will refuse is worse than offering
@@ -2534,6 +2588,11 @@ internal fun uploadOnOpen(
         alreadyAnswered -> UploadDecision.NOTHING
 
         policy == UploadPolicy.NEVER -> UploadDecision.NOTHING
+
+        // "Send automatically" is a standing yes to the ordinary book, not
+        // to a large file going up over whatever connection happens to be
+        // there: the confirmation gate asks first, the same as ASK does.
+        policy == UploadPolicy.ALWAYS && book.requiresUploadConfirmation(fileSizeBytes) -> UploadDecision.ASK
 
         policy == UploadPolicy.ALWAYS -> UploadDecision.SEND
 
@@ -2555,6 +2614,7 @@ internal fun booksToSendUp(
     canUpload: Boolean,
     refused: Set<String> = emptySet(),
     bundlesAccepted: Boolean = true,
+    fileSizeBytesOf: (Book) -> Long? = { it.sizeBytes },
 ): List<Book> =
     books.filter {
         uploadOnOpen(
@@ -2564,7 +2624,36 @@ internal fun booksToSendUp(
             alreadyAnswered = false,
             refused = refused,
             bundlesAccepted = bundlesAccepted,
+            fileSizeBytes = fileSizeBytesOf(it),
         ) == UploadDecision.SEND
+    }
+
+/**
+ * The books the shelf should raise its offer for now.
+ *
+ * Under ASK that is every book waiting to go up; under ALWAYS it is the
+ * books the confirmation gate took back out of the automatic path (a
+ * large file). The verdict is [uploadOnOpen] and nowhere else, so the
+ * offer cannot drift from what the automatic path would do.
+ */
+internal fun booksToAsk(
+    books: List<Book>,
+    policy: UploadPolicy,
+    canUpload: Boolean,
+    refused: Set<String> = emptySet(),
+    bundlesAccepted: Boolean = true,
+    fileSizeBytesOf: (Book) -> Long? = { it.sizeBytes },
+): List<Book> =
+    books.filter {
+        uploadOnOpen(
+            it,
+            policy,
+            canUpload,
+            alreadyAnswered = false,
+            refused = refused,
+            bundlesAccepted = bundlesAccepted,
+            fileSizeBytes = fileSizeBytesOf(it),
+        ) == UploadDecision.ASK
     }
 
 /**
@@ -2606,4 +2695,3 @@ internal fun Book.uploadableHere(bundlesAccepted: Boolean): Boolean =
 /** The grouping the shelves are drawn with: series on the Series tab, the saved one otherwise. */
 val LibraryUiState.shownShelfGrouping: ShelfGrouping
     get() = if (seriesView) ShelfGrouping.SERIES else layout.shelfGrouping
-

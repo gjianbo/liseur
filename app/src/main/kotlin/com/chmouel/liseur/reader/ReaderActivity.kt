@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.media.AudioManager
+import android.text.format.Formatter
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.setContent
@@ -50,8 +51,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.chmouel.liseur.data.library.openableUri
+import com.chmouel.liseur.data.library.uploadFileSize
 import com.chmouel.liseur.data.settings.ReaderTheme
 import com.chmouel.liseur.data.settings.UploadPolicy
 import com.chmouel.liseur.data.settings.VolumeKeyMode
@@ -66,6 +70,7 @@ import com.chmouel.liseur.ui.UploadBookOfferDialog
 import com.chmouel.liseur.ui.launch.LaunchRequests
 import com.chmouel.liseur.ui.library.UploadDecision
 import com.chmouel.liseur.ui.library.UploadDestination
+import com.chmouel.liseur.ui.library.UPLOAD_CONFIRM_BYTES
 import com.chmouel.liseur.ui.library.notOffered
 import com.chmouel.liseur.ui.library.uploadDestination
 import com.chmouel.liseur.ui.library.canUploadBundlesTo
@@ -284,10 +289,31 @@ class ReaderActivity : FragmentActivity() {
                     // nor until the page has a colour, or the first frame of
                     // the book is drawn in the wrong one.
                     if (target == null || readingPage == null) {
-                        ReaderLoadingScreen(loadingAccent)
+                        ReaderLoadingScreen(
+                            loadingAccent,
+                            message = stringResource(R.string.reader_loading_opening),
+                        )
                         return@LiseurTheme
                     }
                     val state by viewModel.state.collectAsStateWithLifecycle()
+                    val openStage by viewModel.openStage.collectAsStateWithLifecycle()
+                    val firstPageShown by viewModel.firstPageShown.collectAsStateWithLifecycle()
+                    val loadingBook by viewModel.currentBook.collectAsStateWithLifecycle()
+                    var loadingSizeBytes by remember { mutableStateOf<Long?>(null) }
+                    LaunchedEffect(loadingBook?.url) {
+                        loadingSizeBytes = loadingBook?.let { uploadFileSize(this@ReaderActivity, it) }
+                    }
+                    val loadingNote = loadingSizeBytes
+                        ?.takeIf { it >= UPLOAD_CONFIRM_BYTES }
+                        ?.let {
+                            stringResource(
+                                R.string.reader_loading_large,
+                                Formatter.formatShortFileSize(LocalContext.current, it),
+                            )
+                        }
+                    val readingSession by container.readAloud.session.collectAsStateWithLifecycle()
+                    val listeningFullScreen = readingSession?.takeIf { it.bookId == target?.id }
+                        ?.player?.presentation?.fullScreen == true
                     // Hosted above the loading state so a question or a note
                     // about a manual sync can show over whatever screen the
                     // reader is on.
@@ -358,7 +384,7 @@ class ReaderActivity : FragmentActivity() {
                     // Only over a book that is actually on screen. Asked
                     // during the spinner it would be a question about a
                     // book the reader has not seen yet.
-                    if (state is ReaderViewModel.UiState.Ready) {
+                    if (state is ReaderViewModel.UiState.Ready && firstPageShown) {
                         pendingOffer?.let { book ->
                             UploadBookOfferDialog(
                                 title = book.title,
@@ -371,7 +397,18 @@ class ReaderActivity : FragmentActivity() {
                     Box(Modifier.fillMaxSize()) {
                         when (val s = state) {
                             ReaderViewModel.UiState.Loading ->
-                                ReaderLoadingScreen(loadingAccent)
+                                ReaderLoadingScreen(
+                                    accent = loadingAccent,
+                                    title = loadingBook?.title,
+                                    message = stringResource(
+                                        when (openStage) {
+                                            ReaderViewModel.OpenStage.OPENING -> R.string.reader_loading_opening
+                                            ReaderViewModel.OpenStage.INDEXING -> R.string.reader_loading_indexing
+                                            ReaderViewModel.OpenStage.WAITING_FOR_PAGE -> R.string.reader_loading_first_page
+                                        },
+                                    ),
+                                    note = loadingNote,
+                                )
 
                             is ReaderViewModel.UiState.Failure ->
                                 ReaderErrorScreen(
@@ -871,6 +908,28 @@ class ReaderActivity : FragmentActivity() {
                                     onInitialEditAnnotationHandled = {
                                         target = target?.copy(editAnnotationId = null)
                                     },
+                                    onFirstPageShown = viewModel::markFirstPageShown,
+                                )
+                            }
+                        }
+
+                        if (state is ReaderViewModel.UiState.Ready && !firstPageShown && !listeningFullScreen) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                awaitPointerEvent().changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    },
+                            ) {
+                                ReaderLoadingScreen(
+                                    accent = loadingAccent,
+                                    title = loadingBook?.title,
+                                    message = stringResource(R.string.reader_loading_first_page),
+                                    note = loadingNote,
                                 )
                             }
                         }
@@ -904,6 +963,7 @@ class ReaderActivity : FragmentActivity() {
     private suspend fun decideUpload(book: Book) {
         val policy = container.appSettings.settings.first().uploadPolicy
         val server = container.remoteAccount.current()
+        val fileSizeBytes = uploadFileSize(this, book)
         val libraryTarget =
             if (server == null) container.librarySync.uploadTarget.first() else null
         val destination = uploadDestination(server, container.remoteRouter, libraryTarget)
@@ -926,6 +986,7 @@ class ReaderActivity : FragmentActivity() {
                 bundlesAccepted = canUploadBundlesTo(server, container.remoteRouter),
                 alreadyAnswered = container.uploadPrompts.wasAnswered(book.url),
                 refused = refused,
+                fileSizeBytes = fileSizeBytes,
             )
         ) {
             UploadDecision.SEND ->

@@ -2708,4 +2708,9 @@
     <string name="md_sync_reason_waiting">Warte auf einen neuen Versuch</string>
     <string name="md_sync_reason_relocate">Muss neu positioniert werden</string>
     <string name="md_sync_relocate_hint">Die ursprüngliche Position hat sich geändert, bitte erneut bestätigen</string>
+    <string name="reader_loading_opening">Buch wird geöffnet…</string>
+    <string name="reader_loading_indexing">Seiten werden vorbereitet…</string>
+    <string name="reader_loading_first_page">Erste Seite wird geladen…</string>
+    <string name="reader_loading_large">Große Datei (%1$s). Das kann einen Moment dauern.</string>
+    <string name="upload_offer_large">Dateien ab 20 MB werden erst nach deiner Bestätigung gesendet.</string>
 </resources>
