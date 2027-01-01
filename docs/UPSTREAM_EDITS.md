@@ -875,6 +875,7 @@ stays selectable.
 | `data/calibre/BookDownloader.kt` | `validateOpdsEpub` checks | OPDS downloads may be PDF as well as EPUB. |
 | `data/opds/OpdsParser.kt` | `rankDownloads`, `parseEntry`, `OpdsBook.mediaType` | `application/pdf` acquisition links are offered after EPUB; the default format's media type is kept. |
 | `data/opds/OpdsCatalogClient.kt` | `OpdsBook.toRemote` | Carries `mediaType` into `RemoteBook`. |
+| `data/webdav/WebdavCatalogClient.kt` | walk and browse file filters | Lists `.pdf` files beside `.epub` ones; a `.pdf` carries `application/pdf` as its media type. |
 
 **Why.** PDF books are stubs on the shelf like Markdown; upstream paths that assume an EPUB file or a Readium locator must not touch them. A PDF offered by a remote catalog is downloaded by the shared worker, then imported into the PDF reader's own store instead of Readium, so a server's PDFs can be read and synced like locally imported ones.
 

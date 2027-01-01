@@ -16,7 +16,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
- * Reads a WebDAV tree as a catalog of EPUBs.
+ * Reads a WebDAV tree as a catalog of EPUBs and PDFs.
  *
  * The model is the file system's: a folder is a section, a file is a
  * book, and a book's title is its filename. That sounds poor until the
@@ -65,7 +65,7 @@ class WebdavCatalogClient(private val webdav: WebdavClient = WebdavClient.shared
                     continue
                 }
                 val relative = relativePath(root, url) ?: continue
-                if (!relative.substringAfterLast('/').endsWith(".epub", ignoreCase = true)) continue
+                if (!isBookFile(relative)) continue
                 page += book(relative, url, listed.entry)
             }
             if (page.isNotEmpty()) {
@@ -119,7 +119,7 @@ class WebdavCatalogClient(private val webdav: WebdavClient = WebdavClient.shared
                         id = relative,
                         title = url.pathSegments.lastOrNull(String::isNotBlank) ?: relative,
                     )
-                } else if (relative.endsWith(".epub", ignoreCase = true)) {
+                } else if (isBookFile(relative)) {
                     books += book(relative, url, listed.entry)
                 }
             }
@@ -173,7 +173,17 @@ class WebdavCatalogClient(private val webdav: WebdavClient = WebdavClient.shared
             updatedAt = entry.lastModified,
             seriesName = null,
             seriesIndex = null,
+            mediaType = mediaTypeOf(name),
         )
+    }
+
+    /** Whether a file name is a book the app opens: EPUB or PDF. */
+    private fun isBookFile(name: String): Boolean = mediaTypeOf(name) != null
+
+    private fun mediaTypeOf(name: String): String? = when {
+        name.endsWith(".epub", ignoreCase = true) -> "application/epub+zip"
+        name.endsWith(".pdf", ignoreCase = true) -> "application/pdf"
+        else -> null
     }
 
     private fun listFolder(folder: HttpUrl, credentials: RemoteCredentials): List<Listed> {

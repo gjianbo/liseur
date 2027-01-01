@@ -188,6 +188,55 @@ $content
     }
 
     @Test
+    fun `a folder shows PDFs beside its epubs`() = runBlocking {
+        val root = "https://nas.local:5005/dav/%E7%94%B5%E5%AD%90%E4%B9%A6/".toHttpUrl()
+        val client = FakeWebdav(
+            mapOf(
+                root.encodedPath to listOf(
+                    entry(root.encodedPath, collection = true),
+                    entry("${root.encodedPath}%E8%AB%96%E8%AA%9E.epub", length = 900),
+                    entry("${root.encodedPath}%E6%89%8B%E5%86%8C.pdf", length = 4096),
+                    entry("${root.encodedPath}cover.jpg"),
+                ),
+            ),
+        )
+        val listing = WebdavCatalogClient(client).browse(root, root, RemoteCredentials.Anonymous)
+
+        assertEquals(listOf("手册", "論語"), listing.books.map { it.title })
+        val pdf = listing.books.single { it.remoteId == "手册.pdf" }
+        assertEquals("application/pdf", pdf.mediaType)
+        assertEquals(4096L, pdf.sizeBytes)
+        assertTrue(pdf.downloadHref!!.endsWith("%E6%89%8B%E5%86%8C.pdf"))
+    }
+
+    @Test
+    fun `a walk finds PDFs beside the epubs`() = runBlocking {
+        val client = FakeWebdav(
+            mapOf(
+                "/dav/" to listOf(
+                    entry("/dav/", collection = true),
+                    entry("/dav/%E7%94%B5%E5%AD%90%E4%B9%A6/", collection = true),
+                    entry("/dav/readme.txt"),
+                ),
+                "/dav/%E7%94%B5%E5%AD%90%E4%B9%A6/" to listOf(
+                    entry("/dav/%E7%94%B5%E5%AD%90%E4%B9%A6/", collection = true),
+                    entry("/dav/%E7%94%B5%E5%AD%90%E4%B9%A6/%E6%89%8B%E5%86%8C.pdf", length = 4096),
+                ),
+            ),
+        )
+        val walked = mutableListOf<com.chmouel.liseur.data.remote.RemoteBook>()
+        val walk = WebdavCatalogClient(client).allBooks(
+            "https://nas.local:5005/dav/",
+            RemoteCredentials.Basic("me", "secret"),
+        ) { page -> walked += page }
+
+        assertTrue(walk.complete)
+        assertEquals(listOf("手册"), walked.map { it.title })
+        assertEquals("电子书/手册.pdf", walked.single().remoteId)
+        assertEquals("application/pdf", walked.single().mediaType)
+    }
+
+    @Test
     fun `a folder a server spells its own way is not a folder inside itself`() = runBlocking {
         val root = "https://nas.local:5005/dav/".toHttpUrl()
         val folder = root.newBuilder().addPathSegments("电子书/【13】").addPathSegment("").build()
