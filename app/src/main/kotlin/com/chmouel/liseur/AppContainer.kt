@@ -228,6 +228,12 @@ class AppContainer(
         val exists = context.getDatabasePath(com.chmouel.liseur.data.markdown.MdDatabase.NAME).exists()
         if (exists) com.chmouel.liseur.data.markdown.MdSyncStore(mdDatabase) else null
     }
+
+    /** FORK(gjianbo/liseur): the account hooks' way into pdfbooks.db, without opening it just to look. */
+    private val pdfPeerStore: () -> com.chmouel.liseur.data.pdf.PdfPeerSyncStore? = {
+        val exists = context.getDatabasePath(com.chmouel.liseur.data.pdf.PdfBooksDatabase.NAME).exists()
+        if (exists) com.chmouel.liseur.data.pdf.PdfPeerSyncStore(pdfBooksDatabase) else null
+    }
     val mdShelfBridge: MdShelfBridge by lazy {
         MdShelfBridge(database.bookDao())
     }
@@ -973,6 +979,10 @@ class AppContainer(
             markdownPeerOccupied = { accountKey ->
                 markdownPeerStore()?.accountOccupied(accountKey) == true
             },
+            // FORK(gjianbo/liseur): PDF annotation sync rows follow the account too.
+            forgetPdfPeer = { accountKey -> pdfPeerStore()?.forgetAccount(accountKey) },
+            rekeyPdfPeer = { from, to -> pdfPeerStore()?.rekeyAccount(from, to) },
+            pdfPeerOccupied = { accountKey -> pdfPeerStore()?.accountOccupied(accountKey) == true },
             // Declared later in this file, so it is reached through the
             // lambda rather than held: the pairing is only ever touched
             // after a connection has landed, never while one is being built.

@@ -139,6 +139,10 @@ class RemoteAccountRepository(
      * before deciding the target key is free. FORK(gjianbo/liseur): §30.
      */
     private val markdownPeerOccupied: (suspend (String) -> Boolean)? = null,
+    /** FORK(gjianbo/liseur): PDF annotation sync rows in `pdfbooks.db` are peer-keyed too. */
+    private val forgetPdfPeer: (suspend (String) -> Unit)? = null,
+    private val rekeyPdfPeer: (suspend (String, String) -> Unit)? = null,
+    private val pdfPeerOccupied: (suspend (String) -> Boolean)? = null,
     /**
      * The KOReader pairing, which a connection may drop, replace or
      * leave alone.
@@ -1147,7 +1151,9 @@ class RemoteAccountRepository(
             (vocabularySyncDao?.countForPeer(to) ?: 0) +
             // FORK(gjianbo/liseur): the Markdown sync rows live in mdbooks.db,
             // which the counts above cannot see (UPSTREAM_EDITS §30).
-            (if (markdownPeerOccupied?.invoke(to) == true) 1 else 0)
+            (if (markdownPeerOccupied?.invoke(to) == true) 1 else 0) +
+            // FORK(gjianbo/liseur): pdfbooks.db holds the PDF annotation peer rows.
+            (if (pdfPeerOccupied?.invoke(to) == true) 1 else 0)
         // The settings baseline is deliberately not counted. It lives in
         // its own store, which commits without waiting for this
         // transaction, so its copy under the new name may be there while
@@ -1177,6 +1183,7 @@ class RemoteAccountRepository(
         // FORK(gjianbo/liseur): carry the Markdown peer's cursor and synced
         // annotation state the same way (UPSTREAM_EDITS §30).
         rekeyMarkdownPeer?.invoke(from, to)
+        rekeyPdfPeer?.invoke(from, to)
         progressDao.rekeyAccount(from, to)
         return next
     }
@@ -1460,6 +1467,7 @@ class RemoteAccountRepository(
         // and annotation sync rows go with the account; its marks stay
         // (UPSTREAM_EDITS §30).
         forgetMarkdownPeer?.invoke(server.accountKey)
+        forgetPdfPeer?.invoke(server.accountKey)
     }
 
     private companion object {

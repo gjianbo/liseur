@@ -32,7 +32,11 @@ import kotlinx.coroutines.withContext
 /** One hit of a full-book search. [bounds] are in page points. */
 data class PdfSearchResult(val page: Int, val snippet: String, val bounds: List<RectF>)
 
-class PdfReaderViewModel(application: Application, val bookId: String) : AndroidViewModel(application) {
+class PdfReaderViewModel(
+    application: Application,
+    val bookId: String,
+    private val initialPage: Int? = null,
+) : AndroidViewModel(application) {
     private val container = application.container
     private val dao = container.pdfBooksDatabase.pdfDao()
     private val bridge = container.pdfShelfBridge
@@ -115,8 +119,13 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
         }
         session = document
         pageCount = document.pageCount
-        startPage = (saved?.page ?: 0).coerceIn(0, maxOf(0, document.pageCount - 1))
-        startOffset = (saved?.offsetFraction ?: 0.0).toFloat().coerceIn(0f, 1f)
+        val savedPage = (saved?.page ?: 0).coerceIn(0, maxOf(0, document.pageCount - 1))
+        startPage = (initialPage ?: savedPage).coerceIn(0, maxOf(0, document.pageCount - 1))
+        startOffset = if (startPage == savedPage) {
+            (saved?.offsetFraction ?: 0.0).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
         page = startPage
         pageOffset = startOffset
         ready = true

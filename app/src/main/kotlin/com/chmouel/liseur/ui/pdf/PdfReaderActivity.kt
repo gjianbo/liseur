@@ -24,7 +24,7 @@ class PdfReaderActivity : ComponentActivity() {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                PdfReaderViewModel(application, bookId) as T
+                PdfReaderViewModel(application, bookId, intent.getIntExtra(EXTRA_PAGE, -1).takeIf { it >= 0 }) as T
         }
     }
 
@@ -48,9 +48,12 @@ class PdfReaderActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_BOOK_ID = "pdf_book_id"
+        const val EXTRA_PAGE = "pdf_page"
 
-        fun intent(context: Context, bookId: String): Intent =
-            Intent(context, PdfReaderActivity::class.java).putExtra(EXTRA_BOOK_ID, bookId)
+        fun intent(context: Context, bookId: String, page: Int? = null): Intent =
+            Intent(context, PdfReaderActivity::class.java).putExtra(EXTRA_BOOK_ID, bookId).apply {
+                if (page != null) putExtra(EXTRA_PAGE, page)
+            }
     }
 }
 

@@ -158,6 +158,12 @@ interface PdfBookDao {
     @Query("SELECT * FROM pdf_annotation WHERE book_id = :bookId ORDER BY page, created_at")
     fun annotations(bookId: String): Flow<List<PdfAnnotationEntity>>
 
+    @Query("SELECT * FROM pdf_annotation ORDER BY updated_at DESC, id DESC")
+    fun observeAllAnnotations(): Flow<List<PdfAnnotationEntity>>
+
+    @Query("SELECT * FROM pdf_book ORDER BY title, book_id")
+    fun observeAllBooks(): Flow<List<PdfBookEntity>>
+
     @Query("SELECT * FROM pdf_annotation WHERE book_id = :bookId AND page = :page ORDER BY created_at")
     suspend fun annotationsOnPage(bookId: String, page: Int): List<PdfAnnotationEntity>
 
@@ -217,6 +223,24 @@ interface PdfBookDao {
 
     @Query("SELECT * FROM pdf_annotation_cursor WHERE peer_id = :peerId")
     suspend fun cursor(peerId: String): PdfAnnotationCursor?
+
+    @Query("SELECT COUNT(*) FROM pdf_annotation_sync WHERE peer_id = :peerId")
+    suspend fun countAnnotationSyncForPeer(peerId: String): Int
+
+    @Query("SELECT COUNT(*) FROM pdf_annotation_cursor WHERE peer_id = :peerId")
+    suspend fun countAnnotationCursorForPeer(peerId: String): Int
+
+    @Query("DELETE FROM pdf_annotation_sync WHERE peer_id = :peerId")
+    suspend fun forgetAnnotationSyncPeer(peerId: String)
+
+    @Query("DELETE FROM pdf_annotation_cursor WHERE peer_id = :peerId")
+    suspend fun forgetAnnotationCursorPeer(peerId: String)
+
+    @Query("UPDATE pdf_annotation_sync SET peer_id = :to WHERE peer_id = :from")
+    suspend fun rekeyAnnotationSyncPeer(from: String, to: String)
+
+    @Query("UPDATE pdf_annotation_cursor SET peer_id = :to WHERE peer_id = :from")
+    suspend fun rekeyAnnotationCursorPeer(from: String, to: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCursor(cursor: PdfAnnotationCursor)

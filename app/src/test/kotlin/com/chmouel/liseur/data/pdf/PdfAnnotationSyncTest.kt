@@ -20,6 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -368,6 +369,29 @@ class PdfAnnotationSyncTest {
         val after = pushBodies().size
         sync()
         assertEquals(after, pushBodies().size)
+    }
+
+    @Test
+    fun thePdfAnnotationPeerStateFollowsAnAccountRekeyAndIsForgottenOnDisconnect() = runBlocking {
+        val dao = pdf.pdfDao()
+        dao.upsertSyncState(PdfAnnotationSyncState("old", "pdf1-a", sha, work, "highlight", rev = 1, seq = 2, ackedAt = 3))
+        dao.upsertCursor(PdfAnnotationCursor("old", 7))
+        val store = PdfPeerSyncStore(pdf)
+
+        assertTrue(store.accountOccupied("old"))
+        assertTrue(store.rekeyAccount("old", "new"))
+        assertFalse(store.accountOccupied("old"))
+        assertTrue(store.accountOccupied("new"))
+        assertNotNull(dao.syncState("new", "pdf1-a"))
+        assertEquals(7, dao.cursor("new")!!.seq)
+        // The destination already holds rows: nothing moves and the caller keeps the old key.
+        dao.upsertCursor(PdfAnnotationCursor("busy", 1))
+        assertFalse(store.rekeyAccount("new", "busy"))
+        assertTrue(store.accountOccupied("new"))
+
+        store.forgetAccount("new")
+        assertFalse(store.accountOccupied("new"))
+        assertNull(dao.cursor("new"))
     }
 
     @Test

@@ -194,6 +194,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import com.chmouel.liseur.data.settings.DefinitionTarget
 import com.chmouel.liseur.providers.flavorSettingsEntries
 import com.chmouel.liseur.ui.navigation.openSettingsResult
@@ -936,84 +937,138 @@ private fun LiseurApp(
                     )
 
                     Route.Notes -> {
-                        val notes by remember(context) { context.container.database.annotationDao().observeLibraryNotes() }
+                        val epubNotes by remember(context) { context.container.database.annotationDao().observeLibraryNotes() }
                             .collectAsStateWithLifecycle(initialValue = null)
+                        val pdfAnnotations by remember(context) {
+                            context.container.pdfBooksDatabase.pdfDao().observeAllAnnotations()
+                        }.collectAsStateWithLifecycle(initialValue = null)
+                        val pdfBooks by remember(context) {
+                            context.container.pdfBooksDatabase.pdfDao().observeAllBooks()
+                        }.collectAsStateWithLifecycle(initialValue = null)
+                        val notes = remember(epubNotes, pdfAnnotations, pdfBooks) {
+                            epubNotes.orEmpty() + pdfAnnotations.orEmpty().mapNotNull { annotation ->
+                                val book = pdfBooks.orEmpty().firstOrNull { it.bookId == annotation.bookId }
+                                    ?: return@mapNotNull null
+                                val tint = com.chmouel.liseur.reader.annotations.HighlightTint.entries
+                                    .firstOrNull { it.color.toArgb() == annotation.color }?.name
+                                com.chmouel.liseur.data.db.LibraryNote(
+                                    id = "pdfnote:${annotation.bookId}:${annotation.id}",
+                                    bookId = com.chmouel.liseur.data.pdf.PdfShelfBridge.urlFor(annotation.bookId),
+                                    title = book.title,
+                                    author = book.author,
+                                    kind = annotation.kind,
+                                    chapter = context.getString(R.string.pdf_page_only, annotation.page + 1),
+                                    passage = annotation.selectedText,
+                                    body = annotation.note.takeIf { it.isNotBlank() },
+                                    locatorJson = annotation.page.toString(),
+                                    tint = tint,
+                                )
+                            }
+                        }
                         LibraryNotesScreen(
                             notes = notes,
                             onBack = back,
                             dark = appIsDark,
                             palette = settings.highlightPalette,
                             onSave = { note, body, tint ->
-                                scope.launch {
-                                    val now = System.currentTimeMillis()
-                                    val dao = context.container.database.annotationDao()
-                                    val sync = context.container.bookOrbitAnnotationSync
-                                    val change = { current: com.chmouel.liseur.data.db.BookAnnotation ->
-                                        if (body.isBlank()) {
-                                            if (current.kind == com.chmouel.liseur.data.db.AnnotationKind.BOOK_NOTE.name) {
-                                                null
-                                            } else {
-                                                com.chmouel.liseur.reader.annotations.NoteText.cleared(current, tint)
-                                                    .copy(updatedAt = now * 1000)
-                                            }
-                                        } else {
-                                            val stamps = com.chmouel.liseur.reader.annotations.NoteText.stamps(current, body, now)
-                                            current.copy(
-                                                kind = if (current.kind == com.chmouel.liseur.data.db.AnnotationKind.BOOK_NOTE.name) {
-                                                    current.kind
+                                val pdfNote = parsePdfNoteId(note.id)
+                                if (pdfNote != null) {
+                                    scope.launch {
+                                        val dao = context.container.pdfBooksDatabase.pdfDao()
+                                        val current = dao.annotation(pdfNote.second) ?: return@launch
+                                        val color = tint?.color?.toArgb() ?: current.color
+                                        context.container.pdfAnnotationRepository.updateNote(pdfNote.second, body, color)
+                                        context.container.requestBookSync(note.bookId)
+                                    }
+                                } else {
+                                    scope.launch {
+                                        val now = System.currentTimeMillis()
+                                        val dao = context.container.database.annotationDao()
+                                        val sync = context.container.bookOrbitAnnotationSync
+                                        val change = { current: com.chmouel.liseur.data.db.BookAnnotation ->
+                                            if (body.isBlank()) {
+                                                if (current.kind == com.chmouel.liseur.data.db.AnnotationKind.BOOK_NOTE.name) {
+                                                    null
                                                 } else {
-                                                    com.chmouel.liseur.data.db.AnnotationKind.NOTE.name
-                                                },
-                                                note = body,
-                                                tint = tint?.name ?: current.tint,
-                                                noteCreatedAt = stamps.createdAt,
-                                                noteUpdatedAt = stamps.updatedAt,
-                                                updatedAt = now * 1000,
-                                            )
+                                                    com.chmouel.liseur.reader.annotations.NoteText.cleared(current, tint)
+                                                        .copy(updatedAt = now * 1000)
+                                                }
+                                            } else {
+                                                val stamps = com.chmouel.liseur.reader.annotations.NoteText.stamps(current, body, now)
+                                                current.copy(
+                                                    kind = if (current.kind == com.chmouel.liseur.data.db.AnnotationKind.BOOK_NOTE.name) {
+                                                        current.kind
+                                                    } else {
+                                                        com.chmouel.liseur.data.db.AnnotationKind.NOTE.name
+                                                    },
+                                                    note = body,
+                                                    tint = tint?.name ?: current.tint,
+                                                    noteCreatedAt = stamps.createdAt,
+                                                    noteUpdatedAt = stamps.updatedAt,
+                                                    updatedAt = now * 1000,
+                                                )
+                                            }
                                         }
-                                    }
-                                    // The binding is resolved before the write, so a mark linked
-                                    // to BookOrbit commits its local change and its queued push in
-                                    // one transaction, from the stored binding since the notebook
-                                    // has no open EPUB. The push is flushed after that.
-                                    val ctx = bookOrbitBindingOf(context.container, note.bookId)
-                                    val bookId = if (ctx != null) {
-                                        sync.editOrDeleteWithPendingOp(ctx, note.id, change)
-                                    } else {
-                                        dao.editOrDelete(note.id, change)
-                                    }
-                                    if (bookId != null) {
-                                        context.container.requestBookSync(bookId)
-                                        if (ctx != null) sync.flushPending(ctx, note.id)
+                                        // The binding is resolved before the write, so a mark linked
+                                        // to BookOrbit commits its local change and its queued push in
+                                        // one transaction, from the stored binding since the notebook
+                                        // has no open EPUB. The push is flushed after that.
+                                        val ctx = bookOrbitBindingOf(context.container, note.bookId)
+                                        val bookId = if (ctx != null) {
+                                            sync.editOrDeleteWithPendingOp(ctx, note.id, change)
+                                        } else {
+                                            dao.editOrDelete(note.id, change)
+                                        }
+                                        if (bookId != null) {
+                                            context.container.requestBookSync(bookId)
+                                            if (ctx != null) sync.flushPending(ctx, note.id)
+                                        }
                                     }
                                 }
                             },
                             onOpen = { note ->
-                                scope.launch {
-                                    val file = context.container.database.bookDao().getByUrl(note.bookId)?.openableUri()
-                                    if (file == null) {
-                                        android.widget.Toast.makeText(
-                                            context, R.string.vocabulary_book_unavailable, android.widget.Toast.LENGTH_SHORT,
-                                        ).show()
-                                    } else {
-                                        context.startActivity(ReaderActivity.intent(context, file, note.bookId, at = note.locatorJson))
+                                val pdfBookId = com.chmouel.liseur.data.pdf.PdfShelfBridge.bookIdOf(note.bookId)
+                                if (pdfBookId != null) {
+                                    context.startActivity(
+                                        com.chmouel.liseur.ui.pdf.PdfReaderActivity.intent(
+                                            context, pdfBookId, note.locatorJson.toIntOrNull(),
+                                        ),
+                                    )
+                                } else {
+                                    scope.launch {
+                                        val file = context.container.database.bookDao().getByUrl(note.bookId)?.openableUri()
+                                        if (file == null) {
+                                            android.widget.Toast.makeText(
+                                                context, R.string.vocabulary_book_unavailable, android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            context.startActivity(ReaderActivity.intent(context, file, note.bookId, at = note.locatorJson))
+                                        }
                                     }
                                 }
                             },
                             onDelete = { note ->
-                                scope.launch {
-                                    val sync = context.container.bookOrbitAnnotationSync
-                                    // Resolved before the write for the same reason as an edit:
-                                    // BookOrbit keeps the row until the queued delete reaches it,
-                                    // so both writes commit together or not at all.
-                                    val ctx = bookOrbitBindingOf(context.container, note.bookId)
-                                    if (ctx != null) {
-                                        sync.editOrDeleteWithPendingOp(ctx, note.id) { null }
-                                    } else {
-                                        context.container.database.annotationDao().deleteById(note.id)
+                                val pdfNote = parsePdfNoteId(note.id)
+                                if (pdfNote != null) {
+                                    scope.launch {
+                                        context.container.pdfAnnotationRepository.delete(pdfNote.second)
+                                        context.container.requestBookSync(note.bookId)
                                     }
-                                    context.container.requestBookSync(note.bookId)
-                                    ctx?.let { sync.flushPending(it, note.id) }
+                                } else {
+                                    scope.launch {
+                                        val sync = context.container.bookOrbitAnnotationSync
+                                        // Resolved before the write for the same reason as an edit:
+                                        // BookOrbit keeps the row until the queued delete reaches it,
+                                        // so both writes commit together or not at all.
+                                        val ctx = bookOrbitBindingOf(context.container, note.bookId)
+                                        if (ctx != null) {
+                                            sync.editOrDeleteWithPendingOp(ctx, note.id) { null }
+                                        } else {
+                                            context.container.database.annotationDao().deleteById(note.id)
+                                        }
+                                        context.container.requestBookSync(note.bookId)
+                                        ctx?.let { sync.flushPending(it, note.id) }
+                                    }
                                 }
                             },
                         )
@@ -2154,3 +2209,14 @@ private suspend fun bookOrbitBindingOf(container: AppContainer, bookUrl: String)
     } catch (error: IOException) {
         null
     }
+
+
+/** A PDF note id in the library notes list carries its digest and local row id. */
+private fun parsePdfNoteId(id: String): Pair<String, Long>? {
+    if (!id.startsWith("pdfnote:")) return null
+    val rest = id.removePrefix("pdfnote:")
+    val cut = rest.lastIndexOf(':')
+    if (cut <= 0) return null
+    val annotationId = rest.substring(cut + 1).toLongOrNull() ?: return null
+    return rest.substring(0, cut) to annotationId
+}
