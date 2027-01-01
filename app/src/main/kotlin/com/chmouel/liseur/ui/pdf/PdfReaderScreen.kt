@@ -74,6 +74,7 @@ import com.chmouel.liseur.data.pdf.PdfAnnotationRepository
 import com.chmouel.liseur.data.pdf.PdfOutlineEntry
 import com.chmouel.liseur.data.pdf.PdfRectsCodec
 import com.chmouel.liseur.data.pdf.PdfShelfBridge
+import com.chmouel.liseur.data.pdf.pdfProgression
 import com.chmouel.liseur.data.settings.EInkMode
 import com.chmouel.liseur.data.settings.ReaderTheme
 import com.chmouel.liseur.domain.DictionaryUrl
@@ -202,6 +203,8 @@ private fun PdfReaderContent(
     var noteTarget by remember { mutableStateOf<NoteDialogTarget?>(null) }
     var pdfView by remember { mutableStateOf<PdfPageView?>(null) }
     var attached by remember { mutableStateOf(false) }
+    var pageFailed by remember { mutableStateOf(false) }
+    val canSearch = supportsPdfSearch()
 
     val highlightPalette = appSettings?.highlightPalette ?: HighlightPalette()
     val selectionLayout = appSettings?.selectionActionLayout ?: SelectionActionLayout.default
@@ -244,7 +247,7 @@ private fun PdfReaderContent(
     val progress = ReaderProgress(
         position = vm.page + 1,
         totalPositions = vm.pageCount.coerceAtLeast(1),
-        totalProgression = if (vm.pageCount <= 1) 0f else vm.page.toFloat() / (vm.pageCount - 1),
+        totalProgression = pdfProgression(vm.page, vm.pageCount).toFloat(),
         chapterTitle = titleAt(vm.page),
         minutesLeftInChapter = 0,
         minutesLeftInBook = 0,
@@ -269,10 +272,18 @@ private fun PdfReaderContent(
             factory = { ctx ->
                 PdfPageView(ctx).also { view ->
                     view.listener = object : PdfPageView.Listener {
-                        override fun onPageChanged(page: Int, offsetFraction: Float) =
-                            vm.onPageChanged(page, offsetFraction)
+                        override fun onPageRequested(page: Int) {
+                            pageFailed = false
+                            vm.onPageRequested(page)
+                        }
 
-                        override fun onPageReady(page: Int, pageCount: Int) = Unit
+                        override fun onPageRendered(page: Int, offsetFraction: Float) =
+                            vm.onPageRendered(page, offsetFraction)
+
+                        override fun onPageError() {
+                            pageFailed = true
+                            chromeVisible = true
+                        }
 
                         override fun onSelectionChanged(state: PdfPageView.PdfSelectionState?) {
                             selection = state
@@ -313,6 +324,15 @@ private fun PdfReaderContent(
             modifier = Modifier.fillMaxSize(),
         )
 
+        if (pageFailed) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(stringResource(R.string.pdf_page_failed), color = theme.chromeForeground)
+                TextButton(onClick = { pdfView?.goToPage(vm.page) }) {
+                    Text(stringResource(R.string.catalog_retry))
+                }
+            }
+        }
+
         // ---- top bar: the EPUB reader's bar, without the "Aa" a PDF cannot honour ----
         AnimatedVisibility(
             visible = chromeVisible,
@@ -339,11 +359,13 @@ private fun PdfReaderContent(
                         }
                     },
                     actions = {
-                        IconButton(onClick = {
-                            showSearch = true
-                            chromeVisible = false
-                        }) {
-                            Icon(Icons.Outlined.Search, stringResource(R.string.reader_search))
+                        if (canSearch) {
+                            IconButton(onClick = {
+                                showSearch = true
+                                chromeVisible = false
+                            }) {
+                                Icon(Icons.Outlined.Search, stringResource(R.string.reader_search))
+                            }
                         }
                         IconButton(onClick = {
                             contentsTab = 0
@@ -547,10 +569,10 @@ private fun PdfReaderContent(
     // ---- sheets ----
     if (showMore) {
         PdfMoreSheet(
-            onSearch = {
+            onSearch = if (canSearch) ({
                 showMore = false
                 showSearch = true
-            },
+            }) else null,
             onDisplay = {
                 showMore = false
                 showDisplay = true
@@ -575,7 +597,7 @@ private fun PdfReaderContent(
             onDismiss = { showDisplay = false },
         )
     }
-    if (showSearch) {
+    if (canSearch && showSearch) {
         PdfSearchSheet(
             query = searchQuery,
             onQuery = { searchQuery = it },
@@ -610,7 +632,13 @@ private fun PdfReaderContent(
             confirmButton = {
                 TextButton(onClick = {
                     deleteConfirm = false
-                    vm.forgetBook { (context as? Activity)?.finish() }
+                    vm.forgetBook(
+                        onDone = { (context as? Activity)?.finish() },
+                        onError = {
+                            Toast.makeText(context, R.string.pdf_delete_failed, Toast.LENGTH_LONG).show()
+                            (context as? Activity)?.finish()
+                        },
+                    )
                 }) { Text(stringResource(android.R.string.ok)) }
             },
             dismissButton = {

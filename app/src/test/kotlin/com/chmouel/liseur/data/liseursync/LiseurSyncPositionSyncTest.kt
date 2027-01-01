@@ -100,6 +100,34 @@ class LiseurSyncPositionSyncTest {
     }
 
     @Test
+    fun localPdfsSkipResolutionIncomingPositionsAndSessionUploadsEvenWithAStaleAlias() = runTest {
+        connect()
+        val pdf = local().copy(url = "pdf:old", source = "pdf", localUri = null)
+        db.bookDao().upsert(pdf)
+        db.bookDao().upsert(pdf.copy(url = "pdf:new"))
+        alias(bookUrl = pdf.url)
+        closedSession(0.0, 1.0, bookUrl = pdf.url)
+        val sync = sync()
+        assertFalse(sync.canSync(pdf.url))
+        assertEquals(SyncOutcome.NotApplicable, sync.syncBook(pdf.url))
+        assertEquals(0, server.requestCount)
+        assertTrue(db.readingSessionDao().awaitingUploadTo(peer(), 1).isEmpty())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.target.startsWith("/v1/changes")) {
+                    json("""{"ops":[${op(seq = 9, progression = 0.75)}],"high_water":9}""")
+                } else {
+                    MockResponse(code = 400)
+                }
+        }
+        assertEquals(SyncOutcome.Success, sync.syncAll())
+        assertTrue(requests().single().target.startsWith("/v1/changes"))
+        assertEquals(9L, db.remoteServerDao().get()!!.syncCursorSeq)
+        assertNull(db.readingProgressDao().get(pdf.url))
+        assertNull(db.syncPeerStateDao().get(pdf.url, peer()))
+    }
+
+    @Test
     fun `Spotify refresh imports a catalog book position through the regular changes feed`() = runTest {
         connect()
         db.bookDao().upsert(local().copy(remoteUuid = "catalog-1"))

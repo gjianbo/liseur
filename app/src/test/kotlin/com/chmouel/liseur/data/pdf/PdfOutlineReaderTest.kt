@@ -1,6 +1,7 @@
 package com.chmouel.liseur.data.pdf
 
 import java.io.File
+import java.io.RandomAccessFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,6 +21,28 @@ class PdfOutlineReaderTest {
         assertEquals(1, result.outline[0].depth)
         assertEquals("第二章 继续", result.outline[1].title)
         assertEquals(2, result.outline[1].pageIndex)
+    }
+
+    @Test
+    fun readsOutlineAcrossLargeSparseGap() {
+        val original = javaClass.classLoader!!.getResourceAsStream("pdf/classic_outline.pdf")
+            .use { it.readBytes().toString(Charsets.ISO_8859_1) }
+        val xref = original.indexOf("xref\n")
+        val offset = 512L * 1024 * 1024 - 2 // Split the xref keyword across windows.
+        val file = File.createTempFile("large-outline", ".pdf")
+        try {
+            RandomAccessFile(file, "rw").use { out ->
+                out.writeBytes(original.substring(0, xref))
+                out.seek(offset)
+                out.writeBytes(original.substring(xref).replace("startxref\n$xref", "startxref\n$offset"))
+            }
+            val result = PdfOutlineReader.read(file)
+            assertEquals(3, result.pageCount)
+            assertEquals(listOf(1, 2), result.outline.map { it.pageIndex })
+            assertEquals("Ada", result.info.author)
+        } finally {
+            file.delete()
+        }
     }
 
     @Test

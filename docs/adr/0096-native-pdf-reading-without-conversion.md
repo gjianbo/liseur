@@ -47,8 +47,12 @@ PDF files are read directly, in their own reader:
   `url = "pdf:<sha256>"` and `source = "pdf"`, the same bridge pattern as
   Markdown. They are excluded from EPUB upload, backup and sync paths.
 - Progress is projected onto `reading_progress` the same way Markdown does
-  (`locatorJson = "{}"`, whole-book fraction). Reading time uses the existing
-  `ReadingSessionManager`.
+  (`locatorJson = "{}"`, whole-book fraction). The scrubber and the shelf use
+  the same page scale. The first page is 0% and the last 100%. A single page
+  reaches 100% when rendered. Pan offsets only affect viewport restoration.
+  The first successful render starts foreground timing through the existing
+  `ReadingSessionManager`. A failed page can be retried or skipped without
+  overwriting the last readable position.
 
 ## Consequences
 

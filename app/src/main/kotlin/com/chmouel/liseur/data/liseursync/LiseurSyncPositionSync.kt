@@ -20,6 +20,8 @@ import com.chmouel.liseur.data.db.WorkAlias
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.data.library.FinishedState
 import com.chmouel.liseur.data.markdown.MdShelfBridge
+import com.chmouel.liseur.data.pdf.PdfShelfBridge
+import com.chmouel.liseur.data.pdf.isPdfBook
 import com.chmouel.liseur.data.remote.BookSyncMode
 import com.chmouel.liseur.data.remote.failureForCode
 import com.chmouel.liseur.data.remote.AccountWriteGate
@@ -345,6 +347,7 @@ class LiseurSyncPositionSync(
     }
 
     override suspend fun canSync(bookUrl: String): Boolean {
+        if (PdfShelfBridge.isPdfUrl(bookUrl)) return false
         val account = account() ?: return false
         // Every book can, in principle: the server resolves a file by
         // its hashes and does not care where the file came from, which
@@ -820,6 +823,8 @@ class LiseurSyncPositionSync(
     // -- The run ----------------------------------------------------------
 
     private suspend fun run(book: String?, progressOnly: Boolean = false): SyncOutcome {
+        // Fork: a PDF shelf projection has no remote position or work identity.
+        if (book != null && PdfShelfBridge.isPdfUrl(book)) return SyncOutcome.NotApplicable
         val markdownEpoch = accountGate?.epoch() ?: 0L
         // FORK(gjianbo/liseur): each early return says so in the log. A run that
         // does nothing used to be silent: the worker reported success, no line
@@ -890,7 +895,7 @@ class LiseurSyncPositionSync(
         // under; a bundle resolves by its digest alone, never by title, because
         // the server gives one no title-author alias. See docs/UPSTREAM_EDITS.md.
         val books = if (book == null) {
-            bookDao.allOnce()
+            bookDao.allOnce().filterNot { it.isPdfBook() }
         } else {
             listOfNotNull(bookDao.getByUrl(book))
         }

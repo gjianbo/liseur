@@ -9,8 +9,6 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
-import com.chmouel.liseur.data.db.BookDao
-import com.chmouel.liseur.data.db.LiseurDatabase
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -34,10 +32,9 @@ sealed interface PdfImportResult {
  */
 class PdfLibraryImporter(
     context: Context,
-    private val bookDao: BookDao,
-    private val database: LiseurDatabase,
     private val dao: PdfBookDao,
     private val bridge: PdfShelfBridge,
+    private val awaitCleanup: suspend (String) -> Unit,
 ) {
     private val appContext = context.applicationContext
     private val booksDirectory = File(File(appContext.filesDir, "pdf"), "books")
@@ -64,6 +61,7 @@ class PdfLibraryImporter(
             if (temporary.length() == 0L) return@withContext PdfImportResult.Failed
             val bookId = digest.digest().joinToString("") { "%02x".format(it) }
 
+            awaitCleanup(PdfShelfBridge.urlFor(bookId))
             val existing = dao.book(bookId)
             if (existing != null && File(existing.filePath).isFile) {
                 bridge.register(existing)
@@ -121,18 +119,10 @@ class PdfLibraryImporter(
     suspend fun forgetBooks(urls: List<String>) = withContext(Dispatchers.IO) {
         urls.forEach { url ->
             val bookId = PdfShelfBridge.bookIdOf(url) ?: return@forEach
-            val entity = dao.book(bookId)
-            val file = entity?.filePath?.let(::File) ?: File(booksDirectory, "$bookId.pdf")
-            runCatching { if (file.isFile) file.delete() }
-            val cover = entity?.coverPath?.let(::File) ?: File(coversDirectory, "$bookId.png")
-            runCatching { if (cover.isFile) cover.delete() }
-            dao.deleteAnnotations(bookId)
-            dao.deleteBookmarks(bookId)
-            dao.deleteProgress(bookId)
-            dao.deleteBook(bookId)
-            // The shelf row too, so the book leaves the library in the same
-            // breath. Idempotent: BookRemoval may already have deleted it.
-            bridge.unregister(bookId)
+            // Only BookRemoval owns the shelf. Never delete a newly re-imported shelf row here.
+            val entity = dao.removeBook(bookId) ?: return@forEach
+            File(entity.filePath).delete()
+            entity.coverPath?.let { File(it).delete() }
         }
     }
 
@@ -208,7 +198,7 @@ private fun String.removeSuffixIgnoreCase(suffix: String): String =
     if (endsWith(suffix, ignoreCase = true)) dropLast(suffix.length) else this
 
 /** True when the picked content starts with the PDF signature. */
-fun looksLikePdf(context: Context, uri: Uri): Boolean =
+suspend fun looksLikePdf(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
     runCatching {
         context.contentResolver.openInputStream(uri)?.use { stream ->
             val header = ByteArray(5)
@@ -221,3 +211,4 @@ fun looksLikePdf(context: Context, uri: Uri): Boolean =
             read == 5 && String(header, Charsets.US_ASCII) == "%PDF-"
         } == true
     }.getOrDefault(false)
+}

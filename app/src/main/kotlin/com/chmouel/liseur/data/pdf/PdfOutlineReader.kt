@@ -3,6 +3,7 @@ package com.chmouel.liseur.data.pdf
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 
@@ -15,15 +16,16 @@ import java.util.zip.Inflater
  */
 object PdfOutlineReader {
 
-    fun read(file: File): PdfReadResult = read(file.readBytes())
-
+    fun read(file: File): PdfReadResult = runCatching {
+        RandomAccessFile(file, "r").use { input ->
+            // Xref offsets in this parser are Ints. Rendering remains available for larger files.
+            if (input.length() > Int.MAX_VALUE) return PdfReadResult()
+            Parser(FileBytes(input)).read()
+        }
+    }.getOrDefault(PdfReadResult())
 
     internal fun read(bytes: ByteArray): PdfReadResult =
-        try {
-            Parser(bytes).read()
-        } catch (_: Throwable) {
-            PdfReadResult()
-        }
+        runCatching { Parser(MemoryBytes(bytes)).read() }.getOrDefault(PdfReadResult())
 }
 
 private sealed interface PdfValue
@@ -53,7 +55,49 @@ private data object PdfNull : PdfValue
 private const val MAX_STREAM_BYTES = 32 * 1024 * 1024
 private const val MAX_OUTLINE_ENTRIES = 2000
 
-private class Cursor(val data: ByteArray, var pos: Int) {
+private interface PdfBytes {
+    val size: Int
+    operator fun get(index: Int): Byte
+    fun slice(start: Int, end: Int): ByteArray
+    fun text(start: Int, end: Int): String {
+        require(end - start <= 64 * 1024)
+        return String(slice(start, end), Charsets.ISO_8859_1)
+    }
+}
+
+private class MemoryBytes(private val bytes: ByteArray) : PdfBytes {
+    override val size = bytes.size
+    override fun get(index: Int) = bytes[index]
+    override fun slice(start: Int, end: Int) = bytes.copyOfRange(start, end)
+}
+
+/** Keep only the current window. Xref jumps skip image streams without reading them. */
+private class FileBytes(private val input: RandomAccessFile) : PdfBytes {
+    override val size = input.length().toInt()
+    private val window = ByteArray(64 * 1024)
+    private var base = -window.size
+
+    override fun get(index: Int): Byte {
+        require(index in 0 until size)
+        if (index < base || index - base !in window.indices) {
+            base = index - index % window.size
+            input.seek(base.toLong())
+            input.readFully(window, 0, minOf(window.size, size - base))
+        }
+        return window[index - base]
+    }
+
+    override fun slice(start: Int, end: Int): ByteArray {
+        require(start >= 0 && end in start..size)
+        if (base >= 0 && start >= base && end - base <= window.size) {
+            return window.copyOfRange(start - base, end - base)
+        }
+        input.seek(start.toLong())
+        return ByteArray(end - start).also { input.readFully(it) }
+    }
+}
+
+private class Cursor(val data: PdfBytes, var pos: Int) {
     val len: Int get() = data.size
 
     fun peek(): Int = if (pos < len) data[pos].toInt() and 0xFF else -1
@@ -86,7 +130,7 @@ private class Cursor(val data: ByteArray, var pos: Int) {
             if (isWhitespace(c) || isDelimiter(c)) break
             pos++
         }
-        return String(data, start, pos - start, Charsets.ISO_8859_1)
+        return data.text(start, pos)
     }
 
     private fun isWhitespace(c: Int) = c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32
@@ -94,7 +138,7 @@ private class Cursor(val data: ByteArray, var pos: Int) {
     private fun isDelimiter(c: Int) = c == 40 || c == 41 || c == 60 || c == 62 || c == 91 || c == 93 || c == 123 || c == 125 || c == 47 || c == 37
 }
 
-private class Parser(private val data: ByteArray) {
+private class Parser(private val data: PdfBytes) {
     private class Entry(val offset: Int = -1, val streamObj: Int = -1, val streamIndex: Int = -1)
 
     private val xref = HashMap<Int, Entry>()
@@ -121,7 +165,7 @@ private class Parser(private val data: ByteArray) {
 
     private fun findStartXref(): Int? {
         val start = maxOf(0, data.size - 2048)
-        val tail = String(data, start, data.size - start, Charsets.ISO_8859_1)
+        val tail = data.text(start, data.size)
         val at = tail.lastIndexOf("startxref")
         if (at < 0) return null
         var i = at + "startxref".length
@@ -166,10 +210,12 @@ private class Parser(private val data: ByteArray) {
             }
             val start = c.readToken().toIntOrNull() ?: return null
             val count = c.readToken().toIntOrNull() ?: return null
+            if (count !in 0..(c.len - c.pos)) return null
             repeat(count) {
                 val offsetText = c.readToken()
                 c.readToken()
                 val flag = c.readToken()
+                if (flag.isEmpty()) return null
                 val objectOffset = offsetText.toIntOrNull()
                 if (flag == "n" && objectOffset != null && objectOffset > 0) {
                     val number = start + it
@@ -296,7 +342,8 @@ private class Parser(private val data: ByteArray) {
         val bytes = decodeStream(stream) ?: return emptyMap()
         val count = numberInt(stream.dict["/N"]) ?: return emptyMap()
         val first = numberInt(stream.dict["/First"]) ?: return emptyMap()
-        val header = Cursor(bytes, 0)
+        val objects = MemoryBytes(bytes)
+        val header = Cursor(objects, 0)
         val pairs = ArrayList<Pair<Int, Int>>()
         repeat(count) {
             val objectNumber = header.readToken().toIntOrNull() ?: return emptyMap()
@@ -309,7 +356,7 @@ private class Parser(private val data: ByteArray) {
             if (start !in 0 until bytes.size) return@forEachIndexed
             val end = pairs.getOrNull(index + 1)?.let { first + it.second } ?: bytes.size
             if (end <= start) return@forEachIndexed
-            val c = Cursor(bytes, start)
+            val c = Cursor(objects, start)
             val value = runCatching { readValue(c) }.getOrNull() ?: return@forEachIndexed
             map[objectNumber] = value
         }
@@ -353,6 +400,7 @@ private class Parser(private val data: ByteArray) {
         val out = ByteArrayOutputStream()
         while (c.pos < c.len) {
             val b = c.data[c.pos].toInt() and 0xFF
+            require(out.size() < 64 * 1024)
             if (b == 35 && c.pos + 2 < c.len) {
                 val hi = hexValue(c.data[c.pos + 1].toInt() and 0xFF)
                 val lo = hexValue(c.data[c.pos + 2].toInt() and 0xFF)
@@ -374,6 +422,7 @@ private class Parser(private val data: ByteArray) {
         val out = ByteArrayOutputStream()
         var depth = 1
         while (c.pos < c.len) {
+            require(out.size() < 1024 * 1024)
             val b = c.data[c.pos].toInt() and 0xFF
             c.pos++
             when (b) {
@@ -425,6 +474,7 @@ private class Parser(private val data: ByteArray) {
         val out = ByteArrayOutputStream()
         var high = -1
         while (c.pos < c.len) {
+            require(out.size() < 1024 * 1024)
             val b = c.data[c.pos].toInt() and 0xFF
             c.pos++
             if (b == 0x3E) break
@@ -490,7 +540,7 @@ private class Parser(private val data: ByteArray) {
             c.pos++
             return PdfNull
         }
-        val token = String(c.data, start, c.pos - start, Charsets.ISO_8859_1)
+        val token = c.data.text(start, c.pos)
         val number = token.toIntOrNull()
         if (number == null || token.contains('.')) return PdfNum(token)
         val afterFirst = c.pos
@@ -498,7 +548,7 @@ private class Parser(private val data: ByteArray) {
         var p = c.pos
         while (p < c.len && c.data[p].toInt() and 0xFF in 0x30..0x39) p++
         if (p > c.pos) {
-            val second = String(c.data, c.pos, p - c.pos, Charsets.ISO_8859_1).toIntOrNull()
+            val second = c.data.text(c.pos, p).toIntOrNull()
             var q = p
             while (q < c.len && (c.data[q] == 32.toByte() || c.data[q] == 10.toByte() || c.data[q] == 13.toByte() || c.data[q] == 9.toByte())) q++
             if (second != null && q < c.len && c.data[q] == 'R'.code.toByte()) {
@@ -522,7 +572,8 @@ private class Parser(private val data: ByteArray) {
     private fun decodeStream(stream: PdfStream): ByteArray? {
         val rawEnd = (stream.start + stream.length).coerceAtMost(data.size)
         if (stream.start !in 0 until rawEnd) return null
-        val raw = data.copyOfRange(stream.start, rawEnd)
+        if (stream.length > MAX_STREAM_BYTES) return null
+        val raw = data.slice(stream.start, rawEnd)
         val filters = when (val f = resolve(stream.dict["/Filter"])) {
             is PdfName -> listOf(f.value)
             is PdfArray -> f.items.mapNotNull { (resolve(it) as? PdfName)?.value }
@@ -761,7 +812,7 @@ private class Parser(private val data: ByteArray) {
         else -> -1
     }
 
-    private fun indexOf(source: ByteArray, word: String, from: Int): Int {
+    private fun indexOf(source: PdfBytes, word: String, from: Int): Int {
         val target = word.toByteArray(Charsets.ISO_8859_1)
         var i = maxOf(0, from)
         outer@ while (i <= source.size - target.size) {

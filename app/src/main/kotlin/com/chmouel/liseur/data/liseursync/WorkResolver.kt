@@ -4,6 +4,7 @@ import android.util.Log
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.WorkAlias
 import com.chmouel.liseur.data.markdown.isMarkdownBook
+import com.chmouel.liseur.data.pdf.isPdfBook
 import com.chmouel.liseur.data.db.WorkAmbiguity
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.data.library.BookFingerprintStore
@@ -144,7 +145,7 @@ class WorkResolver(
         baseUrl: String,
         credentials: RemoteCredentials,
     ): WorkAlias? {
-        if (identifiers.isEmpty()) return null
+        if (book.isPdfBook() || identifiers.isEmpty()) return null
         val answer = try {
             http.post(
                 LiseurSyncApi.url(baseUrl, LiseurSyncApi.RESOLVE), credentials,
@@ -194,6 +195,8 @@ class WorkResolver(
         baseUrl: String,
         credentials: RemoteCredentials,
     ): WorkResolution {
+        // Fork: never resolve a local PDF by its filename, even on a direct retry.
+        if (book.isPdfBook()) return WorkResolution.Unresolved(cause = null)
         val existing = dao.alias(book.url, peerId)
         val mismatch = existing?.takeIf { conflicts(it, book) }
         if (mismatch != null) {
@@ -239,6 +242,8 @@ class WorkResolver(
         credentials: RemoteCredentials,
         timeoutMillis: Long? = null,
     ): WorkResolution {
+        // Fork: never resolve a local PDF by its filename, even on a direct retry.
+        if (book.isPdfBook()) return WorkResolution.Unresolved(cause = null)
         val existing = dao.alias(book.url, peerId)
         val mismatch = existing?.takeIf { conflicts(it, book) }
         if (mismatch != null) {

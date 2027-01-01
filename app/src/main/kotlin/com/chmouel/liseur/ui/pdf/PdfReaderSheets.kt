@@ -309,7 +309,7 @@ private fun EmptyMessage(textRes: Int) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PdfMoreSheet(
-    onSearch: () -> Unit,
+    onSearch: (() -> Unit)?,
     onDisplay: () -> Unit,
     onBookInfo: () -> Unit,
     /** Takes the book and its marks off this device; there is no undo. */
@@ -325,16 +325,18 @@ internal fun PdfMoreSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ) {
-                PdfMoreRow(
-                    icon = Icons.Default.Search,
-                    title = stringResource(R.string.reader_search),
-                    subtitle = stringResource(R.string.md_more_search_detail),
-                    onClick = onSearch,
-                )
+            if (onSearch != null) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    PdfMoreRow(
+                        icon = Icons.Default.Search,
+                        title = stringResource(R.string.reader_search),
+                        subtitle = stringResource(R.string.md_more_search_detail),
+                        onClick = onSearch,
+                    )
+                }
             }
             Surface(
                 shape = RoundedCornerShape(18.dp),

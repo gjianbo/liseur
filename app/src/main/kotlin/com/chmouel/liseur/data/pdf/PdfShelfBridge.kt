@@ -49,14 +49,9 @@ class PdfShelfBridge(private val bookDao: BookDao) {
         if (row != existing) bookDao.upsert(row)
     }
 
-    suspend fun unregister(bookId: String) {
-        bookDao.deleteByUrls(listOf(urlFor(bookId)))
-    }
-
     /** Called when a PDF is opened, so "last read" and stats stay live. */
     suspend fun markOpened(book: PdfBookEntity) {
         val url = urlFor(book.bookId)
-        if (bookDao.getByUrl(url) == null) register(book)
         bookDao.touchLastOpened(url, System.currentTimeMillis())
     }
 }

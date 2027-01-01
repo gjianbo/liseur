@@ -2818,6 +2818,8 @@
     <string name="pdf_note_title">Note</string>
     <string name="pdf_note_hint">Write a note</string>
     <string name="pdf_save">Save</string>
+    <string name="pdf_page_failed">Could not display this page.</string>
+    <string name="pdf_delete_failed">Could not delete this PDF.</string>
     <string name="pdf_open_failed">Could not open this PDF.</string>
     <string name="pdf_import_encrypted">This PDF is password protected and cannot be opened.</string>
     <string name="pdf_import_corrupt">This file is not a readable PDF.</string>

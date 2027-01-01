@@ -2648,6 +2648,8 @@
     <string name="pdf_note_title">笔记</string>
     <string name="pdf_note_hint">写笔记</string>
     <string name="pdf_save">保存</string>
+    <string name="pdf_page_failed">此页无法显示，可重试或翻到其他页。</string>
+    <string name="pdf_delete_failed">无法删除这本 PDF。</string>
     <string name="pdf_open_failed">无法打开这本 PDF。</string>
     <string name="pdf_import_encrypted">这本 PDF 受密码保护，无法打开。</string>
     <string name="pdf_import_corrupt">这个文件不是可读的 PDF。</string>

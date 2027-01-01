@@ -851,7 +851,7 @@ stays selectable.
 | File | Where | Change |
 |---|---|---|
 | `AppContainer.kt` | after the Markdown registrations | lazy `pdfBooksDatabase`, `pdfShelfBridge`, `pdfAnnotationRepository`, `pdfLibrary` |
-| `AppContainer.kt` | book-removal hook after `mdImporter.forgetBooks(urls)` | `applicationScope.launch { pdfLibrary.forgetBooks(urls) }` |
+| `AppContainer.kt` | book-removal hooks | Forget PDF shelf progress in the library transaction. After commit, finish private cleanup before allowing re-import. |
 | `MainActivity.kt` | add-book picker callback | `if (importPickedPdf(context, uri)) return@launch` after the Markdown check |
 | `reader/ReaderActivity.kt` | `intent()` routing | `PdfShelfBridge.isPdfUrl(url)` branch to `PdfReaderActivity` |
 | `AndroidManifest.xml` | after `MdReaderActivity` | `PdfReaderActivity` (not exported) |
@@ -862,6 +862,10 @@ stays selectable.
 | `data/library/LocalLibraryRepository.kt` | `shelfAndBinding` candidate filter | PDF stub not matched as existing EPUB copy |
 | `data/library/AnnotationBackupRepository.kt` | preview/restore/known lists | PDF URLs treated as non-EPUB, never restored into `annotations` |
 | `data/liseursync/LiseurSyncAnnotations.kt` | selection/annotation guards | PDF URLs treated like Markdown stubs |
+| `data/liseursync/LiseurSyncPositionSync.kt` | `canSync` and `run` | Skip PDF URLs for both individual and full sync. |
+| `data/liseursync/WorkResolver.kt` | resolution entry points | Keep local PDF titles and authors out of work resolution. |
+| `data/db/WorkIdentity.kt` | alias queries | Exclude stale PDF matches from sync and suggestions. |
+| `data/db/ReadingSession.kt` | `awaitingUploadTo` | Exclude PDF sessions before applying the batch limit. |
 | `res/values*/strings.xml` | `pdf_*` keys | nine locale files |
 
 **Why.** PDF books are stubs on the shelf like Markdown; upstream paths that assume an EPUB file or a Readium locator must not touch them.

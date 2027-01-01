@@ -8,6 +8,13 @@ import com.chmouel.liseur.domain.FinishedOverride
 import com.chmouel.liseur.domain.ReadingStatus
 import com.chmouel.liseur.domain.readingStatusFor
 
+/** Match the scrubber. Zoom and pan change the saved viewport, never the page number. */
+internal fun pdfProgression(page: Int, pageCount: Int): Double = when {
+    pageCount <= 0 -> 0.0
+    pageCount == 1 -> 1.0
+    else -> page.coerceIn(0, pageCount - 1).toDouble() / (pageCount - 1)
+}
+
 /**
  * Writes a PDF position onto the shelf row that represents the book, so the
  * shelf shows a fraction, a status and a "last read" time. The exact place

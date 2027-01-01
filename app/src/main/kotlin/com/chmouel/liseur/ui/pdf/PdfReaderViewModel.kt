@@ -6,6 +6,7 @@ import android.app.Application
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
+import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,7 +14,6 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.chmouel.liseur.container
-import com.chmouel.liseur.data.library.ReadingSessionRecorder
 import com.chmouel.liseur.data.pdf.PdfAnnotationEntity
 import com.chmouel.liseur.data.pdf.PdfBookEntity
 import com.chmouel.liseur.data.pdf.PdfBookmarkEntity
@@ -22,6 +22,7 @@ import com.chmouel.liseur.data.pdf.PdfOutlineEntry
 import com.chmouel.liseur.data.pdf.PdfProgressEntity
 import com.chmouel.liseur.data.pdf.PdfProgressProjection
 import com.chmouel.liseur.data.pdf.PdfShelfBridge
+import com.chmouel.liseur.data.pdf.pdfProgression
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@ChecksSdkIntAtLeast(api = Build.VERSION_CODES.VANILLA_ICE_CREAM)
+internal fun supportsPdfSearch(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
 
 /** One hit of a full-book search. [bounds] are in page points. */
 data class PdfSearchResult(val page: Int, val snippet: String, val bounds: List<RectF>)
@@ -74,12 +78,12 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
     var activeMatches by mutableStateOf<List<RectF>>(emptyList())
         private set
 
-    private var recorder: ReadingSessionRecorder? = null
+    // onResume can precede every suspend point in load(). Queue it immediately.
+    private val recorder = container.readingSessions.recorder(PdfShelfBridge.urlFor(bookId))
     private var forgotten = false
     private var progressJob: Job? = null
     private var searchJob: Job? = null
-    private var lastOffset = 0f
-    private var lastProgression = 0.0
+    private var displayed: PdfProgressEntity? = null
 
     init {
         viewModelScope.launch { dao.bookmarks(bookId).collect { bookmarks = it } }
@@ -116,86 +120,82 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
         startPage = (saved?.page ?: 0).coerceIn(0, maxOf(0, document.pageCount - 1))
         startOffset = (saved?.offsetFraction ?: 0.0).toFloat().coerceIn(0f, 1f)
         page = startPage
-        lastOffset = startOffset
-        lastProgression = if (document.pageCount > 0) {
-            ((startPage + startOffset) / document.pageCount).toDouble().coerceIn(0.0, 1.0)
-        } else {
-            0.0
-        }
-        recorder = container.readingSessions.recorder(PdfShelfBridge.urlFor(bookId)).also { it.onReaderReady() }
         ready = true
     }
 
     // ---- lifecycle ----
 
     fun onResumed() {
-        recorder?.onResumed()
+        recorder.onResumed()
     }
 
     fun onPaused() {
-        recorder?.onPaused()
-        viewModelScope.launch { persist() }
+        recorder.onPaused()
+        progressJob?.cancel()
+        displayed?.let { position -> viewModelScope.launch { persist(position) } }
     }
 
-    fun onPageChanged(newPage: Int, offsetFraction: Float) {
-        if (!ready) return
-        page = newPage
-        lastOffset = offsetFraction.coerceIn(0f, 1f)
-        lastProgression = if (pageCount > 0) {
-            ((newPage + lastOffset) / pageCount).toDouble().coerceIn(0.0, 1.0)
-        } else {
-            0.0
-        }
-        recorder?.onPageTurned(lastProgression)
+    fun onPageRequested(target: Int) {
+        page = target
+    }
+
+    fun onPageRendered(index: Int, offsetFraction: Float) {
+        if (!ready || forgotten || index != page) return
+        if (displayed == null) recorder.onReaderReady()
+        recorder.onPageTurned(pdfProgression(index, pageCount))
+        val position = PdfProgressEntity(
+            bookId, index, offsetFraction.coerceIn(0f, 1f).toDouble(), updatedAt = System.currentTimeMillis(),
+        )
+        displayed = position
         progressJob?.cancel()
         progressJob = viewModelScope.launch {
             delay(500)
-            persist()
+            persist(position)
         }
     }
 
-    private suspend fun persist() {
-        if (!ready || forgotten) return
-        val at = System.currentTimeMillis()
-        runCatching {
-            dao.upsertProgress(
-                PdfProgressEntity(bookId, page, lastOffset.toDouble(), updatedAt = at),
-            )
-            PdfProgressProjection.project(container.database, bookId, lastProgression, at)
+    private suspend fun persist(position: PdfProgressEntity) {
+        if (forgotten) return
+        try {
+            if (dao.saveIfPresent(position)) {
+                PdfProgressProjection.project(
+                    container.database, bookId, pdfProgression(position.page, pageCount),
+                    position.updatedAt, onlyIfNewer = true,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: android.database.SQLException) {
+            // A later checkpoint or close will retry the last displayed position.
         }
     }
 
     override fun onCleared() {
         searchJob?.cancel()
         progressJob?.cancel()
-        val snapshotPage = page
-        val snapshotOffset = lastOffset
-        val snapshotProgression = lastProgression
-        container.applicationScope.launch {
-            if (!forgotten && pageCount > 0) {
-                val at = System.currentTimeMillis()
-                runCatching {
-                    dao.upsertProgress(PdfProgressEntity(bookId, snapshotPage, snapshotOffset.toDouble(), updatedAt = at))
-                    PdfProgressProjection.project(container.database, bookId, snapshotProgression, at)
-                }
-            }
-        }
-        recorder?.close()
-        recorder = null
+        displayed?.let { position -> container.applicationScope.launch { persist(position) } }
+        recorder.close()
         session?.close()
         session = null
         super.onCleared()
     }
 
-    /** Deletes the book, its file, cover and marks, then runs [onDone] on the main thread. */
-    fun forgetBook(onDone: () -> Unit) {
+    fun forgetBook(onDone: () -> Unit, onError: () -> Unit) {
         if (forgotten) return
         forgotten = true
         progressJob?.cancel()
         searchJob?.cancel()
-        viewModelScope.launch {
-            runCatching { container.pdfLibrary.forgetBooks(listOf(PdfShelfBridge.urlFor(bookId))) }
-            onDone()
+        // The confirmed deletion must finish even if the activity closes during cleanup.
+        container.applicationScope.launch {
+            try {
+                recorder.close().await()
+                container.bookRemoval.deleteByUrls(listOf(PdfShelfBridge.urlFor(bookId)))
+                withContext(Dispatchers.Main.immediate) { onDone() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                withContext(Dispatchers.Main.immediate) { onError() }
+            }
         }
     }
 
@@ -269,7 +269,7 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
             searching = false
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        if (!supportsPdfSearch()) return
         searching = true
         searchResults = emptyList()
         searchProgress = 0 to pageCount

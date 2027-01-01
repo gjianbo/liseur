@@ -46,8 +46,9 @@ class PdfPageView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     interface Listener {
-        fun onPageChanged(page: Int, offsetFraction: Float)
-        fun onPageReady(page: Int, pageCount: Int)
+        fun onPageRequested(page: Int)
+        fun onPageRendered(page: Int, offsetFraction: Float)
+        fun onPageError()
         fun onSelectionChanged(state: PdfSelectionState?)
         fun onAnnotationTapped(id: Long)
         fun onExternalLink(uri: String)
@@ -94,6 +95,7 @@ class PdfPageView @JvmOverloads constructor(
     private var pageW = 0f
     private var pageH = 0f
     private var pageReady = false
+    private var pageFailed = false
     private var pageToken = 0
     private var pendingOffset = 0f
     private var applyPendingOffset = false
@@ -196,12 +198,12 @@ class PdfPageView @JvmOverloads constructor(
             }
 
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-                if (!pageReady) return false
-                if (zoom <= 1.005f && abs(vx) > abs(vy) * 1.5f && abs(vx) > 900f) {
+                if (!pageReady && !pageFailed) return false
+                if ((pageFailed || zoom <= 1.005f) && abs(vx) > abs(vy) * 1.5f && abs(vx) > 900f) {
                     if (vx < 0f) goToPage(pageIndex + 1) else goToPage(pageIndex - 1)
                     return true
                 }
-                if (zoom > 1.005f) {
+                if (pageReady && zoom > 1.005f) {
                     val minX = minOf(0, (width - displayWidth()).toInt())
                     val maxX = maxOf(0, (width - displayWidth()).toInt())
                     val minY = minOf(0, (height - displayHeight()).toInt())
@@ -226,7 +228,7 @@ class PdfPageView @JvmOverloads constructor(
             }
 
             override fun onLongPress(e: MotionEvent) {
-                if (!selectionActive) beginSelection(e.x, e.y)
+                if (pageReady && !selectionActive) beginSelection(e.x, e.y)
             }
         },
     )
@@ -268,19 +270,26 @@ class PdfPageView @JvmOverloads constructor(
         pendingOffset = (offset ?: 0f).coerceIn(0f, 1f)
         applyPendingOffset = offset != null
         val token = ++pageToken
-        val count = pageCount
-        listener?.onPageChanged(target, pendingOffset)
+        ++renderToken
+        pageFailed = false
+        listener?.onPageRequested(target)
         invalidate()
         s.postTask { renderer ->
-            if (target >= renderer.pageCount) return@postTask
             val info = runCatching { readPageInfo(renderer, target) }.getOrNull()
             post {
-                if (token == pageToken && target == pageIndex && info != null) {
-                    applyPageInfo(target, info)
-                }
+                if (token != pageToken) return@post
+                if (info == null) showPageError() else applyPageInfo(target, info)
             }
         }
-        listener?.onPageReady(target, count)
+    }
+
+    private fun showPageError() {
+        pageFailed = true
+        pageReady = false
+        cancelFling()
+        clearSelection()
+        listener?.onPageError()
+        invalidate()
     }
 
     fun clearSelection() {
@@ -326,6 +335,8 @@ class PdfPageView @JvmOverloads constructor(
     private fun readPageInfo(renderer: PdfRenderer, index: Int): PageInfo {
         val page = renderer.openPage(index)
         try {
+            // Some platform versions return a 0 × 0 page for a broken page-tree entry.
+            check(page.width > 0 && page.height > 0)
             val width = page.width.toFloat()
             val height = page.height.toFloat()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
@@ -348,9 +359,8 @@ class PdfPageView @JvmOverloads constructor(
             }
         }.getOrDefault(emptyList())
         val uriList = runCatching {
-            page.linkContents.mapNotNull { link: PdfPageLinkContent ->
-                val target = link.uri?.toString() ?: return@mapNotNull null
-                UriLink(link.bounds.map { RectF(it) }, target)
+            page.linkContents.map { link: PdfPageLinkContent ->
+                UriLink(link.bounds.map { RectF(it) }, link.uri.toString())
             }
         }.getOrDefault(emptyList())
         return Triple(gotoList, uriList, hasText)
@@ -358,8 +368,8 @@ class PdfPageView @JvmOverloads constructor(
 
     private fun applyPageInfo(index: Int, info: PageInfo) {
         if (index != pageIndex) return
-        pageW = info.width.coerceAtLeast(1f)
-        pageH = info.height.coerceAtLeast(1f)
+        pageW = info.width
+        pageH = info.height
         gotos = info.gotos
         uris = info.uris
         pageHasText = info.hasText
@@ -439,36 +449,39 @@ class PdfPageView @JvmOverloads constructor(
         val topPt = -py / sc
         val viewW = width
         val viewH = height
-        listener?.onPageChanged(index, currentOffsetFraction())
+        val offset = currentOffsetFraction()
         s.postTask { renderer ->
-            if (index >= renderer.pageCount) return@postTask
-            val page = runCatching { renderer.openPage(index) }.getOrNull() ?: return@postTask
-            try {
-                val rendered = Bitmap.createBitmap(viewW, viewH, Bitmap.Config.ARGB_8888)
-                rendered.eraseColor(Color.WHITE)
-                val matrix = Matrix()
-                matrix.postScale(sc, sc)
-                matrix.postTranslate(-leftPt * sc, -topPt * sc)
-                val clip = Rect(0, 0, viewW, viewH)
-                page.render(rendered, clip, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                post {
-                    if (token == renderToken && index == pageIndex) {
-                        val old = bitmap
-                        bitmap = rendered
-                        bitmapPage = index
-                        bitmapScale = sc
-                        bitmapLeftPt = leftPt
-                        bitmapTopPt = topPt
-                        invalidate()
-                        old?.recycle()
-                    } else {
-                        rendered.recycle()
+            var allocated: Bitmap? = null
+            val rendered = runCatching {
+                renderer.openPage(index).use { page ->
+                    val result = Bitmap.createBitmap(viewW, viewH, Bitmap.Config.ARGB_8888)
+                    allocated = result
+                    result.eraseColor(Color.WHITE)
+                    val matrix = Matrix().apply {
+                        postScale(sc, sc)
+                        postTranslate(px, py)
                     }
+                    page.render(result, Rect(0, 0, viewW, viewH), matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    result
                 }
-            } catch (_: Throwable) {
-                // Page was probably closed under us; the next schedule will retry.
-            } finally {
-                runCatching { page.close() }
+            }.getOrNull()
+            if (rendered == null) allocated?.recycle()
+            post {
+                if (token != renderToken || index != pageIndex) {
+                    rendered?.recycle()
+                } else if (rendered == null) {
+                    showPageError()
+                } else {
+                    val old = bitmap
+                    bitmap = rendered
+                    bitmapPage = index
+                    bitmapScale = sc
+                    bitmapLeftPt = leftPt
+                    bitmapTopPt = topPt
+                    invalidate()
+                    old?.recycle()
+                    listener?.onPageRendered(index, offset)
+                }
             }
         }
     }
@@ -589,6 +602,10 @@ class PdfPageView @JvmOverloads constructor(
     // ---- gestures ----
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (pageFailed) {
+            gestureDetector.onTouchEvent(event)
+            return true
+        }
         if (!pageReady) return true
         if (draggingHandle != 0) {
             when (event.actionMasked) {
@@ -631,6 +648,10 @@ class PdfPageView @JvmOverloads constructor(
     }
 
     private fun handleTap(x: Float, y: Float) {
+        if (pageFailed) {
+            handlePageTap(x)
+            return
+        }
         if (selectionActive) {
             clearSelection()
             return
@@ -662,14 +683,14 @@ class PdfPageView @JvmOverloads constructor(
             }
         }
         if (dw <= 0f || dh <= 0f) return
-        if (zoom <= 1.005f) {
-            when {
-                x < width * 0.3f -> goToPreviousPage()
-                x > width * 0.7f -> goToNextPage()
-                else -> listener?.onToggleChrome()
-            }
-        } else {
-            listener?.onToggleChrome()
+        if (zoom <= 1.005f) handlePageTap(x) else listener?.onToggleChrome()
+    }
+
+    private fun handlePageTap(x: Float) {
+        when {
+            x < width * 0.3f -> goToPreviousPage()
+            x > width * 0.7f -> goToNextPage()
+            else -> listener?.onToggleChrome()
         }
     }
 

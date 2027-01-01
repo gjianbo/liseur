@@ -297,10 +297,9 @@ class AppContainer(
     val pdfLibrary: com.chmouel.liseur.data.pdf.PdfLibraryImporter by lazy {
         com.chmouel.liseur.data.pdf.PdfLibraryImporter(
             context,
-            database.bookDao(),
-            database,
             pdfBooksDatabase.pdfDao(),
             pdfShelfBridge,
+            awaitCleanup = { url -> bookRemoval.awaitCleanup(url) },
         )
     }
     // ---- end fork ----
@@ -345,7 +344,12 @@ class AppContainer(
             aiPreferencesDao = database.bookAiPreferencesDao(),
             metadataDao = database.bookMetadataDao(),
             glossaryDao = database.glossaryDao(),
-            onBooksForgetting = { readingTracker.forgettingBooks(it) },
+            onBooksForgetting = { urls ->
+                readingTracker.forgettingBooks(urls)
+                // Fork: remove the PDF projection in the same transaction as its shelf row.
+                urls.filter(com.chmouel.liseur.data.pdf.PdfShelfBridge::isPdfUrl)
+                    .forEach { database.readingProgressDao().forget(it) }
+            },
             onBooksForgotten = { urls, committed ->
                 readingTracker.forgotBooks(urls, committed)
                 if (committed) {
@@ -383,7 +387,10 @@ class AppContainer(
                     applicationScope.launch { mdImporter.forgetBooks(urls) }
                     // FORK(gjianbo/liseur): a PDF book keeps its file, cover and
                     // rows in pdfbooks.db, which BookRemoval does not know about.
-                    applicationScope.launch { pdfLibrary.forgetBooks(urls) }
+                    if (urls.any(com.chmouel.liseur.data.pdf.PdfShelfBridge::isPdfUrl)) {
+                        // Keep awaitCleanup blocked until a re-import can safely reuse the same hash.
+                        withContext(NonCancellable) { pdfLibrary.forgetBooks(urls) }
+                    }
                 }
             },
             trackerKeeps = { readingTracker.keeps(it) },

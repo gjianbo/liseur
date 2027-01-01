@@ -12,6 +12,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -76,6 +77,19 @@ interface PdfBookDao {
     @Query("DELETE FROM pdf_book WHERE book_id = :bookId")
     suspend fun deleteBook(bookId: String)
 
+    @Transaction
+    suspend fun removeBook(bookId: String): PdfBookEntity? {
+        val entity = book(bookId) ?: return null
+        deleteAnnotations(bookId)
+        deleteBookmarks(bookId)
+        deleteProgress(bookId)
+        deleteBook(bookId)
+        return entity
+    }
+
+    @Query("SELECT EXISTS(SELECT 1 FROM pdf_book WHERE book_id = :bookId)")
+    suspend fun containsBook(bookId: String): Boolean
+
     @Query("SELECT * FROM pdf_book")
     suspend fun allBooks(): List<PdfBookEntity>
 
@@ -84,6 +98,16 @@ interface PdfBookDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProgress(progress: PdfProgressEntity)
+
+    // A late pause or close must not recreate a deleted book's progress.
+    @Transaction
+    suspend fun saveIfPresent(position: PdfProgressEntity): Boolean {
+        if (!containsBook(position.bookId)) return false
+        val previous = progress(position.bookId)
+        if (previous != null && previous.updatedAt > position.updatedAt) return false
+        upsertProgress(position)
+        return true
+    }
 
     @Query("DELETE FROM pdf_progress WHERE book_id = :bookId")
     suspend fun deleteProgress(bookId: String)
