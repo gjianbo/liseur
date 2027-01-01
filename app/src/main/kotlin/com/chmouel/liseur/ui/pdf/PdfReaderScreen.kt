@@ -529,7 +529,13 @@ private fun PdfReaderContent(
                 onExplain = {
                     explainJob?.cancel()
                     explainJob = scope.launch {
-                        val pageText = vm.pageText(selected.page)
+                        // A selection can span pages; give the explainer the text of all of them.
+                        val pageText = buildString {
+                            for (page in selected.parts.map { it.page }.distinct()) {
+                                if (isNotEmpty()) append('\n')
+                                append(vm.pageText(page))
+                            }
+                        }
                         if (vm.page != selected.page || view.hasSelection) return@launch
                         explanation = target
                         explainer.ask(selected.text, pageText, chapterId = "p${selected.page}")

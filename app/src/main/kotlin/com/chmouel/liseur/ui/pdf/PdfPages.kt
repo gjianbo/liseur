@@ -25,7 +25,12 @@ internal fun pdfTextSupported(api: Int, extension: Int): Boolean =
 
 internal fun supportsPdfSearch(): Boolean {
     val api = Build.VERSION.SDK_INT
-    val extension = if (api >= 31 && api < 35) SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) else 0
+    if (api >= 35) return true
+    val extension = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S)
+    } else {
+        0
+    }
     return pdfTextSupported(api, extension)
 }
 

@@ -87,7 +87,13 @@ class PdfPageView @JvmOverloads constructor(
 
     var filterMode: Int = 0
         set(value) {
+            if (field == value) return
             field = value
+            if (value == PdfTone.SMART) {
+                if (preview == null && pageReady) scheduleRender(0)
+            } else {
+                recyclePreview()
+            }
             invalidate()
         }
 
@@ -310,7 +316,7 @@ class PdfPageView @JvmOverloads constructor(
         zoom = 1f
         panX = 0f
         panY = 0f
-        preview = null
+        recyclePreview()
         jumpTop = topFraction
         jumpPoint = topPoint
         pageIndex = target
@@ -593,7 +599,7 @@ class PdfPageView @JvmOverloads constructor(
         val topPt = -py / sc
         val viewW = width
         val viewH = height
-        val needsPreview = preview == null
+        val needsPreview = preview == null && filterMode == PdfTone.SMART
         s.postTask { renderer ->
             var small: Preview? = null
             var allocated: Bitmap? = null
@@ -611,15 +617,26 @@ class PdfPageView @JvmOverloads constructor(
                     result
                 }
             }.getOrNull()
-            if (rendered == null) allocated?.recycle()
+            if (rendered == null) {
+                allocated?.recycle()
+                small?.bitmap?.recycle()
+            }
             post {
                 if (token != renderToken || index != pageIndex) {
                     rendered?.recycle()
+                    small?.bitmap?.recycle()
                 } else if (rendered == null) {
                     showPageError()
                 } else {
                     val old = bitmap
-                    if (small != null) preview = small
+                    if (small != null) {
+                        if (filterMode == PdfTone.SMART) {
+                            recyclePreview()
+                            preview = small
+                        } else {
+                            small.bitmap.recycle()
+                        }
+                    }
                     bitmap = rendered
                     bitmapPage = index
                     bitmapScale = sc
@@ -1167,9 +1184,14 @@ class PdfPageView @JvmOverloads constructor(
         selectToken++
         val old = bitmap
         bitmap = null
-        preview = null
+        recyclePreview()
         old?.recycle()
         scroller.abortAnimation()
+    }
+
+    private fun recyclePreview() {
+        preview?.bitmap?.let { if (!it.isRecycled) it.recycle() }
+        preview = null
     }
 
     override fun onDetachedFromWindow() {
