@@ -46,6 +46,8 @@ internal val READER_BACKUP_TYPES = mapOf(
     "md_wrap_code" to BackupValueType.BOOLEAN,
     "md_hide_chapter_title" to BackupValueType.BOOLEAN,
     "md_footer_fields" to BackupValueType.STRING_SET,
+    "pdf_filter_mode" to BackupValueType.INT,
+    "pdf_brightness" to BackupValueType.FLOAT,
 )
 
 /**
@@ -129,6 +131,10 @@ class ReaderPreferencesRepository(private val store: DataStore<Preferences>) {
         val MD_WRAP_CODE = booleanPreferencesKey("md_wrap_code")
         val MD_HIDE_CHAPTER_TITLE = booleanPreferencesKey("md_hide_chapter_title")
         val MD_FOOTER_FIELDS = stringSetPreferencesKey("md_footer_fields")
+
+        // FORK(gjianbo/liseur): the PDF page tone and brightness, kept beside the other reader preferences so they are still chosen when the next PDF opens.
+        val PDF_FILTER_MODE = intPreferencesKey("pdf_filter_mode")
+        val PDF_BRIGHTNESS = floatPreferencesKey("pdf_brightness")
     }
 
     /**
@@ -136,6 +142,15 @@ class ReaderPreferencesRepository(private val store: DataStore<Preferences>) {
      * a device, and a value that has been edited underneath us is a
      * crash in `EpubPreferences` rather than a wrong page.
      */
+    // FORK: missing is different from an explicit choice of original colours.
+    val pdfFilterMode: Flow<Int> = store.data.map { p -> PdfTone.valid(p[Keys.PDF_FILTER_MODE]) }
+
+    /** The PDF reader's own brightness; a negative value follows the system brightness. */
+    val pdfBrightness: Flow<Float> = store.data.map { p ->
+        val value = p[Keys.PDF_BRIGHTNESS] ?: -1f
+        if (value < 0f) -1f else value.coerceIn(0.01f, 1f)
+    }
+
     val prefs: Flow<ReaderPrefs> = store.data.map { p ->
         val themeChoice = ReaderThemeChoice.fromId(p[Keys.THEME])
         val customTheme = ReaderTheme.Custom.parsePair(p[Keys.CUSTOM_THEME])
@@ -192,6 +207,14 @@ class ReaderPreferencesRepository(private val store: DataStore<Preferences>) {
 
     suspend fun setFont(font: ReadingFont) {
         store.edit { it[Keys.FONT] = font.id }
+    }
+
+    suspend fun setPdfFilterMode(mode: Int) {
+        store.edit { it[Keys.PDF_FILTER_MODE] = PdfTone.valid(mode) }
+    }
+
+    suspend fun setPdfBrightness(value: Float) {
+        store.edit { it[Keys.PDF_BRIGHTNESS] = if (value < 0f) -1f else value.coerceIn(0.01f, 1f) }
     }
 
     suspend fun setFontSize(size: Double) {

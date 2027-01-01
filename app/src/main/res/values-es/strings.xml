@@ -2724,6 +2724,9 @@
     <string name="pdf_page_only">Page %1$d</string>
     <string name="pdf_no_annotations">No highlights or notes yet.</string>
     <string name="pdf_brightness">Brightness</string>
+    <string name="pdf_extend_hint">Mantén pulsada la última palabra. Para continuar en la página siguiente, desliza primero a la izquierda.</string>
+    <string name="pdf_smart_dark">Oscuro inteligente</string>
+    <string name="pdf_selection_unsupported">Esta versión de Android no permite seleccionar texto en PDF.</string>
     <string name="pdf_filter_original">Original</string>
     <string name="pdf_filter_night">Night</string>
     <string name="pdf_filter_sepia">Sepia</string>
@@ -2742,6 +2745,7 @@
     <string name="pdf_page_failed">No se pudo mostrar esta página.</string>
     <string name="pdf_delete_failed">No se pudo eliminar este PDF.</string>
     <string name="pdf_open_failed">Could not open this PDF.</string>
+    <string name="pdf_no_selectable_text">This page has no selectable text (it may be a scanned page).</string>
     <string name="pdf_import_encrypted">This PDF is password protected and cannot be opened.</string>
     <string name="pdf_import_corrupt">This file is not a readable PDF.</string>
     <string name="pdf_import_failed">Could not import the PDF.</string>

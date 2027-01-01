@@ -11,26 +11,26 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Point
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.pdf.PdfRenderer
 import android.graphics.pdf.content.PdfPageGotoLinkContent
 import android.graphics.pdf.content.PdfPageLinkContent
 import android.graphics.pdf.content.PdfPageTextContent
 import android.graphics.pdf.models.selection.SelectionBoundary
-import android.os.Build
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.OverScroller
-import androidx.annotation.RequiresApi
+import com.chmouel.liseur.data.markdown.MdLanguage
 import com.chmouel.liseur.data.pdf.PdfAnnotationEntity
 import com.chmouel.liseur.data.pdf.PdfAnnotationRepository
 import com.chmouel.liseur.data.pdf.PdfRectsCodec
+import com.chmouel.liseur.data.settings.PdfTone
 import kotlin.math.abs
 
 /**
@@ -48,15 +48,29 @@ class PdfPageView @JvmOverloads constructor(
     interface Listener {
         fun onPageRequested(page: Int)
         fun onPageRendered(page: Int, offsetFraction: Float)
+        fun onViewportMoved(page: Int, offsetFraction: Float)
         fun onPageError()
         fun onSelectionChanged(state: PdfSelectionState?)
         fun onAnnotationTapped(id: Long)
         fun onExternalLink(uri: String)
         fun onToggleChrome()
+        fun onSelectionUnavailable(noText: Boolean)
     }
 
-    /** The floating action bar's anchor is in view pixels (top-left of the selection). */
-    data class PdfSelectionState(val text: String, val anchorX: Float, val anchorY: Float)
+    data class PagePart(val page: Int, val text: String, val rects: List<FloatArray>)
+
+    data class PdfSelectionState(
+        val page: Int,
+        val parts: List<PagePart>,
+        val top: Float,
+        val bottom: Float,
+        val existing: PdfAnnotationEntity?,
+        val revision: Int,
+        val autoLookup: Boolean,
+    ) {
+        val text = parts.joinToString("\n") { it.text }
+        val start get() = parts.first()
+    }
 
     private data class GotoLink(val rects: List<RectF>, val page: Int)
     private data class UriLink(val rects: List<RectF>, val uri: String)
@@ -65,6 +79,7 @@ class PdfPageView @JvmOverloads constructor(
         val height: Float,
         val gotos: List<GotoLink>,
         val uris: List<UriLink>,
+        val language: String?,
         val hasText: Boolean,
     )
 
@@ -97,6 +112,8 @@ class PdfPageView @JvmOverloads constructor(
     private var pageReady = false
     private var pageFailed = false
     private var pageToken = 0
+    private var jumpTop: Float? = null
+    private var jumpPoint: Float? = null
     private var pendingOffset = 0f
     private var applyPendingOffset = false
 
@@ -104,6 +121,8 @@ class PdfPageView @JvmOverloads constructor(
     private var panX = 0f
     private var panY = 0f
 
+    private data class Preview(val bitmap: Bitmap, val images: Path)
+    private var preview: Preview? = null
     private var bitmap: Bitmap? = null
     private var bitmapPage = -1
     private var bitmapScale = 0f
@@ -113,16 +132,29 @@ class PdfPageView @JvmOverloads constructor(
 
     private var gotos: List<GotoLink> = emptyList()
     private var uris: List<UriLink> = emptyList()
+    var pageLanguage: String? = null
+        private set
     private var pageHasText = false
 
     // Selection (page coordinates in points).
+    private val selecting = androidx.compose.runtime.mutableStateOf(false)
+    val hasSelection: Boolean get() = selecting.value
     private var selectionActive = false
     private var selectionRects: List<RectF> = emptyList()
     private var selectionText = ""
     private var selectionStartPoint: PointF? = null
     private var selectionStopPoint: PointF? = null
     private var draggingHandle = 0
-    private var selectToken = 0
+    @Volatile private var selectToken = 0
+    private var selectedMark: PdfAnnotationEntity? = null
+    private var pendingSelection = false
+    private var longPress: PointF? = null
+    private var dragged = false
+    private var automatic = false
+    private val touchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private var extending = false
+    private var extendSwipe = false
+    private var preceding: List<PagePart> = emptyList()
 
     private var flinging = false
     private val scroller = OverScroller(context)
@@ -185,10 +217,18 @@ class PdfPageView @JvmOverloads constructor(
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent): Boolean = true
+            override fun onDown(e: MotionEvent): Boolean {
+                cancelFling()
+                extendSwipe = false
+                return true
+            }
 
             override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
                 if (!pageReady) return false
+                if (extending && zoom <= 1.005f && e1 != null) {
+                    val distance = e1.x - e2.x
+                    extendSwipe = distance > width * 0.25f && distance > abs(e2.y - e1.y) * 1.5f
+                }
                 panX -= dx
                 panY -= dy
                 clampPan()
@@ -200,7 +240,11 @@ class PdfPageView @JvmOverloads constructor(
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
                 if (!pageReady && !pageFailed) return false
                 if ((pageFailed || zoom <= 1.005f) && abs(vx) > abs(vy) * 1.5f && abs(vx) > 900f) {
-                    if (vx < 0f) goToPage(pageIndex + 1) else goToPage(pageIndex - 1)
+                    when {
+                        extending && vx < 0f -> continueOnNextPage()
+                        vx < 0f -> goToPage(pageIndex + 1)
+                        else -> goToPage(pageIndex - 1)
+                    }
                     return true
                 }
                 if (pageReady && zoom > 1.005f) {
@@ -228,7 +272,11 @@ class PdfPageView @JvmOverloads constructor(
             }
 
             override fun onLongPress(e: MotionEvent) {
-                if (pageReady && !selectionActive) beginSelection(e.x, e.y)
+                if (!pageReady) return
+                if (extending && !pendingSelection) {
+                    extending = false
+                    dragSelectionHandle(2, e.x, e.y)
+                } else if (!selectionActive) beginSelection(e.x, e.y)
             }
         },
     )
@@ -251,10 +299,10 @@ class PdfPageView @JvmOverloads constructor(
         return (-panY / pageHeightPx).coerceIn(0f, 1f)
     }
 
-    fun goToPage(target: Int, offset: Float? = null) {
+    fun goToPage(target: Int, offset: Float? = null, topFraction: Float? = null, topPoint: Float? = null) {
         val s = session ?: return
         if (target !in 0 until pageCount) return
-        val hadSelection = selectionActive
+        val hadSelection = hasSelection
         clearSelectionInternal()
         if (hadSelection) listener?.onSelectionChanged(null)
         cancelFling()
@@ -262,6 +310,9 @@ class PdfPageView @JvmOverloads constructor(
         zoom = 1f
         panX = 0f
         panY = 0f
+        preview = null
+        jumpTop = topFraction
+        jumpPoint = topPoint
         pageIndex = target
         pageReady = false
         pageHasText = false
@@ -293,13 +344,80 @@ class PdfPageView @JvmOverloads constructor(
     }
 
     fun clearSelection() {
-        if (!selectionActive) return
+        if (!hasSelection) return
         clearSelectionInternal()
         listener?.onSelectionChanged(null)
         invalidate()
     }
 
-    fun selectedText(): String = selectionText
+    fun isCurrent(state: PdfSelectionState) =
+        state.page == pageIndex && state.revision == selectToken && selectionActive &&
+            !pendingSelection && draggingHandle == 0 && longPress == null
+
+    fun extendSelection() {
+        extending = true
+        listener?.onSelectionChanged(null)
+    }
+
+    /** Carry only complete fragments. The PDF store continues to own one mark per page. */
+    @SuppressLint("NewApi") // Extension starts from a live text selection.
+    private fun continueOnNextPage() {
+        val s = session ?: return
+        val index = pageIndex
+        if (!selectionActive || index + 1 >= pageCount || pendingSelection) return
+        val start = selectionStartPoint ?: return
+        val token = ++selectToken
+        pendingSelection = true
+        s.postTask { renderer ->
+            val span = runCatching {
+                val rest = renderer.openPage(index).use { page ->
+                    val last = pageEdge(page, first = false) ?: return@use null
+                    page.selectContent(
+                        SelectionBoundary(Point(start.x.toInt(), start.y.toInt())),
+                        SelectionBoundary(Point((last.right - 1).toInt(), last.centerY().toInt())),
+                    )?.selectedTextContents
+                }
+                val next = renderer.openPage(index + 1).use { page -> pageEdge(page, first = true) }
+                if (rest.isNullOrEmpty() || textOf(rest).isBlank() || next == null) null else rest to next
+            }.getOrNull()
+            post {
+                if (token != selectToken || index != pageIndex) return@post
+                pendingSelection = false
+                if (span == null) {
+                    extending = false
+                    emitSelectionState()
+                    listener?.onSelectionUnavailable(false)
+                    return@post
+                }
+                setSelectionFromContents(span.first)
+                if (!selectionActive) return@post
+                val parts = preceding + PagePart(index, selectionText, selectedRectFractions())
+                goToPage(index + 1)
+                preceding = parts
+                selecting.value = true
+                extending = true
+                selectionStartPoint = PointF(span.second.left + 0.5f, span.second.centerY())
+            }
+        }
+    }
+
+    @SuppressLint("NewApi") // API 35 or S extension 13
+    private fun pageEdge(page: PdfPage, first: Boolean): RectF? {
+        val content = page.textContents.filter { it.text.isNotBlank() }
+        val block = (if (first) content.firstOrNull() else content.lastOrNull()) ?: return null
+        val bounds = block.bounds.filterNot { it.isEmpty }
+        if (bounds.isNotEmpty()) return if (first) bounds.first() else bounds.last()
+        // Some engines expose unpositioned page text, but searchable glyphs.
+        val lines = block.text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val tokens = if (first) lines else lines.asReversed()
+        for (line in tokens.take(4)) {
+            val fragment = if (first) line.take(8) else line.takeLast(8)
+            val hits = page.searchText(fragment)
+            val edge = if (first) hits.firstOrNull()?.bounds?.firstOrNull() else hits.lastOrNull()?.bounds?.lastOrNull()
+            if (edge != null) return edge
+        }
+        return null
+    }
 
     /** Selection rectangles normalized to the page (0..1) for storage. */
     fun selectedRectFractions(): List<FloatArray> {
@@ -332,26 +450,26 @@ class PdfPageView @JvmOverloads constructor(
 
     // ---- page loading ----
 
-    private fun readPageInfo(renderer: PdfRenderer, index: Int): PageInfo {
+    private fun readPageInfo(renderer: PdfPages, index: Int): PageInfo {
         val page = renderer.openPage(index)
         try {
             // Some platform versions return a 0 × 0 page for a broken page-tree entry.
             check(page.width > 0 && page.height > 0)
             val width = page.width.toFloat()
             val height = page.height.toFloat()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                val info = readTextAndLinks(page)
-                return PageInfo(width, height, info.first, info.second, info.third)
+            if (supportsPdfSearch()) {
+                return readTextAndLinks(page, width, height)
             }
-            return PageInfo(width, height, emptyList(), emptyList(), false)
+            return PageInfo(width, height, emptyList(), emptyList(), null, false)
         } finally {
             runCatching { page.close() }
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    private fun readTextAndLinks(page: PdfRenderer.Page): Triple<List<GotoLink>, List<UriLink>, Boolean> {
-        val hasText = runCatching { page.textContents.isNotEmpty() }.getOrDefault(false)
+    @SuppressLint("NewApi") // API 35 or S extension 13, gated by supportsPdfSearch
+    private fun readTextAndLinks(page: PdfPage, width: Float, height: Float): PageInfo {
+        val contents = runCatching { page.textContents }.getOrDefault(emptyList())
+        val language = MdLanguage.guess(contents.take(32).joinToString(" ") { it.text.take(256) })
         val gotoList = runCatching {
             page.gotoLinks.mapNotNull { link: PdfPageGotoLinkContent ->
                 val destination = link.destination
@@ -363,7 +481,7 @@ class PdfPageView @JvmOverloads constructor(
                 UriLink(link.bounds.map { RectF(it) }, link.uri.toString())
             }
         }.getOrDefault(emptyList())
-        return Triple(gotoList, uriList, hasText)
+        return PageInfo(width, height, gotoList, uriList, language, contents.any { it.text.isNotBlank() })
     }
 
     private fun applyPageInfo(index: Int, info: PageInfo) {
@@ -373,6 +491,7 @@ class PdfPageView @JvmOverloads constructor(
         gotos = info.gotos
         uris = info.uris
         pageHasText = info.hasText
+        pageLanguage = info.language
         pageReady = true
         zoom = 1f
         if (width > 0) {
@@ -390,7 +509,11 @@ class PdfPageView @JvmOverloads constructor(
         val base = w / pageW
         val displayH = pageH * base
         panX = 0f
-        panY = if (applyPendingOffset) -(pendingOffset * displayH) else 0f
+        val top = jumpTop ?: jumpPoint?.div(pageH)
+        val fraction = top?.let { pdfJumpOffset(it, displayH, height) } ?: if (applyPendingOffset) pendingOffset else 0f
+        jumpTop = null
+        jumpPoint = null
+        panY = -fraction * displayH
         applyPendingOffset = false
         panY = panY.coerceIn(minOf(0f, height - displayH), 0f)
         clampPan()
@@ -412,15 +535,20 @@ class PdfPageView @JvmOverloads constructor(
         val dh = displayHeight()
         panX = if (dw <= w) (w - dw) / 2f else panX.coerceIn(w - dw, 0f)
         panY = if (dh <= h) 0f else panY.coerceIn(h - dh, 0f)
+        if (pageReady && bitmapPage == pageIndex) listener?.onViewportMoved(pageIndex, currentOffsetFraction())
+        if (selectionActive) emitSelectionState()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (pageReady) {
-            val fraction = if (applyPendingOffset) pendingOffset else currentOffsetFraction()
-            applyPendingOffset = true
-            pendingOffset = fraction
-            layoutForPage()
+            if (oldw <= 0 || applyPendingOffset || jumpTop != null || jumpPoint != null) {
+                layoutForPage()
+            } else {
+                panX = pdfPanAfterResize(panX, oldw, w)
+                panY = pdfPanAfterResize(panY, oldw, w)
+                clampPan()
+            }
             scheduleRender(0)
         }
     }
@@ -438,6 +566,22 @@ class PdfPageView @JvmOverloads constructor(
         postDelayed(runnable, delayMs)
     }
 
+    private fun makePreview(page: PdfPage): Preview {
+        val factor = 720f / maxOf(page.width, page.height)
+        val w = (page.width * factor).toInt().coerceAtLeast(1)
+        val h = (page.height * factor).toInt().coerceAtLeast(1)
+        val small = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        small.eraseColor(Color.WHITE)
+        page.render(small, null, Matrix().apply { setScale(w.toFloat() / page.width, h.toFloat() / page.height) })
+        val pixels = IntArray(w * h)
+        small.getPixels(pixels, 0, w, 0, 0, w, h)
+        val mask = Path()
+        for (r in protectedPdfRegions(pixels, w, h)) {
+            mask.addRect(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat(), Path.Direction.CW)
+        }
+        return Preview(small, mask)
+    }
+
     private fun renderViewport(s: PdfDocumentSession) {
         if (!pageReady || width <= 0 || height <= 0) return
         val token = ++renderToken
@@ -449,11 +593,13 @@ class PdfPageView @JvmOverloads constructor(
         val topPt = -py / sc
         val viewW = width
         val viewH = height
-        val offset = currentOffsetFraction()
+        val needsPreview = preview == null
         s.postTask { renderer ->
+            var small: Preview? = null
             var allocated: Bitmap? = null
             val rendered = runCatching {
                 renderer.openPage(index).use { page ->
+                    if (needsPreview) small = runCatching { makePreview(page) }.getOrNull()
                     val result = Bitmap.createBitmap(viewW, viewH, Bitmap.Config.ARGB_8888)
                     allocated = result
                     result.eraseColor(Color.WHITE)
@@ -461,7 +607,7 @@ class PdfPageView @JvmOverloads constructor(
                         postScale(sc, sc)
                         postTranslate(px, py)
                     }
-                    page.render(result, Rect(0, 0, viewW, viewH), matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    page.render(result, Rect(0, 0, viewW, viewH), matrix)
                     result
                 }
             }.getOrNull()
@@ -473,6 +619,7 @@ class PdfPageView @JvmOverloads constructor(
                     showPageError()
                 } else {
                     val old = bitmap
+                    if (small != null) preview = small
                     bitmap = rendered
                     bitmapPage = index
                     bitmapScale = sc
@@ -480,7 +627,7 @@ class PdfPageView @JvmOverloads constructor(
                     bitmapTopPt = topPt
                     invalidate()
                     old?.recycle()
-                    listener?.onPageRendered(index, offset)
+                    listener?.onPageRendered(index, currentOffsetFraction())
                 }
             }
         }
@@ -488,17 +635,41 @@ class PdfPageView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(if (filterMode == 1) Color.BLACK else Color.WHITE)
+        canvas.drawColor(
+            when (filterMode) {
+                PdfTone.NIGHT -> Color.BLACK
+                PdfTone.SMART -> Color.rgb(31, 31, 31)
+                PdfTone.SEPIA -> Color.rgb(246, 239, 223)
+                else -> Color.WHITE
+            },
+        )
         if (!pageReady) return
+        val small = preview
+        val page = drawBounds
+        page.set(panX, panY, panX + displayWidth(), panY + displayHeight())
         val current = bitmap
-        if (current != null && bitmapPage == pageIndex && bitmapScale > 0f) {
-            val sc = scale()
-            val dx = panX + bitmapLeftPt * sc
-            val dy = panY + bitmapTopPt * sc
-            val dst = RectF(dx, dy, dx + current.width * sc / bitmapScale, dy + current.height * sc / bitmapScale)
-            bitmapPaint.colorFilter = filterFor(filterMode)
-            canvas.drawBitmap(current, null, dst, bitmapPaint)
+        canvas.save()
+        canvas.clipRect(page)
+        fun drawPage(filter: ColorFilter?) {
+            bitmapPaint.colorFilter = filter
+            if (small != null) canvas.drawBitmap(small.bitmap, null, page, bitmapPaint)
+            if (current != null && bitmapPage == pageIndex && bitmapScale > 0f) {
+                val sc = scale()
+                val dx = panX + bitmapLeftPt * sc
+                val dy = panY + bitmapTopPt * sc
+                bitmapBounds.set(dx, dy, dx + current.width * sc / bitmapScale, dy + current.height * sc / bitmapScale)
+                canvas.drawBitmap(current, null, bitmapBounds, bitmapPaint)
+            }
         }
+        drawPage(filterFor(filterMode))
+        if (filterMode == PdfTone.SMART && small != null && !small.images.isEmpty) {
+            imageTransform.setScale(page.width() / small.bitmap.width, page.height() / small.bitmap.height)
+            imageTransform.postTranslate(panX, panY)
+            small.images.transform(imageTransform, imageClip)
+            canvas.clipPath(imageClip)
+            drawPage(dimFilter)
+        }
+        canvas.restore()
         drawAnnotations(canvas)
         drawSearchMatches(canvas)
         drawSelection(canvas)
@@ -515,23 +686,37 @@ class PdfPageView @JvmOverloads constructor(
         ),
     )
 
-    private val sepiaFilter: ColorFilter = ColorMatrixColorFilter(
-        ColorMatrix(
-            floatArrayOf(
-                0.393f, 0.769f, 0.189f, 0f, 0f,
-                0.349f, 0.686f, 0.168f, 0f, 0f,
-                0.272f, 0.534f, 0.131f, 0f, 0f,
-                0f, 0f, 0f, 1f, 0f,
-            ),
-        ),
-    )
+    private val imageClip = Path()
+    private val imageTransform = Matrix()
+    private val drawBounds = RectF()
+    private val bitmapBounds = RectF()
+    private val dimFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(0.8f, 0.8f, 0.8f, 1f) })
+    // Reverse luminance only, preserving the hue of isolated strokes such as
+    // syntax highlighting. Neutral paper maps to #1f1f1f, ink to #cecece.
+    private val smartFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+        0.64f, -1.20f, -0.126f, 0f, 206f,
+        -0.36f, -0.20f, -0.126f, 0f, 206f,
+        -0.36f, -1.20f, 0.874f, 0f, 206f,
+        0f, 0f, 0f, 1f, 0f,
+    )))
+    private val sepiaFilter = paperFilter(61, 50, 41, 246, 239, 223)
 
-    private fun filterFor(mode: Int): ColorFilter? =
-        when (mode) {
-            1 -> nightFilter
-            2 -> sepiaFilter
-            else -> null
-        }
+    private fun paperFilter(r: Int, g: Int, b: Int, pr: Int, pg: Int, pb: Int): ColorFilter {
+        val matrix = ColorMatrix().apply { setSaturation(0f) }
+        val range = ColorMatrix().apply { setScale((pr - r) / 255f, (pg - g) / 255f, (pb - b) / 255f, 1f) }
+        range.array[4] = r.toFloat()
+        range.array[9] = g.toFloat()
+        range.array[14] = b.toFloat()
+        matrix.postConcat(range)
+        return ColorMatrixColorFilter(matrix)
+    }
+
+    private fun filterFor(mode: Int): ColorFilter? = when (mode) {
+        PdfTone.NIGHT -> nightFilter
+        PdfTone.SEPIA -> sepiaFilter
+        PdfTone.SMART -> smartFilter
+        else -> null
+    }
 
     private fun pageToViewX(x: Float): Float = panX + x * scale()
 
@@ -584,13 +769,13 @@ class PdfPageView @JvmOverloads constructor(
     }
 
     private fun drawSelection(canvas: Canvas) {
-        if (!selectionActive) return
+        if (!selectionActive || selectedMark != null) return
         overlayPaint.style = Paint.Style.FILL
         overlayPaint.color = Color.argb(90, 0x33, 0x99, 0xFF)
         for (r in selectionRects) {
             canvas.drawRect(pageToViewX(r.left), pageToViewY(r.top), pageToViewX(r.right), pageToViewY(r.bottom), overlayPaint)
         }
-        selectionStartPoint?.let { drawHandle(canvas, pageToViewX(it.x), pageToViewY(it.y)) }
+        selectionStartPoint?.takeIf { preceding.isEmpty() }?.let { drawHandle(canvas, pageToViewX(it.x), pageToViewY(it.y)) }
         selectionStopPoint?.let { drawHandle(canvas, pageToViewX(it.x), pageToViewY(it.y)) }
     }
 
@@ -607,27 +792,48 @@ class PdfPageView @JvmOverloads constructor(
             return true
         }
         if (!pageReady) return true
-        if (draggingHandle != 0) {
+        val press = longPress
+        if (press != null || draggingHandle != 0) {
             when (event.actionMasked) {
-                MotionEvent.ACTION_MOVE -> {
-                    dragSelectionHandle(draggingHandle, event.x, event.y)
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    if (press != null) {
+                        if (abs(event.x - press.x) > touchSlop || abs(event.y - press.y) > touchSlop) dragged = true
+                    } else if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+                        dragged = true
+                    }
+                    if (dragged) {
+                        automatic = false
+                        val origin = press?.let { PointF(viewToPageX(it.x), viewToPageY(it.y)) }
+                        dragSelectionHandle(draggingHandle, event.x, event.y, origin)
+                    }
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        if (press != null) gestureDetector.onTouchEvent(event)
+                        draggingHandle = 0
+                        longPress = null
+                        if (!pendingSelection) emitSelectionState()
+                    }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    draggingHandle = 0
-                }
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> clearSelection()
             }
             return true
         }
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && selectionActive) {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && selectionActive && !extending) {
             val hit = hitHandle(event.x, event.y)
             if (hit != 0) {
                 draggingHandle = hit
+                dragged = false
+                automatic = false
+                listener?.onSelectionChanged(null)
                 cancelFling()
                 return true
             }
         }
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
+        // A slow swipe may have no fling at all. A fast one already has a pending request.
+        if (event.actionMasked == MotionEvent.ACTION_UP && extending && extendSwipe && !pendingSelection) {
+            continueOnNextPage()
+        }
         return true
     }
 
@@ -641,7 +847,7 @@ class PdfPageView @JvmOverloads constructor(
         val dStart = Math.hypot((x - sx).toDouble(), (y - sy).toDouble())
         val dStop = Math.hypot((x - ex).toDouble(), (y - ey).toDouble())
         return when {
-            dStart <= handleTouchPx && dStart <= dStop -> 1
+            preceding.isEmpty() && dStart <= handleTouchPx && dStart <= dStop -> 1
             dStop <= handleTouchPx -> 2
             else -> 0
         }
@@ -652,7 +858,13 @@ class PdfPageView @JvmOverloads constructor(
             handlePageTap(x)
             return
         }
-        if (selectionActive) {
+        if (extending) {
+            if (pendingSelection) return
+            extending = false
+            dragSelectionHandle(2, x, y)
+            return
+        }
+        if (selectionActive || pendingSelection) {
             clearSelection()
             return
         }
@@ -665,7 +877,19 @@ class PdfPageView @JvmOverloads constructor(
             if (annotation.page != pageIndex) continue
             for (r in PdfRectsCodec.decode(annotation.rectsJson)) {
                 if (px >= r[0] * pageW && px <= r[2] * pageW && py >= r[1] * pageH && py <= r[3] * pageH) {
-                    listener?.onAnnotationTapped(annotation.id)
+                    if (annotation.kind == PdfAnnotationRepository.KIND_NOTE) {
+                        listener?.onAnnotationTapped(annotation.id)
+                    } else {
+                        selecting.value = true
+                        selectedMark = annotation
+                        selectionActive = true
+                        selectionText = annotation.selectedText
+                        selectionRects = PdfRectsCodec.decode(annotation.rectsJson).map {
+                            RectF(it[0] * pageW, it[1] * pageH, it[2] * pageW, it[3] * pageH)
+                        }
+                        selectToken++
+                        emitSelectionState()
+                    }
                     return
                 }
             }
@@ -726,53 +950,120 @@ class PdfPageView @JvmOverloads constructor(
     // ---- text selection ----
 
     private fun beginSelection(x: Float, y: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
-        if (!pageHasText) return
+        if (!supportsPdfSearch() || !pageHasText) {
+            listener?.onSelectionUnavailable(true)
+            return
+        }
         val s = session ?: return
+        selecting.value = true
+        longPress = PointF(x, y)
+        dragged = false
+        automatic = true
+        pendingSelection = true
         val px = viewToPageX(x)
         val py = viewToPageY(y)
         val token = ++selectToken
         val index = pageIndex
         s.postTask { renderer ->
+            if (token != selectToken) return@postTask
             val selected = selectAt(renderer, index, px, py)
             post {
                 if (token == selectToken && index == pageIndex) {
+                    pendingSelection = false
                     applySelection(selected)
                 }
             }
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    private fun selectAt(renderer: PdfRenderer, index: Int, px: Float, py: Float): List<PdfPageTextContent>? {
+    @SuppressLint("NewApi") // API 35 or S extension 13, gated by supportsPdfSearch
+    private fun selectAt(renderer: PdfPages, index: Int, px: Float, py: Float): List<PdfPageTextContent>? {
         val page = runCatching { renderer.openPage(index) }.getOrNull() ?: return null
         try {
-            val contents = runCatching { page.textContents }.getOrNull() ?: return null
-            if (contents.isEmpty()) return null
-            val point = SelectionBoundary(Point(px.toInt(), py.toInt()))
-            var selected = runCatching { page.selectContent(point, point)?.selectedTextContents ?: emptyList() }.getOrNull().orEmpty()
-            if (textOf(selected).isBlank()) {
-                val block = contents.firstOrNull { c -> c.bounds.any { it.contains(px, py) } }
-                if (block != null) {
-                    val first = block.bounds.firstOrNull()
-                    val last = block.bounds.lastOrNull()
-                    if (first != null && last != null) {
-                        val start = SelectionBoundary(Point((first.left + 1f).toInt(), first.centerY().toInt()))
-                        val stop = SelectionBoundary(Point((last.right - 1f).toInt(), last.centerY().toInt()))
-                        selected = runCatching { page.selectContent(start, stop)?.selectedTextContents ?: emptyList() }.getOrNull().orEmpty()
-                    }
-                }
+            fun wordAt(x: Float, y: Float): List<PdfPageTextContent>? {
+                val point = SelectionBoundary(Point(x.toInt(), y.toInt()))
+                val result = runCatching { page.selectContent(point, point)?.selectedTextContents }.getOrNull()
+                return result?.takeIf { textOf(it).isNotBlank() && it.any { part ->
+                    part.bounds.any { rect -> distanceTo(rect, px, py) <= 12f }
+                } }
             }
-            return selected
+            wordAt(px, py)?.let { return refineWord(page, it, px, py) }
+            // Snap to a nearby line, never replace a missed word with a whole paragraph.
+            val bounds = runCatching { page.textContents.flatMap { it.bounds } }.getOrNull() ?: return null
+            val line = bounds.minByOrNull { distanceTo(it, px, py) } ?: return null
+            if (distanceTo(line, px, py) > 12f) return null
+            val x = px.coerceIn(line.left, line.right)
+            val y = py.coerceIn(line.top, line.bottom)
+            wordAt(x, y)?.let { return refineWord(page, it, x, y) }
+            val start = SelectionBoundary(Point((x - 2).toInt(), y.toInt()))
+            val end = SelectionBoundary(Point((x + 2).toInt(), y.toInt()))
+            return runCatching { page.selectContent(start, end)?.selectedTextContents }.getOrNull()
         } finally {
             runCatching { page.close() }
         }
+    }
+
+    /** Some PDFs treat a line of unspaced Chinese as one word. Use ICU for
+     * candidates, but only accept a real match at the finger, never an
+     * estimated rectangle based on character widths. */
+    @SuppressLint("NewApi") // API 35 or S extension 13
+    private fun refineWord(
+        page: PdfPage,
+        parts: List<PdfPageTextContent>,
+        x: Float,
+        y: Float,
+    ): List<PdfPageTextContent> {
+        val text = textOf(parts)
+        if (text.length !in 2..512 || text.none { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }) {
+            return parts
+        }
+        val rects = parts.flatMap { it.bounds }
+        val line = rects.minByOrNull { distanceTo(it, x, y) } ?: return parts
+        val width = rects.sumOf { it.width().toDouble() }
+        if (width <= 0) return parts
+        val before = rects.takeWhile { it !== line }.sumOf { it.width().toDouble() }
+        val at = ((before + x - line.left) / width * text.length).toInt().coerceIn(text.indices)
+        val words = android.icu.text.BreakIterator.getWordInstance(java.util.Locale.CHINESE)
+        words.setText(text)
+        val candidates = mutableListOf<IntRange>()
+        var start = words.first()
+        var end = words.next()
+        while (end != android.icu.text.BreakIterator.DONE) {
+            if (text.substring(start, end).any(Char::isLetterOrDigit)) candidates.add(start until end)
+            start = end
+            end = words.next()
+        }
+        val near = candidates.sortedBy { abs(at - at.coerceIn(it)) }.take(5)
+        for (range in near) {
+            val word = text.substring(range)
+            if (word == text) return parts
+            val match = runCatching { page.searchText(word) }.getOrNull()?.firstOrNull { hit ->
+                hit.bounds.any { it.contains(x, y) }
+            } ?: continue
+            return listOf(PdfPageTextContent(word, match.bounds))
+        }
+        return parts
+    }
+
+    private fun distanceTo(rect: RectF, x: Float, y: Float): Float {
+        val dx = when {
+            x < rect.left -> rect.left - x
+            x > rect.right -> x - rect.right
+            else -> 0f
+        }
+        val dy = when {
+            y < rect.top -> rect.top - y
+            y > rect.bottom -> y - rect.bottom
+            else -> 0f
+        }
+        return kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
     }
 
     private fun applySelection(contents: List<PdfPageTextContent>?) {
         if (contents == null || textOf(contents).isBlank()) {
             clearSelectionInternal()
             listener?.onSelectionChanged(null)
+            listener?.onSelectionUnavailable(false)
             invalidate()
             return
         }
@@ -781,13 +1072,15 @@ class PdfPageView @JvmOverloads constructor(
         invalidate()
     }
 
-    @SuppressLint("NewApi") // guarded by the API 35 checks at every call site
+    @SuppressLint("NewApi") // API 35 or S extension 13
     private fun setSelectionFromContents(contents: List<PdfPageTextContent>) {
         val rects = ArrayList<RectF>()
         for (content in contents) for (r in content.bounds) if (r.width() > 0f && r.height() > 0f) rects.add(RectF(r))
         rects.sortWith(compareBy<RectF> { it.top }.thenBy { it.left })
         if (rects.isEmpty()) {
             clearSelectionInternal()
+            listener?.onSelectionChanged(null)
+            listener?.onSelectionUnavailable(false)
             return
         }
         selectionRects = rects
@@ -798,18 +1091,30 @@ class PdfPageView @JvmOverloads constructor(
     }
 
     private fun emitSelectionState() {
-        val first = selectionRects.firstOrNull()
-        if (first == null) {
-            listener?.onSelectionChanged(null)
-            return
+        if (pendingSelection || longPress != null || draggingHandle != 0 || extending) return
+        val visible = selectionRects.filter {
+            pageToViewY(it.bottom) > 0 && pageToViewY(it.top) < height &&
+                pageToViewX(it.right) > 0 && pageToViewX(it.left) < width
         }
-        listener?.onSelectionChanged(
-            PdfSelectionState(selectionText, pageToViewX(first.left), pageToViewY(first.top)),
+        val state = if (visible.isEmpty()) null else PdfSelectionState(
+            pageIndex, preceding + PagePart(pageIndex, selectionText, selectedRectFractions()),
+            pageToViewY(visible.minOf { it.top }), pageToViewY(visible.maxOf { it.bottom }),
+            selectedMark, selectToken, automatic,
         )
+        automatic = false
+        listener?.onSelectionChanged(state)
     }
 
     private fun clearSelectionInternal() {
+        selecting.value = false
         selectionActive = false
+        longPress = null
+        draggingHandle = 0
+        selectedMark = null
+        preceding = emptyList()
+        pendingSelection = false
+        automatic = false
+        extending = false
         selectionRects = emptyList()
         selectionText = ""
         selectionStartPoint = null
@@ -817,29 +1122,30 @@ class PdfPageView @JvmOverloads constructor(
         selectToken++
     }
 
-    private fun dragSelectionHandle(handle: Int, x: Float, y: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+    private fun dragSelectionHandle(handle: Int, x: Float, y: Float, origin: PointF? = null) {
+        if (!supportsPdfSearch()) return
         val s = session ?: return
         val px = viewToPageX(x)
         val py = viewToPageY(y)
-        val start = if (handle == 1) PointF(px, py) else (selectionStartPoint ?: return)
-        val stop = if (handle == 2) PointF(px, py) else (selectionStopPoint ?: return)
+        val start = origin ?: if (handle == 1) PointF(px, py) else (selectionStartPoint ?: return)
+        val stop = if (origin != null || handle == 2) PointF(px, py) else (selectionStopPoint ?: return)
         val token = ++selectToken
         val index = pageIndex
+        pendingSelection = true
         s.postTask { renderer ->
+            if (token != selectToken) return@postTask
             val selected = dragSelectAt(renderer, index, start, stop)
             post {
-                if (token == selectToken && index == pageIndex && selected != null && textOf(selected).isNotBlank()) {
-                    setSelectionFromContents(selected)
-                    emitSelectionState()
-                    invalidate()
+                if (token == selectToken && index == pageIndex) {
+                    pendingSelection = false
+                    if (selected.isNullOrEmpty() && selectionActive) emitSelectionState() else applySelection(selected)
                 }
             }
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-    private fun dragSelectAt(renderer: PdfRenderer, index: Int, start: PointF, stop: PointF): List<PdfPageTextContent>? {
+    @SuppressLint("NewApi") // API 35 or S extension 13, gated by supportsPdfSearch
+    private fun dragSelectAt(renderer: PdfPages, index: Int, start: PointF, stop: PointF): List<PdfPageTextContent>? {
         val page = runCatching { renderer.openPage(index) }.getOrNull() ?: return null
         return try {
             val startBoundary = SelectionBoundary(Point(start.x.toInt(), start.y.toInt()))
@@ -850,9 +1156,9 @@ class PdfPageView @JvmOverloads constructor(
         }
     }
 
-    @SuppressLint("NewApi") // guarded by the API 35 checks at every call site
+    @SuppressLint("NewApi") // API 35 or S extension 13
     private fun textOf(contents: List<PdfPageTextContent>): String =
-        contents.joinToString("\n") { it.text.trim() }.trim()
+        contents.joinToString("\n") { it.text.trimEnd('\r', '\n') }.trimEnd('\r', '\n')
 
     private fun cleanup() {
         renderCallback?.let { removeCallbacks(it) }
@@ -861,6 +1167,7 @@ class PdfPageView @JvmOverloads constructor(
         selectToken++
         val old = bitmap
         bitmap = null
+        preview = null
         old?.recycle()
         scroller.abortAnimation()
     }

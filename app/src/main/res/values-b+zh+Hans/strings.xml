@@ -2633,6 +2633,9 @@
     <string name="pdf_page_only">第 %1$d 页</string>
     <string name="pdf_no_annotations">还没有高亮或笔记。</string>
     <string name="pdf_brightness">亮度</string>
+    <string name="pdf_extend_hint">长按选区末尾的词。要跨页选择，请先左滑到下一页。</string>
+    <string name="pdf_smart_dark">智能深色</string>
+    <string name="pdf_selection_unsupported">当前系统不支持选择 PDF 文字。</string>
     <string name="pdf_filter_original">原色</string>
     <string name="pdf_filter_night">夜间</string>
     <string name="pdf_filter_sepia">棕褐</string>
@@ -2651,6 +2654,7 @@
     <string name="pdf_page_failed">此页无法显示，可重试或翻到其他页。</string>
     <string name="pdf_delete_failed">无法删除这本 PDF。</string>
     <string name="pdf_open_failed">无法打开这本 PDF。</string>
+    <string name="pdf_no_selectable_text">这一页没有可选择的文字（可能是扫描版）。</string>
     <string name="pdf_import_encrypted">这本 PDF 受密码保护，无法打开。</string>
     <string name="pdf_import_corrupt">这个文件不是可读的 PDF。</string>
     <string name="pdf_import_failed">导入 PDF 失败。</string>

@@ -1,7 +1,6 @@
-// FORK(gjianbo/liseur): single-threaded owner of the platform PdfRenderer.
+// FORK(gjianbo/liseur): single-threaded owner of the platform PdfPages.
 package com.chmouel.liseur.ui.pdf
 
-import android.graphics.pdf.PdfRenderer
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
@@ -11,7 +10,7 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
- * Every call into [PdfRenderer] goes through this one handler thread. The
+ * Every call into [PdfPages] goes through this one handler thread. The
  * renderer is not thread-safe, and both the page view (rendering, selection)
  * and the view model (search, page text) need it.
  */
@@ -22,7 +21,7 @@ class PdfDocumentSession(private val file: File) : Closeable {
     @Volatile
     private var closed = false
     private var descriptor: ParcelFileDescriptor? = null
-    private var renderer: PdfRenderer? = null
+    private var renderer: PdfPages? = null
 
     var pageCount: Int = 0
         private set
@@ -37,7 +36,7 @@ class PdfDocumentSession(private val file: File) : Closeable {
                     } else try {
                         val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                         descriptor = fd
-                        val opened = PdfRenderer(fd)
+                        val opened = PdfPages.open(fd)
                         renderer = opened
                         pageCount = opened.pageCount
                         pageCount > 0
@@ -50,7 +49,7 @@ class PdfDocumentSession(private val file: File) : Closeable {
         }
 
     /** Queues [block] on the renderer thread; exceptions are swallowed. */
-    fun postTask(block: (PdfRenderer) -> Unit) {
+    internal fun postTask(block: (PdfPages) -> Unit) {
         handler.post {
             if (closed) return@post
             val current = renderer ?: return@post
@@ -59,7 +58,7 @@ class PdfDocumentSession(private val file: File) : Closeable {
     }
 
     /** Runs [block] on the renderer thread and suspends for its result. */
-    suspend fun <T> use(block: (PdfRenderer) -> T): T? =
+    internal suspend fun <T> use(block: (PdfPages) -> T): T? =
         suspendCancellableCoroutine { continuation ->
             handler.post {
                 val result =

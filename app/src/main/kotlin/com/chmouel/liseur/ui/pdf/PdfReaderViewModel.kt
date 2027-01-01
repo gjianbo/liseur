@@ -4,15 +4,12 @@ package com.chmouel.liseur.ui.pdf
 import android.annotation.SuppressLint
 import android.app.Application
 import android.graphics.RectF
-import android.graphics.pdf.PdfRenderer
-import android.os.Build
-import androidx.annotation.ChecksSdkIntAtLeast
-import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.chmouel.liseur.container
 import com.chmouel.liseur.data.pdf.PdfAnnotationEntity
 import com.chmouel.liseur.data.pdf.PdfBookEntity
@@ -31,9 +28,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-@ChecksSdkIntAtLeast(api = Build.VERSION_CODES.VANILLA_ICE_CREAM)
-internal fun supportsPdfSearch(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
 
 /** One hit of a full-book search. [bounds] are in page points. */
 data class PdfSearchResult(val page: Int, val snippet: String, val bounds: List<RectF>)
@@ -60,6 +54,8 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
         private set
     var startOffset by mutableStateOf(0f)
         private set
+    var pageOffset by mutableStateOf(0f)
+        private set
     var session by mutableStateOf<PdfDocumentSession?>(null)
         private set
     var ready by mutableStateOf(false)
@@ -67,6 +63,8 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
     var failed by mutableStateOf(false)
         private set
 
+    var submittedQuery by mutableStateOf<String?>(null)
+        private set
     var searching by mutableStateOf(false)
         private set
     var searchResults by mutableStateOf<List<PdfSearchResult>>(emptyList())
@@ -120,6 +118,7 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
         startPage = (saved?.page ?: 0).coerceIn(0, maxOf(0, document.pageCount - 1))
         startOffset = (saved?.offsetFraction ?: 0.0).toFloat().coerceIn(0f, 1f)
         page = startPage
+        pageOffset = startOffset
         ready = true
     }
 
@@ -137,12 +136,22 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
 
     fun onPageRequested(target: Int) {
         page = target
+        pageOffset = 0f
+    }
+
+    // The screen can close in the gap between a drag and the delayed sharp render.
+    fun onViewportMoved(index: Int, fraction: Float) {
+        val previous = displayed ?: return
+        if (index != page || previous.page != index || previous.offsetFraction == fraction.toDouble()) return
+        pageOffset = fraction
+        displayed = previous.copy(offsetFraction = fraction.toDouble(), updatedAt = System.currentTimeMillis())
     }
 
     fun onPageRendered(index: Int, offsetFraction: Float) {
         if (!ready || forgotten || index != page) return
+        pageOffset = offsetFraction.coerceIn(0f, 1f)
         if (displayed == null) recorder.onReaderReady()
-        recorder.onPageTurned(pdfProgression(index, pageCount))
+        if (displayed?.page != index) recorder.onPageTurned(pdfProgression(index, pageCount))
         val position = PdfProgressEntity(
             bookId, index, offsetFraction.coerceIn(0f, 1f).toDouble(), updatedAt = System.currentTimeMillis(),
         )
@@ -150,7 +159,7 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
         progressJob?.cancel()
         progressJob = viewModelScope.launch {
             delay(500)
-            persist(position)
+            displayed?.let { persist(it) }
         }
     }
 
@@ -241,9 +250,13 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
 
     // ---- annotations ----
 
-    fun addHighlight(atPage: Int, rects: List<FloatArray>, selectedText: String, color: Int) {
+    fun addHighlight(parts: List<PdfPageView.PagePart>, color: Int) {
         viewModelScope.launch {
-            annotationsRepository.saveHighlight(bookId, atPage, rects, selectedText, color)
+            container.pdfBooksDatabase.withTransaction {
+                for (part in parts) {
+                    annotationsRepository.saveHighlight(bookId, part.page, part.rects, part.text, color)
+                }
+            }
             requestSync()
         }
     }
@@ -280,27 +293,28 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
 
     /** De-duplicated page text (fake-bold PDFs draw the same line several times). */
     suspend fun pageText(atPage: Int): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return ""
+        if (!supportsPdfSearch()) return ""
         return session?.use { renderer ->
             renderPageText(renderer, atPage)
         }.orEmpty()
     }
 
-    /** Searches every page that has a text layer; pure image pages contribute nothing. */
-    fun search(query: String) {
-        searchJob?.cancel()
-        val term = query.trim()
-        if (term.isEmpty()) {
-            searchResults = emptyList()
-            searching = false
-            return
-        }
-        if (!supportsPdfSearch()) return
-        searching = true
+    fun clearSearch() {
+        stopSearch()
+        submittedQuery = null
         searchResults = emptyList()
-        searchProgress = 0 to pageCount
         activeMatches = emptyList()
         activeMatchesPage = -1
+    }
+
+    /** Searches every page that has a text layer; pure image pages contribute nothing. */
+    fun search(query: String) {
+        clearSearch()
+        val term = query.trim()
+        if (term.isEmpty() || !supportsPdfSearch()) return
+        submittedQuery = term
+        searching = true
+        searchProgress = 0 to pageCount
         searchJob = viewModelScope.launch {
             val document = session ?: run {
                 searching = false
@@ -327,13 +341,14 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
     }
 
     fun showMatches(page: Int, bounds: List<RectF>) {
+        stopSearch()
         activeMatchesPage = page
         activeMatches = bounds
     }
 }
 
-@RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-private fun searchPage(renderer: PdfRenderer, index: Int, term: String): List<PdfSearchResult> {
+@SuppressLint("NewApi") // API 35 or S extension 13, gated by supportsPdfSearch
+private fun searchPage(renderer: PdfPages, index: Int, term: String): List<PdfSearchResult> {
     val page = runCatching { renderer.openPage(index) }.getOrNull() ?: return emptyList()
     return try {
         val matches = runCatching { page.searchText(term) }.getOrNull().orEmpty()
@@ -355,8 +370,8 @@ private fun deduplicatedText(contents: List<android.graphics.pdf.content.PdfPage
     val seen = HashSet<String>()
     val lines = ArrayList<String>()
     for (content in contents) {
-        val text = content.text.trim()
-        if (text.isEmpty()) continue
+        val text = content.text.trimEnd('\r', '\n')
+        if (text.isBlank()) continue
         val first = content.bounds.firstOrNull()
         val key = "$text|${first?.left}|${first?.top}|${first?.right}|${first?.bottom}"
         if (seen.add(key)) lines.add(text)
@@ -372,8 +387,8 @@ private fun snippetAround(text: String, start: Int, length: Int): String {
     return body.replace(Regex("\\s+"), " ").trim()
 }
 
-@RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
-private fun renderPageText(renderer: PdfRenderer, index: Int): String {
+@SuppressLint("NewApi") // API 35 or S extension 13, gated by supportsPdfSearch
+private fun renderPageText(renderer: PdfPages, index: Int): String {
     val page = runCatching { renderer.openPage(index) }.getOrNull() ?: return ""
     return try {
         deduplicatedText(page.textContents)

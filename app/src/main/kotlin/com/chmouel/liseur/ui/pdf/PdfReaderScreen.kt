@@ -4,10 +4,9 @@ package com.chmouel.liseur.ui.pdf
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -19,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -26,9 +26,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,6 +51,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -62,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -75,45 +78,37 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.chmouel.liseur.R
 import com.chmouel.liseur.companion.MdExplainer
 import com.chmouel.liseur.container
-import com.chmouel.liseur.data.markdown.MdLanguage
 import com.chmouel.liseur.data.pdf.PdfAnnotationEntity
 import com.chmouel.liseur.data.pdf.PdfAnnotationRepository
 import com.chmouel.liseur.data.pdf.PdfOutlineEntry
 import com.chmouel.liseur.data.pdf.PdfRectsCodec
 import com.chmouel.liseur.data.pdf.PdfShelfBridge
 import com.chmouel.liseur.data.pdf.pdfProgression
-import com.chmouel.liseur.data.settings.EInkMode
+import com.chmouel.liseur.data.settings.AppSettings
+import com.chmouel.liseur.data.settings.PdfTone
 import com.chmouel.liseur.data.settings.ReaderTheme
-import com.chmouel.liseur.domain.DictionaryUrl
-import com.chmouel.liseur.reader.annotations.HighlightPalette
 import com.chmouel.liseur.reader.annotations.HighlightTint
 import com.chmouel.liseur.reader.annotations.NoteEditor
-import com.chmouel.liseur.reader.annotations.SelectionAction
-import com.chmouel.liseur.reader.annotations.SelectionActionIcon
-import com.chmouel.liseur.reader.annotations.SelectionActionLayout
-import com.chmouel.liseur.reader.annotations.SelectionActionStyle
-import com.chmouel.liseur.reader.annotations.SelectionActions
-import com.chmouel.liseur.reader.annotations.SelectionPopup
-import com.chmouel.liseur.reader.annotations.lookUpExternally
-import com.chmouel.liseur.reader.annotations.openDictionaryEntry
+import com.chmouel.liseur.reader.annotations.NoteSheet
+import com.chmouel.liseur.reader.annotations.NoteSheetActions
+import com.chmouel.liseur.reader.annotations.NoteSheetData
 import com.chmouel.liseur.reader.chrome.ChromeEdgeFade
 import com.chmouel.liseur.reader.chrome.GoToOpening
 import com.chmouel.liseur.reader.chrome.ImmersiveMode
 import com.chmouel.liseur.reader.chrome.ReadingScrubber
-import com.chmouel.liseur.reader.dictionary.DefinitionQuery
-import com.chmouel.liseur.reader.dictionary.DefinitionSheet
-import com.chmouel.liseur.reader.dictionary.altLanguageFor
-import com.chmouel.liseur.reader.dictionary.definitionLookupLanguages
-import com.chmouel.liseur.reader.dictionary.resolveSelectedDefinitionLanguage
+import com.chmouel.liseur.reader.chrome.UltraDimOverlay
+import com.chmouel.liseur.reader.chrome.resolveScreenBrightness
 import com.chmouel.liseur.reader.progress.BookChapter
 import com.chmouel.liseur.reader.progress.ReaderProgress
 import com.chmouel.liseur.translate.BookFacts
+import com.chmouel.liseur.tts.SpeechReadAloud
 import com.chmouel.liseur.ui.LocalEInk
 import com.chmouel.liseur.ui.ProvideEInk
 import com.chmouel.liseur.ui.markdown.MdExplainSheet
 import com.chmouel.liseur.ui.theme.LiseurTheme
 import com.chmouel.liseur.ui.theme.SystemBarIcons
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private data class NoteDialogTarget(
@@ -121,19 +116,7 @@ private data class NoteDialogTarget(
     val rects: List<FloatArray>,
     val selectedText: String,
     val existing: PdfAnnotationEntity?,
-)
-
-/** Selection-bar actions that a PDF cannot answer: hidden, never a dead button. */
-private val PDF_UNSUPPORTED = listOf(
-    SelectionAction.SAVE_VOCABULARY,
-    SelectionAction.EXPLAIN,
-    SelectionAction.CITATION,
-    SelectionAction.OPEN_WITH,
-    SelectionAction.WEB_SEARCH,
-    SelectionAction.WIKIPEDIA,
-    SelectionAction.OPEN_LIBRARY,
-    SelectionAction.ASK_BRAVE,
-    SelectionAction.DUCK_AI,
+    val draft: String? = null,
 )
 
 /** The reader chrome's slide duration, the same beat the EPUB and Markdown bars move with. */
@@ -144,17 +127,28 @@ fun PdfReaderScreen(vm: PdfReaderViewModel) {
     val context = LocalContext.current
     val container = context.container
     val appSettings by container.appSettings.settings.collectAsState(initial = null)
-    var filterMode by rememberSaveable { mutableIntStateOf(0) }
-    val theme = when (filterMode) {
-        1 -> ReaderTheme.BLACK
-        2 -> ReaderTheme.SEPIA
+    val savedFilter by container.readerPreferences.pdfFilterMode.collectAsState(initial = null)
+    val settings = appSettings
+    val systemDark = isSystemInDarkTheme()
+    val dark = settings?.themeMode?.isDark(systemDark) ?: systemDark
+    val choice = savedFilter ?: PdfTone.FOLLOW_APP
+    val resolvedMode = PdfTone.resolve(choice, dark)
+    val theme = when (resolvedMode) {
+        PdfTone.SMART -> ReaderTheme.DARK
+        PdfTone.NIGHT -> ReaderTheme.BLACK
+        PdfTone.SEPIA -> ReaderTheme.SEPIA
         else -> ReaderTheme.LIGHT
     }
+    val scope = rememberCoroutineScope()
+    if (savedFilter == null || settings == null) {
+        Box(Modifier.fillMaxSize().background(ReaderTheme.DARK.background))
+        return
+    }
     SystemBarIcons(dark = theme.isDarkPage)
-    ProvideEInk(appSettings?.eInkMode ?: EInkMode.Default) {
+    ProvideEInk(settings.eInkMode) {
         LiseurTheme(
             darkTheme = theme.isDarkPage,
-            dynamicColor = appSettings?.dynamicColor ?: true,
+            dynamicColor = settings.dynamicColor,
             readingPage = theme,
         ) {
             Box(Modifier.fillMaxSize().background(theme.background)) {
@@ -165,7 +159,16 @@ fun PdfReaderScreen(vm: PdfReaderViewModel) {
                     )
                     vm.book == null || !vm.ready || vm.session == null ->
                         CircularProgressIndicator(Modifier.align(Alignment.Center))
-                    else -> PdfReaderContent(vm, theme, filterMode, onFilterChange = { filterMode = it })
+                    else -> PdfReaderContent(
+                        vm,
+                        theme,
+                        choice,
+                        resolvedMode,
+                        settings,
+                        onFilterChange = { mode ->
+                            scope.launch { container.readerPreferences.setPdfFilterMode(mode) }
+                        },
+                    )
                 }
             }
         }
@@ -178,11 +181,12 @@ private fun PdfReaderContent(
     vm: PdfReaderViewModel,
     theme: ReaderTheme,
     filterMode: Int,
+    resolvedMode: Int,
+    settings: AppSettings,
     onFilterChange: (Int) -> Unit,
 ) {
     val context = LocalContext.current
     val container = context.container
-    val appSettings by container.appSettings.settings.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     val book = vm.book ?: return
     val document = vm.session ?: return
@@ -194,7 +198,11 @@ private fun PdfReaderContent(
     // hidden and a tap on the text brings them up.
     var chromeVisible by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<PdfPageView.PdfSelectionState?>(null) }
+    val savedBrightness by container.readerPreferences.pdfBrightness.collectAsState(initial = null)
     var brightness by rememberSaveable { mutableFloatStateOf(-1f) }
+    LaunchedEffect(savedBrightness) {
+        if (brightness < 0f && savedBrightness != null) brightness = savedBrightness!!
+    }
     var showContents by rememberSaveable { mutableStateOf(false) }
     var contentsTab by rememberSaveable { mutableIntStateOf(0) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
@@ -204,7 +212,13 @@ private fun PdfReaderContent(
     var showBookInfo by rememberSaveable { mutableStateOf(false) }
     var deleteConfirm by rememberSaveable { mutableStateOf(false) }
     var jumpDialog by rememberSaveable { mutableStateOf(false) }
-    var defineWord by remember { mutableStateOf<DefinitionQuery?>(null) }
+    var readingNote by remember { mutableStateOf<Long?>(null) }
+    var translateLanguage by remember { mutableStateOf<String?>(null) }
+    var explanation by remember { mutableStateOf<NoteDialogTarget?>(null) }
+    var explainJob by remember { mutableStateOf<Job?>(null) }
+    val narration = remember { container.readAloud as? SpeechReadAloud }
+    val readConfigured by container.readAloud.configured.collectAsState()
+    var speech by remember { mutableStateOf<Job?>(null) }
     var translatePassage by remember { mutableStateOf<String?>(null) }
     var showExplain by remember { mutableStateOf(false) }
     var noteTarget by remember { mutableStateOf<NoteDialogTarget?>(null) }
@@ -213,19 +227,15 @@ private fun PdfReaderContent(
     var pageFailed by remember { mutableStateOf(false) }
     val canSearch = supportsPdfSearch()
 
-    val highlightPalette = appSettings?.highlightPalette ?: HighlightPalette()
-    val selectionLayout = appSettings?.selectionActionLayout ?: SelectionActionLayout.default
+    val highlightPalette = settings.highlightPalette
 
     val window = (context as? Activity)?.window
-    DisposableEffect(brightness, window) {
+    val resolvedBrightness = resolveScreenBrightness(brightness.takeIf { it >= 0f }, LocalEInk.current)
+    DisposableEffect(resolvedBrightness.windowBrightness, window) {
         val original = window?.attributes?.screenBrightness
         if (window != null) {
             val attributes = window.attributes
-            attributes.screenBrightness = if (brightness < 0f) {
-                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-            } else {
-                brightness.coerceIn(0.01f, 1f)
-            }
+            attributes.screenBrightness = resolvedBrightness.windowBrightness
             window.attributes = attributes
         }
         onDispose {
@@ -237,7 +247,12 @@ private fun PdfReaderContent(
         }
     }
 
+    val orientation = LocalConfiguration.current.orientation
+    LaunchedEffect(orientation) {
+        if (orientation == Configuration.ORIENTATION_LANDSCAPE) chromeVisible = false
+    }
     ImmersiveMode(hideSystemBars = !chromeVisible && !showContents)
+    BackHandler(pdfView?.hasSelection == true) { pdfView?.clearSelection() }
     BackHandler(showContents) { showContents = false }
 
     val chapters = remember(vm.outline, vm.pageCount) { pdfChapters(vm.outline, vm.pageCount) }
@@ -280,6 +295,25 @@ private fun PdfReaderContent(
     // brings the bars back over the page.
     val safeInsets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
     val safePadding = safeInsets.asPaddingValues()
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val safeStart = safePadding.calculateLeftPadding(layoutDirection)
+    val safeEnd = safePadding.calculateRightPadding(layoutDirection)
+    var topChromeHeight by remember { mutableIntStateOf(0) }
+    var bottomChromeHeight by remember { mutableIntStateOf(0) }
+    val pageTop = if (chromeVisible && topChromeHeight > 0) {
+        with(density) { topChromeHeight.toDp() }
+    } else {
+        safePadding.calculateTopPadding()
+    }
+    // A landscape phone is too short to give the scrubber its own band
+    // under the page; there it floats over the page as chrome normally does.
+    val shortViewport = LocalConfiguration.current.screenHeightDp < 480
+    val pageBottom = if (chromeVisible && bottomChromeHeight > 0 && !shortViewport) {
+        with(density) { bottomChromeHeight.toDp() }
+    } else {
+        safePadding.calculateBottomPadding()
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         AndroidView(
@@ -288,11 +322,15 @@ private fun PdfReaderContent(
                     view.listener = object : PdfPageView.Listener {
                         override fun onPageRequested(page: Int) {
                             pageFailed = false
+                            explainJob?.cancel()
                             vm.onPageRequested(page)
                         }
 
                         override fun onPageRendered(page: Int, offsetFraction: Float) =
                             vm.onPageRendered(page, offsetFraction)
+
+                        override fun onViewportMoved(page: Int, offsetFraction: Float) =
+                            vm.onViewportMoved(page, offsetFraction)
 
                         override fun onPageError() {
                             pageFailed = true
@@ -304,13 +342,7 @@ private fun PdfReaderContent(
                         }
 
                         override fun onAnnotationTapped(id: Long) {
-                            val entity = vm.annotations.firstOrNull { it.id == id } ?: return
-                            noteTarget = NoteDialogTarget(
-                                page = entity.page,
-                                rects = PdfRectsCodec.decode(entity.rectsJson),
-                                selectedText = entity.selectedText,
-                                existing = entity,
-                            )
+                            readingNote = id
                         }
 
                         override fun onExternalLink(uri: String) {
@@ -322,20 +354,31 @@ private fun PdfReaderContent(
                         override fun onToggleChrome() {
                             chromeVisible = !chromeVisible
                         }
+
+                        override fun onSelectionUnavailable(noText: Boolean) {
+                            val message = when {
+                                !supportsPdfSearch() -> R.string.pdf_selection_unsupported
+                                noText -> R.string.pdf_no_selectable_text
+                                else -> R.string.selection_text_unavailable
+                            }
+                            Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+                        }
                     }
                     pdfView = view
                 }
             },
             update = { view ->
                 view.annotations = vm.annotations
-                view.filterMode = filterMode
+                view.filterMode = resolvedMode
                 view.searchMatches = if (vm.activeMatchesPage == vm.page) vm.activeMatches else emptyList()
                 if (!attached) {
                     attached = true
-                    view.attach(document, vm.startPage, vm.startOffset)
+                    view.attach(document, vm.page, vm.pageOffset)
                 }
             },
-            modifier = Modifier.fillMaxSize().windowInsetsPadding(safeInsets),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = safeStart, top = pageTop, end = safeEnd, bottom = pageBottom),
         )
 
         if (pageFailed) {
@@ -354,7 +397,7 @@ private fun PdfReaderContent(
             exit = chromeExit,
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
-            Column {
+            Column(Modifier.onSizeChanged { topChromeHeight = it.height }) {
                 TopAppBar(
                     title = {
                         Text(
@@ -398,6 +441,9 @@ private fun PdfReaderContent(
                                     if (bookmarked) R.string.reader_remove_bookmark else R.string.reader_add_bookmark,
                                 ),
                             )
+                        }
+                        IconButton(onClick = { showDisplay = true }) {
+                            Icon(Icons.Outlined.Palette, stringResource(R.string.pdf_display))
                         }
                         IconButton(onClick = { showMore = true }) {
                             Icon(Icons.Outlined.MoreVert, stringResource(R.string.more_options))
@@ -450,107 +496,57 @@ private fun PdfReaderContent(
                 showPercent = true,
                 showSlider = vm.pageCount > 1,
                 showPageLabel = true,
+                modifier = Modifier.onSizeChanged { bottomChromeHeight = it.height },
             )
         }
 
-        // ---- selection bar: the reader's own selection actions, as in EPUB ----
+        if (speech != null) {
+            androidx.compose.material3.FilledTonalButton(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = pageBottom + 12.dp),
+                onClick = { speech?.cancel() },
+            ) { Text(stringResource(R.string.read_aloud_stop)) }
+        }
+
         selection?.let { selected ->
-            val density = LocalDensity.current
-            val layoutDirection = LocalLayoutDirection.current
-            val startInset = with(density) { safePadding.calculateLeftPadding(layoutDirection).toPx() }
-            val topInset = with(density) { safePadding.calculateTopPadding().toPx() }
-            val anchorX = with(density) { (selected.anchorX + startInset).toDp() }
-            val anchorY = with(density) { (selected.anchorY + topInset).toDp() }
-            val x = with(density) { (anchorX - maxWidth / 2).roundToPx() }
+            val view = pdfView ?: return@let
             val y = with(density) {
-                (anchorY - 82.dp).coerceIn(0.dp, (maxHeight - 70.dp).coerceAtLeast(0.dp)).roundToPx()
+                pdfMenuY(selected.top, selected.bottom, pageTop.toPx(), (maxHeight - pageBottom).toPx(), this.density)
             }
-            val explain = stringResource(R.string.md_explain_action)
-            val layout = remember(selectionLayout, explain) {
-                val copy = if (selectionLayout.hidden.any { it.action == SelectionAction.COPY }) {
-                    selectionLayout.withStyle(SelectionAction.COPY.id, SelectionActionStyle.ICON)
-                } else {
-                    selectionLayout
-                }
-                PDF_UNSUPPORTED.fold(copy) { current, action ->
-                    current.withStyle(action.id, SelectionActionStyle.HIDDEN)
-                }.withLabel(SelectionAction.COMPANION.id, explain)
-                    .withIcon(SelectionAction.COMPANION.id, SelectionActionIcon.PERSON_AI)
-                    .withStyle(SelectionAction.COMPANION.id, SelectionActionStyle.ICON)
-            }
-            fun selectedRects(): List<FloatArray> = pdfView?.selectedRectFractions().orEmpty()
-            fun finish() = pdfView?.clearSelection()
-            SelectionPopup(
-                offset = IntOffset(x, y),
-                actions = SelectionActions(
-                    onHighlight = { tint ->
-                        val rects = selectedRects()
-                        if (rects.isNotEmpty()) {
-                            vm.addHighlight(vm.page, rects, selected.text, tint.color.toArgb())
-                        }
-                        finish()
-                    },
-                    onNote = {
-                        val rects = selectedRects()
-                        if (rects.isNotEmpty()) {
-                            noteTarget = NoteDialogTarget(vm.page, rects, selected.text, null)
-                        }
-                        finish()
-                    },
-                    onSearch = {
-                        val needle = selected.text.trim()
-                        finish()
-                        if (needle.isNotEmpty()) {
-                            searchQuery = needle.take(80)
-                            showSearch = true
-                            chromeVisible = false
-                            vm.search(searchQuery)
-                        }
-                    },
-                    onLookUp = {
-                        val word = selected.text.trim().take(60)
-                        if (word.isNotEmpty()) {
-                            defineWord = DefinitionQuery(word, MdLanguage.guess(word) ?: "en")
-                        }
-                        finish()
-                    },
-                    onShare = {
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, selected.text)
-                        }
-                        runCatching { context.startActivity(Intent.createChooser(shareIntent, null)) }
-                        finish()
-                    },
-                    layout = layout,
-                    onCopy = {
-                        context.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText(null, selected.text))
-                        Toast.makeText(context, R.string.pdf_copy_done, Toast.LENGTH_SHORT).show()
-                        finish()
-                    },
-                    onTranslate = {
-                        translatePassage = selected.text
-                        finish()
-                    },
-                    onCompanion = {
-                        val passage = selected.text.trim()
-                        val pageOfPassage = vm.page
-                        finish()
-                        if (passage.isNotEmpty()) {
-                            scope.launch {
-                                val pageText = vm.pageText(pageOfPassage)
-                                explainer.ask(passage, pageText, chapterId = "p$pageOfPassage")
-                                showExplain = true
+            val target = NoteDialogTarget(selected.start.page, selected.start.rects, selected.text, selected.existing)
+            PdfSelectionMenu(
+                vm, view, selected, settings, IntOffset(0, y), scope,
+                onNote = { noteTarget = target },
+                onSearch = { term ->
+                    searchQuery = term
+                    showSearch = true
+                    chromeVisible = false
+                    vm.search(term)
+                },
+                onTranslate = { language ->
+                    translateLanguage = language
+                    translatePassage = selected.text
+                },
+                onExplain = {
+                    explainJob?.cancel()
+                    explainJob = scope.launch {
+                        val pageText = vm.pageText(selected.page)
+                        if (vm.page != selected.page || view.hasSelection) return@launch
+                        explanation = target
+                        explainer.ask(selected.text, pageText, chapterId = "p${selected.page}")
+                        showExplain = true
+                    }
+                },
+                onRead = if (narration != null && readConfigured && speech == null) ({
+                    speech = scope.launch {
+                        try {
+                            if (narration.preview(selected.text).isFailure) {
+                                Toast.makeText(context, R.string.read_aloud_notice_unavailable, Toast.LENGTH_SHORT).show()
                             }
+                        } finally {
+                            speech = null
                         }
-                    },
-                    onReadAloud = null,
-                ),
-                activeTint = null,
-                palette = highlightPalette,
-                onDismiss = { finish() },
-                dismissOnOutsideTouch = false,
+                    }
+                }) else null,
             )
         }
 
@@ -573,7 +569,8 @@ private fun PdfReaderContent(
                     showContents = false
                 },
                 onAnnotationSelected = { annotation ->
-                    pdfView?.goToPage(annotation.page)
+                    val top = PdfRectsCodec.decode(annotation.rectsJson).minOfOrNull { it[1] }
+                    pdfView?.goToPage(annotation.page, topFraction = top)
                     showContents = false
                 },
                 onBookmarkDeleted = { bookmark -> vm.deleteBookmark(bookmark.id) },
@@ -581,6 +578,7 @@ private fun PdfReaderContent(
                 onClose = { showContents = false },
             )
         }
+        UltraDimOverlay(resolvedBrightness.dimAlpha)
     }
 
     // ---- sheets ----
@@ -610,14 +608,21 @@ private fun PdfReaderContent(
             filterMode = filterMode,
             onFilter = onFilterChange,
             brightness = brightness,
-            onBrightness = { brightness = it },
+            onBrightness = { value ->
+                brightness = value
+                scope.launch { container.readerPreferences.setPdfBrightness(value) }
+            },
             onDismiss = { showDisplay = false },
         )
     }
     if (canSearch && showSearch) {
         PdfSearchSheet(
             query = searchQuery,
-            onQuery = { searchQuery = it },
+            onQuery = {
+                searchQuery = it
+                if (it.trim() != vm.submittedQuery) vm.clearSearch()
+            },
+            searched = vm.submittedQuery == searchQuery.trim(),
             searching = vm.searching,
             progress = vm.searchProgress,
             results = vm.searchResults,
@@ -628,7 +633,7 @@ private fun PdfReaderContent(
             },
             onOpen = { result ->
                 vm.showMatches(result.page, result.bounds)
-                pdfView?.goToPage(result.page)
+                pdfView?.goToPage(result.page, topPoint = result.bounds.minOfOrNull { it.top })
                 showSearch = false
             },
         )
@@ -699,10 +704,29 @@ private fun PdfReaderContent(
     }
 
     // ---- note editor: the EPUB/Markdown one, without a locator to carry ----
+    vm.annotations.firstOrNull { it.id == readingNote }?.let { mark ->
+        NoteSheet(
+            note = NoteSheetData(mark.note, tintOf(mark.color), stringResource(R.string.pdf_page_only, mark.page + 1),
+                mark.createdAt, mark.updatedAt.takeIf { it != mark.createdAt }?.times(1000)),
+            passage = mark.selectedText,
+            theme = theme,
+            palette = highlightPalette,
+            actions = NoteSheetActions(
+                onEdit = {
+                    noteTarget = NoteDialogTarget(mark.page, PdfRectsCodec.decode(mark.rectsJson), mark.selectedText, mark)
+                    readingNote = null
+                },
+                onRecolour = { vm.updateColor(mark.id, it.color.toArgb()) },
+                onShare = { context.sharePdfText(mark.selectedText + "\n\n" + mark.note, book.title) },
+                onDelete = { vm.deleteAnnotation(mark.id); readingNote = null },
+            ),
+            onDismiss = { readingNote = null },
+        )
+    }
     noteTarget?.let { target ->
         NoteEditor(
             passage = target.selectedText,
-            initialNote = target.existing?.note.orEmpty(),
+            initialNote = target.draft ?: target.existing?.note.orEmpty(),
             initialTint = target.existing?.let { tintOf(it.color) } ?: highlightPalette.passageNoteTint,
             theme = theme,
             palette = highlightPalette,
@@ -726,7 +750,7 @@ private fun PdfReaderContent(
 
     // ---- translation ----
     translatePassage?.let { passage ->
-        val language = MdLanguage.guess(passage)
+        val language = translateLanguage
         container.translate.Sheet(
             passage = passage,
             declared = listOfNotNull(language),
@@ -743,45 +767,6 @@ private fun PdfReaderContent(
         )
     }
 
-    // ---- dictionary ----
-    defineWord?.let { query ->
-        val appLanguage = LocalConfiguration.current.locales[0].toLanguageTag()
-        val defaultLanguage = query.language
-        var pickedLanguage by rememberSaveable(query) { mutableStateOf<String?>(null) }
-        val language = pickedLanguage ?: defaultLanguage
-        val baseUrl = appSettings?.dictionaryBaseUrl ?: DictionaryUrl.DEFAULT_BASE_URL
-        DefinitionSheet(
-            word = query.word,
-            fallbackWords = DefinitionQuery(query.word, language).fallbackWords(),
-            languages = remember(language, pickedLanguage != null) {
-                definitionLookupLanguages(language, pickedLanguage != null)
-            },
-            bookLanguage = language,
-            strictLanguage = pickedLanguage != null,
-            onLanguageSelected = {
-                pickedLanguage = resolveSelectedDefinitionLanguage(defaultLanguage, it)
-            },
-            enabled = appSettings?.dictionaryLookupEnabled == true,
-            baseUrl = baseUrl,
-            altLanguage = remember(language, appSettings?.dictionaryAltLanguage, appLanguage) {
-                altLanguageFor(appSettings?.dictionaryAltLanguage, language, appLanguage)
-            },
-            onEnable = { scope.launch { container.appSettings.setDictionaryLookupEnabled(true) } },
-            onOpenInDictionaryApp = {
-                context.lookUpExternally(it, baseUrl)
-                defineWord = null
-            },
-            onOpenInBrowser = { term, site ->
-                context.openDictionaryEntry(term, site)
-                defineWord = null
-            },
-            onDismiss = { defineWord = null },
-            onLookupSuggestion = { word, suggestionLanguage ->
-                defineWord = DefinitionQuery(word, suggestionLanguage ?: query.language)
-            },
-        )
-    }
-
     // ---- AI explanation ----
     if (showExplain) {
         MdExplainSheet(
@@ -790,6 +775,13 @@ private fun PdfReaderContent(
             onCopy = { text ->
                 context.getSystemService(ClipboardManager::class.java)
                     ?.setPrimaryClip(ClipData.newPlainText(null, text))
+            },
+            onSaveNote = { answer ->
+                explanation?.let { target ->
+                    noteTarget = target.copy(draft = answer)
+                    explainer.close()
+                    showExplain = false
+                }
             },
             onAskQuestion = explainer::askQuestion,
         )
@@ -811,5 +803,5 @@ private fun pdfChapters(outline: List<PdfOutlineEntry>, pageCount: Int): List<Bo
     }
 }
 
-private fun tintOf(color: Int): HighlightTint =
+internal fun tintOf(color: Int): HighlightTint =
     HighlightTint.entries.firstOrNull { it.color.toArgb() == color } ?: HighlightTint.DEFAULT

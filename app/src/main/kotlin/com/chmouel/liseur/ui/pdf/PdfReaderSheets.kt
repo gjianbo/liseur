@@ -65,6 +65,7 @@ import com.chmouel.liseur.R
 import com.chmouel.liseur.data.pdf.PdfAnnotationEntity
 import com.chmouel.liseur.data.pdf.PdfBookmarkEntity
 import com.chmouel.liseur.data.pdf.PdfOutlineEntry
+import com.chmouel.liseur.data.settings.PdfTone
 import com.chmouel.liseur.ui.LiseurModalBottomSheet
 import com.chmouel.liseur.ui.Segment
 import com.chmouel.liseur.ui.SegmentedChoiceRow
@@ -459,20 +460,17 @@ internal fun PdfDisplaySheet(
                 value = if (brightness < 0f) null else brightness,
                 onChanged = { onBrightness(it ?: -1f) },
             )
-            val labels = listOf(
-                R.string.pdf_filter_original,
-                R.string.pdf_filter_night,
-                R.string.pdf_filter_sepia,
+            val rows = listOf(
+                listOf(PdfTone.FOLLOW_APP to R.string.reader_theme_follow_system, PdfTone.SMART to R.string.pdf_smart_dark),
+                listOf(PdfTone.ORIGINAL to R.string.pdf_filter_original, PdfTone.NIGHT to R.string.pdf_filter_night,
+                    PdfTone.SEPIA to R.string.pdf_filter_sepia),
             )
-            SegmentedChoiceRow(Modifier.fillMaxWidth()) {
-                labels.forEachIndexed { index, label ->
-                    Segment(
-                        index = index,
-                        count = labels.size,
-                        selected = filterMode == index,
-                        onClick = { onFilter(index) },
-                    ) {
-                        Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            for (row in rows) {
+                SegmentedChoiceRow(Modifier.fillMaxWidth()) {
+                    row.forEachIndexed { index, (mode, label) ->
+                        Segment(index = index, count = row.size, selected = filterMode == mode, onClick = { onFilter(mode) }) {
+                            Text(stringResource(label))
+                        }
                     }
                 }
             }
@@ -487,6 +485,7 @@ internal fun PdfSearchSheet(
     query: String,
     onQuery: (String) -> Unit,
     searching: Boolean,
+    searched: Boolean,
     progress: Pair<Int, Int>,
     results: List<PdfSearchResult>,
     onSearch: () -> Unit,
@@ -524,7 +523,7 @@ internal fun PdfSearchSheet(
                     )
                 }
             }
-            if (!searching && query.isNotBlank() && results.isEmpty()) {
+            if (searched && !searching && query.isNotBlank() && results.isEmpty()) {
                 Text(
                     stringResource(R.string.pdf_search_no_results),
                     style = MaterialTheme.typography.bodyMedium,

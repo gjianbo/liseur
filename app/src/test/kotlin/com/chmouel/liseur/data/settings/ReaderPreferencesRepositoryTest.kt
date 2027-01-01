@@ -34,8 +34,8 @@ class ReaderPreferencesRepositoryTest {
     @get:Rule
     val folder = TemporaryFolder()
 
-    private fun store() =
-        PreferenceDataStoreFactory.create { folder.newFile("reader.preferences_pb") }
+    private fun store(name: String = "reader.preferences_pb") =
+        PreferenceDataStoreFactory.create { folder.newFile(name) }
 
     @Test
     fun `nothing set is the page the book asked for`() = runTest {
@@ -75,6 +75,33 @@ class ReaderPreferencesRepositoryTest {
         assertEquals(5, TypographyRange.LETTER_SPACING.tickOf(prefs.letterSpacing))
         assertEquals(5, TypographyRange.WORD_SPACING.tickOf(prefs.wordSpacing))
         assertEquals(4, TypographyRange.PARAGRAPH_SPACING.tickOf(prefs.paragraphSpacing))
+    }
+
+    @Test
+    fun `the pdf page tone survives being written down`() = runTest {
+        val repo = ReaderPreferencesRepository(store())
+        assertEquals(PdfTone.FOLLOW_APP, repo.pdfFilterMode.first())
+        repo.setPdfFilterMode(PdfTone.ORIGINAL)
+        assertEquals(PdfTone.ORIGINAL, repo.pdfFilterMode.first())
+
+        repo.setPdfFilterMode(2)
+        assertEquals(2, repo.pdfFilterMode.first())
+
+        repo.setPdfFilterMode(9)
+        assertEquals(PdfTone.FOLLOW_APP, repo.pdfFilterMode.first())
+    }
+
+    @Test
+    fun `the pdf page tone and brightness are carried by the reader backup`() = runTest {
+        val source = ReaderPreferencesRepository(store("source.preferences_pb"))
+        source.setPdfFilterMode(1)
+        source.setPdfBrightness(0.42f)
+        val restored = ReaderPreferencesRepository(store("restored.preferences_pb"))
+        restored.restoreBackupValues(source.backupValues())
+        assertEquals(1, restored.pdfFilterMode.first())
+        assertEquals(0.42f, restored.pdfBrightness.first(), 0.0001f)
+        restored.setPdfBrightness(-1f)
+        assertEquals(-1f, restored.pdfBrightness.first(), 0.0001f)
     }
 
     @Test
