@@ -2,6 +2,7 @@ package com.chmouel.liseur.data.remote
 
 import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
 
@@ -52,3 +53,32 @@ internal fun isEpub(file: File): Boolean = try {
 }
 
 private const val EPUB_TYPE = "application/epub+zip"
+
+/** How far into a file the PDF header may sit, per the format's readers. */
+private const val PDF_HEADER_WINDOW = 1024
+private val PDF_SIGNATURE = "%PDF-".toByteArray(Charsets.US_ASCII)
+
+/** Whether [header] holds the PDF signature within its first kilobyte. */
+internal fun hasPdfSignature(header: ByteArray): Boolean {
+    val window = minOf(header.size, PDF_HEADER_WINDOW) - PDF_SIGNATURE.size
+    if (window < 0) return false
+    for (start in 0..window) {
+        if (PDF_SIGNATURE.indices.all { header[start + it] == PDF_SIGNATURE[it] }) return true
+    }
+    return false
+}
+
+internal fun isPdf(file: File): Boolean = try {
+    file.inputStream().use { stream ->
+        val header = ByteArray(PDF_HEADER_WINDOW)
+        var read = 0
+        while (read < header.size) {
+            val count = stream.read(header, read, header.size - read)
+            if (count <= 0) break
+            read += count
+        }
+        hasPdfSignature(header.copyOf(read))
+    }
+} catch (_: IOException) {
+    false
+}

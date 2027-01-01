@@ -62,6 +62,8 @@ data class OpdsBook(
      * first. Hrefs are as sent, like [downloadHref].
      */
     val formats: List<DownloadFormat> = emptyList(),
+    /** What the default download's link says its bytes are, when it says. */
+    val mediaType: String? = null,
 )
 
 /**
@@ -92,6 +94,7 @@ fun OpdsBook.toRemote(): RemoteBook = RemoteBook(
     metadata = metadata,
     descriptionHtml = descriptionHtml,
     formats = formats,
+    mediaType = mediaType,
 )
 
 /** One page of a catalog feed: what is in it, and where to go next. */
@@ -176,6 +179,8 @@ object OpdsParser {
      * first would put a file in the library that cannot be opened —
      * discovered after the download rather than before it.
      */
+    private val PDF_TYPE = "application/pdf"
+
     private val EPUB_TYPES = setOf(
         "application/epub+zip",
         // Kobo's flavour of EPUB. calibre-web offers it beside the
@@ -659,6 +664,8 @@ object OpdsParser {
                     listOfNotNull(id.trim().takeIf { it.startsWith("urn:", ignoreCase = true) }?.let(::identifierOf)),
             ),
             descriptionHtml = description?.html,
+            mediaType = download?.getAttribute("type")?.substringBefore(';')?.trim()?.lowercase()
+                ?.takeIf { it.isNotEmpty() },
             formats = downloads.mapNotNull { link ->
                 link.href()?.let { href ->
                     DownloadFormat(
@@ -766,24 +773,24 @@ object OpdsParser {
      * A link that says nothing about its type is taken at its word,
      * because plenty of servers say nothing and refusing them all would
      * empty those libraries. A link that says what it is has to say
-     * EPUB: one that announces a PDF has been given its chance to be
-     * useful and was not.
+     * EPUB or PDF: the app opens both.
      *
-     * Past that the feed's own order stands, except that a Kobo file is
-     * never the default: the plain EPUB is the smaller download and
-     * carries none of Kobo's markup.
+     * Past that the feed's own order stands, except that a Kobo file and
+     * a PDF are never the default while an EPUB is on offer: the plain
+     * EPUB is the smaller download and carries none of Kobo's markup.
      */
     private fun rankDownloads(acquisitions: List<Element>): List<Element> =
         acquisitions
             .filter { link ->
                 val type = link.getAttribute("type").trim()
-                link.href() != null && (type.isEmpty() || isReadableEpub(type))
+                link.href() != null && (type.isEmpty() || isReadableEpub(type) || isReadablePdf(type))
             }
             .sortedBy { link ->
                 val title = link.getAttribute("title").trim().lowercase()
                 val type = link.getAttribute("type").lowercase()
                 when {
                     "kobo" in type || "kepub" in type || "kepub" in title || "kobo" in title -> 2
+                    "pdf" in type || "pdf" in title -> 3
                     title == "epub" -> 0
                     else -> 1
                 }
@@ -792,6 +799,13 @@ object OpdsParser {
     private fun isReadableEpub(type: String): Boolean {
         val media = type.substringBefore(';').trim().lowercase()
         if (media !in EPUB_TYPES) return false
+        val parameters = type.substringAfter(';', "").lowercase()
+        return DRM_HINTS.none { it in parameters }
+    }
+
+    private fun isReadablePdf(type: String): Boolean {
+        val media = type.substringBefore(';').trim().lowercase()
+        if (media != PDF_TYPE) return false
         val parameters = type.substringAfter(';', "").lowercase()
         return DRM_HINTS.none { it in parameters }
     }

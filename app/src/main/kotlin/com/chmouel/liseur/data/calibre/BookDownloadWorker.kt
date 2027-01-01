@@ -5,13 +5,19 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.WorkerParameters
+import com.chmouel.liseur.AppContainer
 import com.chmouel.liseur.container
 import com.chmouel.liseur.data.DownloadNotification
 import com.chmouel.liseur.data.DownloadWork
 import com.chmouel.liseur.data.db.DownloadState
+import com.chmouel.liseur.data.pdf.PdfImportResult
+import com.chmouel.liseur.data.pdf.PdfShelfBridge
+import com.chmouel.liseur.data.pdf.adoptDownloadedPdf
 import com.chmouel.liseur.data.remote.DownloadFormats
 import com.chmouel.liseur.data.remote.ServerKind
 import com.chmouel.liseur.data.remote.TransferProgress
+import com.chmouel.liseur.data.remote.isPdf
+import java.io.File
 import org.readium.r2.shared.util.AbsoluteUrl
 
 /**
@@ -153,6 +159,10 @@ class BookDownloadWorker(
 
         return when (outcome) {
             is DownloadOutcome.Done -> {
+                val target = downloads.fileFor(fileKey)
+                if (isPdf(target)) {
+                    return finishPdfDownload(container, bookUrl, book.remoteUuid, target)
+                }
                 val localUri = downloads.localUriFor(fileKey)
                 val downloadedAt = downloads.markDownloaded(bookUrl, fileKey)
                 AbsoluteUrl(localUri)?.let { fileUrl ->
@@ -246,6 +256,55 @@ class BookDownloadWorker(
                 .putBoolean(BookDownloadRepository.KEY_STOOD_DOWN, true)
                 .build(),
         )
+    }
+
+    /**
+     * Imports a downloaded PDF into the PDF reader's own store and moves the
+     * catalog row onto the `pdf:<sha256>` shelf identity the reader opens.
+     */
+    private suspend fun finishPdfDownload(
+        container: AppContainer,
+        bookUrl: String,
+        remoteUuid: String,
+        file: File,
+    ): Result {
+        val bookDao = container.database.bookDao()
+        val catalog = bookDao.getByUrl(bookUrl)
+        if (catalog == null || catalog.remoteUuid != remoteUuid) {
+            cleanupPdfDownload(file)
+            return stopped(bookUrl, "the catalog row went away before its PDF was imported")
+        }
+        val imported = container.pdfLibrary.importDownloaded(file, catalog.title, catalog.author)
+        val bookId = when (imported) {
+            is PdfImportResult.Added -> imported.bookId
+            is PdfImportResult.Existing -> imported.bookId
+            else -> {
+                cleanupPdfDownload(file)
+                Log.w(TAG, "could not import the downloaded PDF for $bookUrl: $imported")
+                return fail(bookUrl)
+            }
+        }
+        val entity = container.pdfBooksDatabase.pdfDao().book(bookId)
+        val adopted = entity?.let {
+            adoptDownloadedPdf(bookDao, container.bookRemoval, bookUrl, remoteUuid, it)
+        }
+        cleanupPdfDownload(file)
+        if (adopted == null) {
+            if (imported is PdfImportResult.Added) {
+                container.pdfLibrary.forgetBooks(listOf(PdfShelfBridge.urlFor(bookId)))
+            }
+            return stopped(bookUrl, "the catalog row changed while its PDF was being imported")
+        }
+        if (container.remoteRouter.maySyncBrowseBook()) {
+            container.requestBookSync(adopted)
+        }
+        return Result.success()
+    }
+
+    private fun cleanupPdfDownload(file: File) {
+        file.delete()
+        File(file.parentFile, file.name + ".part").delete()
+        File(file.parentFile, file.name + ".etag").delete()
     }
 
     private fun give_up(why: String): Result {

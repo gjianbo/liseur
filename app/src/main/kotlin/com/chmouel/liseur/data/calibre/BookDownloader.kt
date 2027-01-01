@@ -6,6 +6,7 @@ import com.chmouel.liseur.data.remote.RemoteHttpFailure
 import com.chmouel.liseur.data.remote.SyncFailure
 import com.chmouel.liseur.data.remote.isEpub
 import com.chmouel.liseur.data.remote.isHtmlBookResponse
+import com.chmouel.liseur.data.remote.isPdf
 import com.chmouel.liseur.domain.BookFingerprints
 import java.io.File
 import java.io.IOException
@@ -224,7 +225,7 @@ class BookDownloader(
                 if (appending && digest != null && partial.inputStream().use { BookFingerprints.of(it).sha256 } != digest) {
                     return@withContext restart()
                 }
-                if (validateOpdsEpub && !isEpub(partial)) {
+                if (validateOpdsEpub && !isEpub(partial) && !isPdf(partial)) {
                     val resumedHtml = appending && partial.source().buffer().use { file ->
                         file.request(BOOK_HEADER_BYTES.toLong())
                         isHtmlBookResponse(file.readByteArray(minOf(file.buffer.size, BOOK_HEADER_BYTES.toLong())))

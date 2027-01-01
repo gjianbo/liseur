@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,38 +44,62 @@ class PdfLibraryImporter(
     suspend fun import(uri: Uri): PdfImportResult = withContext(Dispatchers.IO) {
         val displayName = displayName(uri) ?: "untitled.pdf"
         val title = displayName.removeSuffixIgnoreCase(".pdf").ifBlank { "PDF" }
+        val input = appContext.contentResolver.openInputStream(uri)
+            ?: return@withContext PdfImportResult.Failed
+        input.use { importStream(it, title, null, register = true) }
+    }
+
+    /**
+     * Imports the file a catalog download landed in `booksDir`. The shelf row
+     * is left to the caller, which attaches the catalog identity before the
+     * file first shows up in the library.
+     */
+    suspend fun importDownloaded(file: File, title: String, author: String?): PdfImportResult =
+        withContext(Dispatchers.IO) {
+            val input = runCatching { file.inputStream() }.getOrNull()
+                ?: return@withContext PdfImportResult.Failed
+            input.use {
+                importStream(it, title.ifBlank { "PDF" }, author, register = false)
+            }
+        }
+
+    private suspend fun importStream(
+        source: InputStream,
+        title: String,
+        fallbackAuthor: String?,
+        register: Boolean,
+    ): PdfImportResult {
         val temporary = File(appContext.cacheDir, "pdf-import-${System.nanoTime()}.tmp")
         val digest = MessageDigest.getInstance("SHA-256")
         try {
-            val input = appContext.contentResolver.openInputStream(uri) ?: return@withContext PdfImportResult.Failed
-            input.use { source ->
+            source.use { input ->
                 FileOutputStream(temporary).use { sink ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
-                        val read = source.read(buffer)
+                        val read = input.read(buffer)
                         if (read <= 0) break
                         digest.update(buffer, 0, read)
                         sink.write(buffer, 0, read)
                     }
                 }
             }
-            if (temporary.length() == 0L) return@withContext PdfImportResult.Failed
+            if (temporary.length() == 0L) return PdfImportResult.Failed
             val bookId = digest.digest().joinToString("") { "%02x".format(it) }
 
             awaitCleanup(PdfShelfBridge.urlFor(bookId))
             val existing = dao.book(bookId)
             if (existing != null && File(existing.filePath).isFile) {
-                bridge.register(existing)
-                return@withContext PdfImportResult.Existing(bookId)
+                if (register) bridge.register(existing)
+                return PdfImportResult.Existing(bookId)
             }
 
             // Validate with the platform renderer before anything reaches the shelf.
             val pageCount = when (val probe = probe(temporary)) {
-                is Probe.Failed -> return@withContext PdfImportResult.Rejected(probe.reason)
+                is Probe.Failed -> return PdfImportResult.Rejected(probe.reason)
                 is Probe.Ok -> probe.pageCount
             }
 
-            if (!booksDirectory.isDirectory && !booksDirectory.mkdirs()) return@withContext PdfImportResult.Failed
+            if (!booksDirectory.isDirectory && !booksDirectory.mkdirs()) return PdfImportResult.Failed
             val target = File(booksDirectory, "$bookId.pdf")
             if (target.exists()) target.delete()
             if (!temporary.renameTo(target)) {
@@ -85,7 +110,7 @@ class PdfLibraryImporter(
 
             val readResult = runCatching { PdfOutlineReader.read(target) }.getOrElse { PdfReadResult() }
             val outlineJson = PdfOutlineCodec.encode(readResult.outline)
-            val author = readResult.info.author?.let(::cleanAuthor)
+            val author = readResult.info.author?.let(::cleanAuthor) ?: fallbackAuthor?.let(::cleanAuthor)
 
             val coverFile = File(coversDirectory, "$bookId.png")
             val coverOk = if (!coversDirectory.isDirectory && !coversDirectory.mkdirs()) {
@@ -106,10 +131,10 @@ class PdfLibraryImporter(
                 importedAt = System.currentTimeMillis(),
             )
             dao.upsertBook(entity)
-            bridge.register(entity)
-            PdfImportResult.Added(bookId)
+            if (register) bridge.register(entity)
+            return PdfImportResult.Added(bookId)
         } catch (_: Throwable) {
-            PdfImportResult.Failed
+            return PdfImportResult.Failed
         } finally {
             if (temporary.exists()) temporary.delete()
         }

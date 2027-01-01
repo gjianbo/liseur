@@ -129,8 +129,23 @@ class OpdsGenericFeedTest {
     @Test
     fun `an entry with no readable format is listed without a download`() {
         // Dropping it would leave the reader hunting for a book the
-        // server does show. Offering the PDF would promise a file that
-        // will not open.
+        // server does show. Offering the comic archive would promise a
+        // file that will not open.
+        val xml = feed(
+            entry(
+                "1",
+                """<link rel="http://opds-spec.org/acquisition" href="/get/1.cbz"
+                         type="application/vnd.comicbook+zip"/>""",
+            ),
+        )
+        val book = OpdsParser.parse(xml).books.single()
+
+        assertEquals("A book", book.title)
+        assertNull(book.downloadHref)
+    }
+
+    @Test
+    fun `a PDF-only entry is offered as a download`() {
         val xml = feed(
             entry(
                 "1",
@@ -140,8 +155,28 @@ class OpdsGenericFeedTest {
         )
         val book = OpdsParser.parse(xml).books.single()
 
-        assertEquals("A book", book.title)
-        assertNull(book.downloadHref)
+        assertEquals("/get/1.pdf", book.downloadHref)
+        assertEquals("application/pdf", book.mediaType)
+    }
+
+    @Test
+    fun `an EPUB is still the default when a PDF is offered beside it`() {
+        val xml = feed(
+            entry(
+                "1",
+                """
+                <link rel="http://opds-spec.org/acquisition" href="/get/1.pdf"
+                      type="application/pdf"/>
+                <link rel="http://opds-spec.org/acquisition" href="/get/1.epub"
+                      type="application/epub+zip"/>
+                """.trimIndent(),
+            ),
+        )
+        val book = OpdsParser.parse(xml).books.single()
+
+        assertEquals("/get/1.epub", book.downloadHref)
+        assertEquals("application/epub+zip", book.mediaType)
+        assertEquals(listOf("/get/1.epub", "/get/1.pdf"), book.formats.map { it.href })
     }
 
     @Test

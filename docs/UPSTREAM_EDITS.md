@@ -868,7 +868,14 @@ stays selectable.
 | `data/db/ReadingSession.kt` | `awaitingUploadTo` | No longer excludes PDF sessions; they upload under the resolved work. |
 | `ui/library/LibraryViewModel.kt` | `uploadableHere` | Exclude PDF stubs from the upload offer, matching `canUploadBook`. |
 | `res/values*/strings.xml` | `pdf_*` keys | nine locale files |
+| `data/pdf/PdfRemoteDownload.kt` | new file | `adoptDownloadedPdf` replaces a catalog's remote row with the `pdf:<sha256>` shelf row and carries over its server identity and catalog fields. |
+| `data/pdf/PdfLibraryImporter.kt` | `importDownloaded`, `importStream` | Import the file a catalog download landed in; the caller attaches the catalog row. |
+| `data/calibre/BookDownloadWorker.kt` | `DownloadOutcome.Done` branch, `finishPdfDownload` | A downloaded file starting with `%PDF-` goes to the PDF library instead of Readium; its catalog row is adopted and synced. |
+| `data/remote/BookFileProbe.kt` | `hasPdfSignature`, `isPdf` | PDF signature within the first kilobyte, beside `isEpub`. |
+| `data/calibre/BookDownloader.kt` | `validateOpdsEpub` checks | OPDS downloads may be PDF as well as EPUB. |
+| `data/opds/OpdsParser.kt` | `rankDownloads`, `parseEntry`, `OpdsBook.mediaType` | `application/pdf` acquisition links are offered after EPUB; the default format's media type is kept. |
+| `data/opds/OpdsCatalogClient.kt` | `OpdsBook.toRemote` | Carries `mediaType` into `RemoteBook`. |
 
-**Why.** PDF books are stubs on the shelf like Markdown; upstream paths that assume an EPUB file or a Readium locator must not touch them.
+**Why.** PDF books are stubs on the shelf like Markdown; upstream paths that assume an EPUB file or a Readium locator must not touch them. A PDF offered by a remote catalog is downloaded by the shared worker, then imported into the PDF reader's own store instead of Readium, so a server's PDFs can be read and synced like locally imported ones.
 
-**Check.** `PdfOutlineReaderTest` (synthetic fixtures plus real books through `PDF_REAL_FIXTURES`), `:app:compilePlayDebugKotlin`, lint.
+**Check.** `PdfOutlineReaderTest` (synthetic fixtures plus real books through `PDF_REAL_FIXTURES`), `PdfRemoteAdoptionTest`, `BookFileProbeTest`, `OpdsGenericFeedTest`, `OpdsCatalogClientTest`, `:app:compilePlayDebugKotlin`, lint.

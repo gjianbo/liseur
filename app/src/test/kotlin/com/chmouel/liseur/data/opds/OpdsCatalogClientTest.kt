@@ -501,12 +501,27 @@ class OpdsCatalogClientTest {
         pages["/opds"] = feed(
             """
             <entry><id>1</id><title>Book 1</title>
+            <link rel="http://opds-spec.org/acquisition" href="/get/1.cbz"
+                  type="application/vnd.comicbook+zip"/></entry>
+            """.trimIndent(),
+        )
+
+        assertNull(walk().second.single().downloadHref)
+    }
+
+    @Test
+    fun `a PDF-only entry is downloadable and says what it is`() {
+        pages["/opds"] = feed(
+            """
+            <entry><id>1</id><title>Book 1</title>
             <link rel="http://opds-spec.org/acquisition" href="/get/1.pdf"
                   type="application/pdf"/></entry>
             """.trimIndent(),
         )
 
-        assertNull(walk().second.single().downloadHref)
+        val book = walkAsPublic().second.single()
+        assertEquals("http://books.example:${server.port}/get/1.pdf", book.downloadHref)
+        assertEquals("application/pdf", book.mediaType)
     }
 
     @Test

@@ -306,6 +306,7 @@ class OpdsCatalogClient(
             metadata = metadata,
             descriptionHtml = descriptionHtml,
             formats = formats,
+            mediaType = if (resolvedHref != null) mediaType else fallback?.type?.substringBefore(';')?.trim()?.lowercase(),
         )
     }
 
