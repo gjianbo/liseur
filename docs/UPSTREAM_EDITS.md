@@ -858,14 +858,15 @@ stays selectable.
 | `ui/library/UploadDestination.kt` | `canUploadBook`, `bookActionUploadState` | PDF stubs take no upload destination and have no shareable file |
 | `data/library/BookBackupRepository.kt` | `planRestore` | shelf filter excludes `isPdfBook()` |
 | `data/library/SettingsBackupRepository.kt` | `bookCandidates`, `exportTo` | PDF URLs excluded from EPUB candidates and from `epubUrls` |
-| `data/library/BookFingerprintStore.kt` | `fingerprint` | PDF stub returns cached fingerprint only |
+| `data/library/BookFingerprintStore.kt` | `fingerprint` | A PDF's fingerprint is its content digest, taken from the `pdf:<sha256>` shelf id (cached row if present). |
 | `data/library/LocalLibraryRepository.kt` | `shelfAndBinding` candidate filter | PDF stub not matched as existing EPUB copy |
 | `data/library/AnnotationBackupRepository.kt` | preview/restore/known lists | PDF URLs treated as non-EPUB, never restored into `annotations` |
 | `data/liseursync/LiseurSyncAnnotations.kt` | selection/annotation guards | PDF URLs treated like Markdown stubs |
-| `data/liseursync/LiseurSyncPositionSync.kt` | `canSync` and `run` | Skip PDF URLs for both individual and full sync. |
-| `data/liseursync/WorkResolver.kt` | resolution entry points | Keep local PDF titles and authors out of work resolution. |
-| `data/db/WorkIdentity.kt` | alias queries | Exclude stale PDF matches from sync and suggestions. |
-| `data/db/ReadingSession.kt` | `awaitingUploadTo` | Exclude PDF sessions before applying the batch limit. |
+| `data/liseursync/LiseurSyncPositionSync.kt` | `canSync`, `run`, `restorableLocator`, `refresh` | PDF positions sync through `reading_progress` and the `liseur-pdf` locator; it is kept verbatim on receive, mirrored into `pdf_progress`, and the PDF annotation pass runs on both book runs and live annotation invalidations. |
+| `data/liseursync/WorkResolver.kt` | resolution entry points | Resolve a PDF by its digest (the `pdf:<sha256>` shelf id); never by a bare filename. |
+| `data/db/WorkIdentity.kt` | alias queries | No longer exclude `pdf:*` aliases: PDF works resolve, sync, and are suggested like any other book. |
+| `data/db/ReadingSession.kt` | `awaitingUploadTo` | No longer excludes PDF sessions; they upload under the resolved work. |
+| `ui/library/LibraryViewModel.kt` | `uploadableHere` | Exclude PDF stubs from the upload offer, matching `canUploadBook`. |
 | `res/values*/strings.xml` | `pdf_*` keys | nine locale files |
 
 **Why.** PDF books are stubs on the shelf like Markdown; upstream paths that assume an EPUB file or a Readium locator must not touch them.

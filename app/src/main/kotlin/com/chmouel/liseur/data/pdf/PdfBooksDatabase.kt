@@ -46,6 +46,8 @@ data class PdfBookmarkEntity(
     @ColumnInfo(name = "offset_fraction") val offsetFraction: Double,
     val title: String,
     @ColumnInfo(name = "created_at") val createdAt: Long,
+    /** liseur-sync wire id; assigned on first sync, null until then. */
+    @ColumnInfo(name = "wire_id") val wireId: String? = null,
 )
 
 /** One highlight or note anchored to a page: rectangles are normalized to page width/height. */
@@ -64,6 +66,32 @@ data class PdfAnnotationEntity(
     val color: Int,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    /** liseur-sync wire id; assigned on first sync, null until then. */
+    @ColumnInfo(name = "wire_id") val wireId: String? = null,
+)
+
+@Entity(
+    tableName = "pdf_annotation_sync",
+    primaryKeys = ["peer_id", "local_id"],
+)
+data class PdfAnnotationSyncState(
+    @ColumnInfo(name = "peer_id") val peerId: String,
+    /** Stable wire id (`pdf1-` + 32 hex), or a remote id adopted on pull. */
+    @ColumnInfo(name = "local_id") val localId: String,
+    @ColumnInfo(name = "book_id") val bookId: String,
+    @ColumnInfo(name = "work_id") val workId: String,
+    @ColumnInfo(name = "kind") val kind: String,
+    @ColumnInfo(name = "rev") val rev: Long = 0,
+    @ColumnInfo(name = "seq") val seq: Long = 0,
+    @ColumnInfo(name = "acked_at") val ackedAt: Long = 0,
+    @ColumnInfo(name = "deleted") val deleted: Boolean = false,
+    @ColumnInfo(name = "pending_json") val pendingJson: String? = null,
+)
+
+@Entity(tableName = "pdf_annotation_cursor")
+data class PdfAnnotationCursor(
+    @PrimaryKey @ColumnInfo(name = "peer_id") val peerId: String,
+    val seq: Long = 0,
 )
 
 @Dao
@@ -139,17 +167,59 @@ interface PdfBookDao {
     @Query("SELECT * FROM pdf_annotation WHERE id = :id")
     suspend fun annotation(id: Long): PdfAnnotationEntity?
 
+    @Query("SELECT * FROM pdf_annotation WHERE wire_id = :wireId LIMIT 1")
+    suspend fun annotationByWireId(wireId: String): PdfAnnotationEntity?
+
     @Insert
     suspend fun insertAnnotation(annotation: PdfAnnotationEntity): Long
 
     @Update
     suspend fun updateAnnotation(annotation: PdfAnnotationEntity)
 
+    @Query("UPDATE pdf_annotation SET wire_id = :wireId WHERE id = :id")
+    suspend fun setAnnotationWireId(id: Long, wireId: String)
+
     @Query("DELETE FROM pdf_annotation WHERE id = :id")
     suspend fun deleteAnnotation(id: Long)
 
     @Query("DELETE FROM pdf_annotation WHERE book_id = :bookId")
     suspend fun deleteAnnotations(bookId: String)
+
+    @Query("SELECT * FROM pdf_bookmark WHERE book_id = :bookId ORDER BY page, created_at")
+    suspend fun allBookmarks(bookId: String): List<PdfBookmarkEntity>
+
+    @Query("SELECT * FROM pdf_bookmark WHERE id = :id")
+    suspend fun bookmark(id: Long): PdfBookmarkEntity?
+
+    @Query("SELECT * FROM pdf_bookmark WHERE wire_id = :wireId LIMIT 1")
+    suspend fun bookmarkByWireId(wireId: String): PdfBookmarkEntity?
+
+    @Update
+    suspend fun updateBookmark(bookmark: PdfBookmarkEntity)
+
+    @Query("UPDATE pdf_bookmark SET wire_id = :wireId WHERE id = :id")
+    suspend fun setBookmarkWireId(id: Long, wireId: String)
+
+    @Query("SELECT * FROM pdf_annotation_sync WHERE peer_id = :peerId AND local_id = :localId")
+    suspend fun syncState(peerId: String, localId: String): PdfAnnotationSyncState?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncState(state: PdfAnnotationSyncState)
+
+    @Query("SELECT * FROM pdf_annotation_sync WHERE peer_id = :peerId AND book_id = :bookId")
+    suspend fun syncStatesForBook(peerId: String, bookId: String): List<PdfAnnotationSyncState>
+
+    @Query("SELECT * FROM pdf_annotation_sync WHERE peer_id = :peerId")
+    suspend fun syncStatesForPeer(peerId: String): List<PdfAnnotationSyncState>
+
+    @Query("DELETE FROM pdf_annotation_sync WHERE peer_id = :peerId AND local_id = :localId")
+    suspend fun deleteSyncState(peerId: String, localId: String)
+
+    @Query("SELECT * FROM pdf_annotation_cursor WHERE peer_id = :peerId")
+    suspend fun cursor(peerId: String): PdfAnnotationCursor?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCursor(cursor: PdfAnnotationCursor)
 }
 
 @Database(
@@ -158,9 +228,11 @@ interface PdfBookDao {
         PdfProgressEntity::class,
         PdfBookmarkEntity::class,
         PdfAnnotationEntity::class,
+        PdfAnnotationSyncState::class,
+        PdfAnnotationCursor::class,
     ],
-    version = 1,
-    exportSchema = true,
+    version = 3,
+    exportSchema = false,
 )
 abstract class PdfBooksDatabase : RoomDatabase() {
     abstract fun pdfDao(): PdfBookDao
@@ -171,7 +243,42 @@ abstract class PdfBooksDatabase : RoomDatabase() {
         fun create(context: Context): PdfBooksDatabase =
             Room
                 .databaseBuilder(context.applicationContext, PdfBooksDatabase::class.java, NAME)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
+
+        private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS `pdf_annotation_sync` (
+                        `peer_id` TEXT NOT NULL,
+                        `local_id` TEXT NOT NULL,
+                        `book_id` TEXT NOT NULL,
+                        `work_id` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `rev` INTEGER NOT NULL,
+                        `seq` INTEGER NOT NULL,
+                        `acked_at` INTEGER NOT NULL,
+                        `deleted` INTEGER NOT NULL,
+                        `pending_json` TEXT,
+                        PRIMARY KEY(`peer_id`, `local_id`)
+                    )"""
+                )
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS `pdf_annotation_cursor` (
+                        `peer_id` TEXT NOT NULL,
+                        `seq` INTEGER NOT NULL,
+                        PRIMARY KEY(`peer_id`)
+                    )"""
+                )
+            }
+        }
+
+        private val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `pdf_annotation` ADD COLUMN `wire_id` TEXT")
+                db.execSQL("ALTER TABLE `pdf_bookmark` ADD COLUMN `wire_id` TEXT")
+            }
+        }
     }
 }
 

@@ -100,31 +100,99 @@ class LiseurSyncPositionSyncTest {
     }
 
     @Test
-    fun localPdfsSkipResolutionIncomingPositionsAndSessionUploadsEvenWithAStaleAlias() = runTest {
+    fun aLocalPdfResolvesByItsDigestSyncsPositionsAndUploadsSessions() = runTest {
         connect()
-        val pdf = local().copy(url = "pdf:old", source = "pdf", localUri = null)
+        val sha = "a".repeat(64)
+        val pdf = local().copy(url = "pdf:$sha", source = "pdf", localUri = null)
         db.bookDao().upsert(pdf)
-        db.bookDao().upsert(pdf.copy(url = "pdf:new"))
-        alias(bookUrl = pdf.url)
         closedSession(0.0, 1.0, bookUrl = pdf.url)
-        val sync = sync()
-        assertFalse(sync.canSync(pdf.url))
-        assertEquals(SyncOutcome.NotApplicable, sync.syncBook(pdf.url))
-        assertEquals(0, server.requestCount)
-        assertTrue(db.readingSessionDao().awaitingUploadTo(peer(), 1).isEmpty())
+        var resolveBody: String? = null
+        val pdfLocator = """{"format":"liseur-pdf","version":1,"page":5,"pageCount":8,"offset":0.3}"""
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse =
-                if (request.target.startsWith("/v1/changes")) {
-                    json("""{"ops":[${op(seq = 9, progression = 0.75)}],"high_water":9}""")
-                } else {
-                    MockResponse(code = 400)
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val target = request.target
+                return when {
+                    target.startsWith("/v1/works/resolve") -> {
+                        resolveBody = request.body!!.utf8()
+                        json("""{"work_id":"w-1","confidence":"high","created":false}""")
+                    }
+                    target.startsWith("/v1/works/w-1/positions") -> json(
+                        """{"ops":[${op(seq = 4, progression = 5.0 / 7.0, deviceId = "d-other", locatorJson = pdfLocator, editionSha = sha)}]}""",
+                    )
+                    target.startsWith("/v1/changes") -> json(
+                        """{"ops":[${op(seq = 4, progression = 5.0 / 7.0, deviceId = "d-other", locatorJson = pdfLocator, editionSha = sha)}],"high_water":4}""",
+                    )
+                    target.startsWith("/v1/ops") -> applied(request)
+                    target.startsWith("/v1/sessions") -> json("""{"accepted":1}""")
+                    else -> json("""{"ops":[],"annotations":[],"accepted":0}""")
                 }
+            }
         }
-        assertEquals(SyncOutcome.Success, sync.syncAll())
-        assertTrue(requests().single().target.startsWith("/v1/changes"))
-        assertEquals(9L, db.remoteServerDao().get()!!.syncCursorSeq)
-        assertNull(db.readingProgressDao().get(pdf.url))
-        assertNull(db.syncPeerStateDao().get(pdf.url, peer()))
+        val sync = sync()
+        assertTrue(sync.canSync(pdf.url))
+        assertEquals(SyncOutcome.Success, sync.syncBook(pdf.url))
+
+        // Resolved by the file digest (the sha in its shelf url), never by its name.
+        val ids = JSONObject(resolveBody!!).getJSONArray("identifiers")
+        assertTrue(
+            (0 until ids.length()).any {
+                ids.getJSONObject(it).getString("kind") == "sha256" &&
+                    ids.getJSONObject(it).getString("value") == sha
+            },
+        )
+        val alias = db.workIdentityDao().alias(pdf.url, peer())
+        assertNotNull(alias)
+        assertEquals("w-1", alias!!.workId)
+
+        // The remote PDF locator lands on the shelf row verbatim rather than
+        // being dropped as an unknown Readium shape.
+        val row = db.readingProgressDao().get(pdf.url)
+        assertNotNull(row)
+        val landed = JSONObject(row!!.locatorJson)
+        assertEquals("liseur-pdf", landed.getString("format"))
+        assertEquals(5, landed.getInt("page"))
+        assertEquals(0.3, landed.getDouble("offset"), 0.0001)
+
+        // The closed session goes up under the work just resolved.
+        assertTrue(db.readingSessionDao().awaitingUploadTo(peer(), 1).isEmpty())
+        val sent = requests().filter { it.target.startsWith("/v1/sessions") }
+        assertEquals(1, sent.size)
+        val body = JSONObject(sent[0].body!!.utf8()).getJSONArray("sessions").getJSONObject(0)
+        assertEquals("w-1", body.getString("work_id"))
+    }
+
+    @Test
+    fun aLocalPdfPageTurnIsPushedWithItsLocator() = runTest {
+        connect()
+        val sha = "b".repeat(64)
+        val url = "pdf:$sha"
+        db.bookDao().upsert(local().copy(url = url, source = "pdf", localUri = null))
+        alias(bookUrl = url, seeded = false, sourceSent = true, editionSha = sha)
+        com.chmouel.liseur.data.pdf.PdfProgressProjection.project(
+            db, sha, page = 2, pageCount = 10, offsetFraction = 0.5, at = NOW,
+        )
+        assertEquals(1L, db.readingProgressDao().get(url)!!.localRevision)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val target = request.target
+                return when {
+                    target.startsWith("/v1/changes") -> json("""{"ops":[],"high_water":0}""")
+                    target.startsWith("/v1/ops") -> applied(request)
+                    else -> json("""{"ops":[],"annotations":[]}""")
+                }
+            }
+        }
+        assertEquals(SyncOutcome.Success, sync().syncBook(url))
+        val op = JSONObject(requests().single { it.target.startsWith("/v1/ops") }.body!!.utf8())
+            .getJSONArray("ops").getJSONObject(0)
+        assertEquals("w-1", op.getString("work_id"))
+        assertEquals(sha, op.getString("edition_sha"))
+        assertEquals(2.0 / 9.0, op.getDouble("progression"), 0.0001)
+        val locator = op.getJSONObject("locator")
+        assertEquals("liseur-pdf", locator.getString("format"))
+        assertEquals(2, locator.getInt("page"))
+        assertEquals(10, locator.getInt("pageCount"))
+        assertEquals(0.5, locator.getDouble("offset"), 0.0001)
     }
 
     @Test

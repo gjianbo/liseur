@@ -37,6 +37,16 @@ class AwaitingUploadTest {
     }
 
     @Test
+    fun `a local PDF is never offered for upload`() {
+        // PDFs stay local: the destination takes no PDF, so neither the
+        // shelf offer nor the upload action may name one.
+        val pdf = local("pdf:${"a".repeat(64)}").copy(source = "pdf")
+        assertTrue(listOf(pdf).awaitingUpload(true).isEmpty())
+        assertFalse(pdf.uploadableHere(true))
+        assertFalse(pdf.uploadableHere(false))
+    }
+
+    @Test
     fun `nothing is offered where uploading is not on the table`() {
         assertTrue(listOf(local("file:///sd/a.epub")).awaitingUpload(false).isEmpty())
     }

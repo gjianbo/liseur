@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.markdown.isMarkdownBook
+import com.chmouel.liseur.data.pdf.PdfShelfBridge
 import com.chmouel.liseur.data.db.BookFingerprintRow
 import com.chmouel.liseur.data.db.WorkIdentityDao
 import com.chmouel.liseur.domain.BookFingerprint
@@ -53,8 +54,14 @@ class BookFingerprintStore(
         val cached = dao.fingerprint(book.url)
         // A Markdown book has no file to read or hash: the digest the catalog
         // published when it was downloaded is the only one it will ever have,
-        // and it is what the server matches the book by.
-        if (book.isMarkdownBook() || book.isPdfBook()) return cached?.fingerprint
+        // and it is what the server matches the book by. A PDF's stable sha256
+        // is its local book id (pdf:<sha256>) and is the same digest the server
+        // stores as content_sha256.
+        if (book.isMarkdownBook()) return cached?.fingerprint
+        if (book.isPdfBook()) {
+            val sha = PdfShelfBridge.bookIdOf(book.url) ?: return cached?.fingerprint
+            return cached?.fingerprint ?: BookFingerprint(sha256 = sha, partialMd5 = "", size = 0L)
+        }
         if (cached != null && cached.fileModifiedAt == book.fileModifiedAt) {
             return cached.fingerprint
         }

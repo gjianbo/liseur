@@ -159,15 +159,26 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
         try {
             if (dao.saveIfPresent(position)) {
                 PdfProgressProjection.project(
-                    container.database, bookId, pdfProgression(position.page, pageCount),
-                    position.updatedAt, onlyIfNewer = true,
+                    container.database,
+                    bookId,
+                    position.page,
+                    pageCount,
+                    position.offsetFraction,
+                    position.updatedAt,
+                    onlyIfNewer = true,
                 )
+                requestSync()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: android.database.SQLException) {
             // A later checkpoint or close will retry the last displayed position.
         }
+    }
+
+    /** The shelf row is the book's sync identity; a change wakes the same worker the EPUB reader does. */
+    private fun requestSync() {
+        runCatching { container.requestBookSync(PdfShelfBridge.urlFor(bookId)) }
     }
 
     override fun onCleared() {
@@ -217,11 +228,15 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
                     ),
                 )
             }
+            requestSync()
         }
     }
 
     fun deleteBookmark(id: Long) {
-        viewModelScope.launch { dao.deleteBookmark(id) }
+        viewModelScope.launch {
+            dao.deleteBookmark(id)
+            requestSync()
+        }
     }
 
     // ---- annotations ----
@@ -229,25 +244,36 @@ class PdfReaderViewModel(application: Application, val bookId: String) : Android
     fun addHighlight(atPage: Int, rects: List<FloatArray>, selectedText: String, color: Int) {
         viewModelScope.launch {
             annotationsRepository.saveHighlight(bookId, atPage, rects, selectedText, color)
+            requestSync()
         }
     }
 
     fun saveNote(atPage: Int, rects: List<FloatArray>, selectedText: String, note: String, color: Int) {
         viewModelScope.launch {
             annotationsRepository.saveNote(bookId, atPage, rects, selectedText, note, color)
+            requestSync()
         }
     }
 
     fun updateNote(id: Long, note: String, color: Int) {
-        viewModelScope.launch { annotationsRepository.updateNote(id, note, color) }
+        viewModelScope.launch {
+            annotationsRepository.updateNote(id, note, color)
+            requestSync()
+        }
     }
 
     fun updateColor(id: Long, color: Int) {
-        viewModelScope.launch { annotationsRepository.updateColor(id, color) }
+        viewModelScope.launch {
+            annotationsRepository.updateColor(id, color)
+            requestSync()
+        }
     }
 
     fun deleteAnnotation(id: Long) {
-        viewModelScope.launch { annotationsRepository.delete(id) }
+        viewModelScope.launch {
+            annotationsRepository.delete(id)
+            requestSync()
+        }
     }
 
     // ---- text layer ----

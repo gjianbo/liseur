@@ -114,6 +114,8 @@ class LiseurSyncPositionSync(
      * before [markdown] runs, so both Markdown passes can bind them.
      */
     private val markdownRepair: MdBundleFingerprintRepair? = null,
+    // FORK(gjianbo/liseur): PDF annotations/bookmarks sync pass.
+    private val pdfAnnotationSync: com.chmouel.liseur.data.pdf.PdfAnnotationSync? = null,
     /**
      * The sentence translation pass (ADR-0052), folded in for the same
      * reason the annotation pass is. Null in tests that are only about
@@ -137,6 +139,15 @@ class LiseurSyncPositionSync(
     private val inTransaction: suspend (suspend () -> Unit) -> Unit = { it() },
     private val localNetwork: LocalNetworkAccess = LocalNetworkAccess.Unrestricted,
     private val accountGate: AccountWriteGate? = null,
+    // FORK(gjianbo/liseur): PDF positions are stored in pdfbooks.db; when a
+    // remote PDF position is adopted into reading_progress, mirror it into the
+    // PDF reader's own progress table so opening the PDF lands on the right page.
+    private val applyPdfRemotePosition: suspend (
+        bookUrl: String,
+        locatorJson: String?,
+        progression: Double,
+        remoteUpdatedAt: Long?,
+    ) -> Unit = { _, _, _, _ -> },
 ) : PositionSync {
     override val pageTurnWindowMs = 2_000L
     override val supportsVocabularySync: Boolean get() = vocabulary != null
@@ -330,6 +341,22 @@ class LiseurSyncPositionSync(
             if (outcome == null || (outcome.failure == null && !outcome.hasMore)) {
                 completed += LiveTopic.ANNOTATIONS
             }
+            // FORK(gjianbo/liseur): PDF highlights and bookmarks live in
+            // pdfbooks.db and ride their own annotation pass; a live
+            // invalidation for annotations is what brings them over while
+            // this device is in the foreground.
+            if (pdfAnnotationSync != null) {
+                try {
+                    pdfAnnotationSync.sync(account.baseUrl, account.credentials, account.peerId)
+                        .failure?.let { failures[LiveTopic.ANNOTATIONS] = reasonFor(it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    failures[LiveTopic.ANNOTATIONS] = reasonFor(e)
+                } catch (e: Exception) {
+                    Log.w(TAG, "PDF annotation live refresh failed: ${e.javaClass.simpleName}")
+                }
+            }
         }
         if (LiveTopic.VOCABULARY in topics && serverDao.get()?.let(LiveIdentity::from) == identity) {
             try {
@@ -347,7 +374,6 @@ class LiseurSyncPositionSync(
     }
 
     override suspend fun canSync(bookUrl: String): Boolean {
-        if (PdfShelfBridge.isPdfUrl(bookUrl)) return false
         val account = account() ?: return false
         // Every book can, in principle: the server resolves a file by
         // its hashes and does not care where the file came from, which
@@ -535,6 +561,10 @@ class LiseurSyncPositionSync(
         }
         if (!applied) return ResolveOutcome.Superseded
         finishedState.refreshFromProgress(bookUrl)
+        if (PdfShelfBridge.isPdfUrl(bookUrl)) {
+            runCatching { applyPdfRemotePosition(bookUrl, destination.locatorJson, destination.progression, destination.at) }
+                .onFailure { Log.w(TAG, "Could not mirror remote PDF position", it) }
+        }
         return ResolveOutcome.Done
     }
 
@@ -718,6 +748,10 @@ class LiseurSyncPositionSync(
         if (!accountMatches) return ResolveOutcome.Superseded
         if (!applied) return ResolveOutcome.Superseded
         finishedState.refreshFromProgress(bookUrl)
+        if (PdfShelfBridge.isPdfUrl(bookUrl)) {
+            runCatching { applyPdfRemotePosition(bookUrl, locator, progression, state.pendingUpdatedAt) }
+                .onFailure { Log.w(TAG, "Could not mirror remote PDF position", it) }
+        }
         return ResolveOutcome.Done
     }
 
@@ -823,8 +857,9 @@ class LiseurSyncPositionSync(
     // -- The run ----------------------------------------------------------
 
     private suspend fun run(book: String?, progressOnly: Boolean = false): SyncOutcome {
-        // Fork: a PDF shelf projection has no remote position or work identity.
-        if (book != null && PdfShelfBridge.isPdfUrl(book)) return SyncOutcome.NotApplicable
+        // PDF positions sync through the same reading_progress + opaque locator
+        // path as EPUBs now; the PDF reader mirrors the landed position into
+        // pdf_progress via applyPdfRemotePosition.
         val markdownEpoch = accountGate?.epoch() ?: 0L
         // FORK(gjianbo/liseur): each early return says so in the log. A run that
         // does nothing used to be silent: the worker reported success, no line
@@ -895,7 +930,7 @@ class LiseurSyncPositionSync(
         // under; a bundle resolves by its digest alone, never by title, because
         // the server gives one no title-author alias. See docs/UPSTREAM_EDITS.md.
         val books = if (book == null) {
-            bookDao.allOnce().filterNot { it.isPdfBook() }
+            bookDao.allOnce()
         } else {
             listOfNotNull(bookDao.getByUrl(book))
         }
@@ -1019,6 +1054,22 @@ class LiseurSyncPositionSync(
                 trouble.failed(e, reasonFor(e))
             } catch (e: Exception) {
                 Log.w(TAG, "Markdown sync failed: ${e.javaClass.simpleName}")
+                trouble.refused(SyncFailure.Malformed)
+            }
+        }
+
+        if (canSyncExtras()) {
+            try {
+                val pdfReport = timedStage("pdf-annotations") {
+                    pdfAnnotationSync?.sync(account.baseUrl, account.credentials, account.peerId, book)
+                }
+                pdfReport?.failure?.let { trouble.failed(it, reasonFor(it)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                trouble.failed(e, reasonFor(e))
+            } catch (e: Exception) {
+                Log.w(TAG, "PDF annotation sync failed: ${e.javaClass.simpleName}")
                 trouble.refused(SyncFailure.Malformed)
             }
         }
@@ -2035,6 +2086,15 @@ class LiseurSyncPositionSync(
                     return Reconciled.Nothing
                 }
                 finishedState.refreshFromProgress(book.url)
+                if (PdfShelfBridge.isPdfUrl(book.url)) {
+                    // FORK(gjianbo/liseur): the PDF reader reads its own
+                    // pdf_progress row, so the auto-pull has to land there
+                    // too — this is the ordinary sync path, not a judgement
+                    // call the reader answered.
+                    runCatching {
+                        applyPdfRemotePosition(book.url, restorableRemote, progression, state?.pendingUpdatedAt)
+                    }.onFailure { Log.w(TAG, "Could not mirror remote PDF position", it) }
+                }
                 return Reconciled.Pulled
             }
 
@@ -3427,7 +3487,7 @@ private fun sameEdition(editionSha: String?, alias: WorkAlias?): Boolean =
  * which travels beside the locator and is what the reader gets when
  * this copy and the peer's are not the same bytes.
  */
-private fun restorableLocator(
+internal fun restorableLocator(
     locatorJson: String?,
     editionSha: String?,
     alias: WorkAlias?,
@@ -3435,6 +3495,11 @@ private fun restorableLocator(
 ): String? {
     if (!locallyAuthored && !sameEdition(editionSha, alias)) return null
     if (ExactLocatorAnchor.isExactJson(locatorJson)) return locatorJson
+    // FORK(gjianbo/liseur): a PDF locator is this app's own shape
+    // (format liseur-pdf, page/pageCount/offset). It is not a Readium
+    // resource anchor, so the EPUB sanitiser would drop it and leave the
+    // receiver only a percentage; keep it verbatim for the PDF reader.
+    if (com.chmouel.liseur.data.pdf.decodePdfLocator(locatorJson) != null) return locatorJson
     // Rebuilt rather than passed through: what arrives may carry a
     // quote that no longer resolves and a page number from another
     // client's pagination, and both would be read here as things they

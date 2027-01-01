@@ -14,6 +14,7 @@ import com.chmouel.liseur.container
 import com.chmouel.liseur.data.calibre.BookDownloadRepository
 import com.chmouel.liseur.data.calibre.DownloadProgress
 import com.chmouel.liseur.data.db.Book
+import com.chmouel.liseur.data.pdf.isPdfBook
 import com.chmouel.liseur.data.db.BookDao
 import com.chmouel.liseur.data.db.BookProgression
 import com.chmouel.liseur.data.db.BookReadAt
@@ -2690,7 +2691,7 @@ internal fun Book.mayGoUp(): Boolean = livesOnlyOnThisDevice() && archivedAt == 
  * a book refused once is not volunteered again.
  */
 internal fun Book.uploadableHere(bundlesAccepted: Boolean): Boolean =
-    mayGoUp() && (!isMarkdownBook() || bundlesAccepted)
+    mayGoUp() && !isPdfBook() && (!isMarkdownBook() || bundlesAccepted)
 
 /** The grouping the shelves are drawn with: series on the Series tab, the saved one otherwise. */
 val LibraryUiState.shownShelfGrouping: ShelfGrouping

@@ -314,9 +314,7 @@ interface ReadingSessionDao {
         SELECT s.* FROM reading_sessions s
         JOIN work_alias a ON a.book_url = s.book_url AND a.peer_id = :peerId
           AND (a.confirmed = 1 OR a.confidence = 'high')
-        -- Fork: exclude local PDF sessions before LIMIT, even with a stale work alias.
-        WHERE s.book_url NOT GLOB 'pdf:*'
-          AND s.ended_at IS NOT NULL AND s.uploaded_at IS NULL AND s.imported_at IS NULL
+        WHERE s.ended_at IS NOT NULL AND s.uploaded_at IS NULL AND s.imported_at IS NULL
           AND s.origin_device_id IS NULL
           AND s.start_progression IS NOT NULL AND s.end_progression IS NOT NULL
           AND NOT EXISTS (

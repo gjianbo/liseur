@@ -4,6 +4,7 @@ import android.util.Log
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.WorkAlias
 import com.chmouel.liseur.data.markdown.isMarkdownBook
+import com.chmouel.liseur.data.pdf.PdfShelfBridge
 import com.chmouel.liseur.data.pdf.isPdfBook
 import com.chmouel.liseur.data.db.WorkAmbiguity
 import com.chmouel.liseur.data.db.WorkIdentityDao
@@ -90,7 +91,7 @@ class WorkResolver(
             // re-resolving with it now. Without this the wrong, low-confidence
             // name stayed in front of the reader for ever. See
             // docs/UPSTREAM_EDITS.md.
-            (book.openableUrl != null || book.isMarkdownBook())
+            (book.openableUrl != null || book.isMarkdownBook() || book.isPdfBook())
 
     /**
      * Whether asking the server again could settle [alias] without the
@@ -145,7 +146,7 @@ class WorkResolver(
         baseUrl: String,
         credentials: RemoteCredentials,
     ): WorkAlias? {
-        if (book.isPdfBook() || identifiers.isEmpty()) return null
+        if (identifiers.isEmpty()) return null
         val answer = try {
             http.post(
                 LiseurSyncApi.url(baseUrl, LiseurSyncApi.RESOLVE), credentials,
@@ -195,8 +196,12 @@ class WorkResolver(
         baseUrl: String,
         credentials: RemoteCredentials,
     ): WorkResolution {
-        // Fork: never resolve a local PDF by its filename, even on a direct retry.
-        if (book.isPdfBook()) return WorkResolution.Unresolved(cause = null)
+        // Fork: a local PDF has no file-name/title identity worth matching, but
+        // it does have a stable content sha256 (its pdf:<sha256> id). Allow
+        // resolution only when a strong digest identifier is available.
+        if (book.isPdfBook() && PdfShelfBridge.bookIdOf(book.url) == null) {
+            return WorkResolution.Unresolved(cause = null)
+        }
         val existing = dao.alias(book.url, peerId)
         val mismatch = existing?.takeIf { conflicts(it, book) }
         if (mismatch != null) {
@@ -242,8 +247,9 @@ class WorkResolver(
         credentials: RemoteCredentials,
         timeoutMillis: Long? = null,
     ): WorkResolution {
-        // Fork: never resolve a local PDF by its filename, even on a direct retry.
-        if (book.isPdfBook()) return WorkResolution.Unresolved(cause = null)
+        if (book.isPdfBook() && PdfShelfBridge.bookIdOf(book.url) == null) {
+            return WorkResolution.Unresolved(cause = null)
+        }
         val existing = dao.alias(book.url, peerId)
         val mismatch = existing?.takeIf { conflicts(it, book) }
         if (mismatch != null) {
@@ -261,9 +267,9 @@ class WorkResolver(
 
     /** Whether [alias] was named for different bytes than this device's copy. */
     internal suspend fun conflicts(alias: WorkAlias, book: Book): Boolean {
-        // Only a Markdown book's edition digest comes from the catalog and
-        // is comparable this way; an EPUB's edition is settled by its file.
-        if (!book.isMarkdownBook()) return false
+        // Only Markdown/PDF books have an edition digest comparable this way;
+        // an EPUB's edition is settled by its file.
+        if (!book.isMarkdownBook() && !book.isPdfBook()) return false
         val edition = alias.editionSha?.takeIf { it.isNotBlank() } ?: return false
         val local = fingerprints.of(book)?.sha256?.takeIf { it.isNotBlank() } ?: return false
         return !edition.equals(local, ignoreCase = true)

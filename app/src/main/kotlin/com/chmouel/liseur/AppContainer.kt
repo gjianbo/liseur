@@ -1202,6 +1202,14 @@ class AppContainer(
                 gate = accountWriteGate,
             ),
             accountGate = accountWriteGate,
+            pdfAnnotationSync = com.chmouel.liseur.data.pdf.PdfAnnotationSync(
+                pdf = pdfBooksDatabase,
+                library = database,
+                bookDao = database.bookDao(),
+                identityDao = database.workIdentityDao(),
+                deviceKey = { deviceIdentity.current().id },
+                gate = accountWriteGate,
+            ),
             translations = liseurSyncTranslations,
             evaluations = com.chmouel.liseur.data.liseursync.LiseurSyncEvaluations(
                 database.remoteServerDao(), database.workIdentityDao(), database.bookDao(), database.bookEvaluationDao(),
@@ -1229,6 +1237,40 @@ class AppContainer(
             readerIsOpen = { ReaderPresence.isOpen },
             inTransaction = { work -> database.withTransaction { work() } },
             localNetwork = localNetwork,
+            applyPdfRemotePosition = { bookUrl, locatorJson, progression, remoteUpdatedAt ->
+                val bookId = com.chmouel.liseur.data.pdf.PdfShelfBridge.bookIdOf(bookUrl)
+                if (bookId != null) {
+                    val locator = com.chmouel.liseur.data.pdf.decodePdfLocator(locatorJson)
+                    val pdfDao = pdfBooksDatabase.pdfDao()
+                    val book = pdfDao.book(bookId)
+                    if (book != null) {
+                        val pageCount = when {
+                            locator != null && locator.pageCount > 0 -> locator.pageCount
+                            else -> book.pageCount
+                        }
+                        val page = when {
+                            locator != null -> locator.page.coerceIn(0, kotlin.math.max(0, pageCount - 1))
+                            pageCount > 1 -> (progression * (pageCount - 1)).toInt().coerceIn(0, pageCount - 1)
+                            else -> 0
+                        }
+                        val offset = locator?.offsetFraction ?: 0.0
+                        val at = remoteUpdatedAt ?: System.currentTimeMillis()
+                        val position = com.chmouel.liseur.data.pdf.PdfProgressEntity(bookId, page, offset, at)
+                        if (pdfDao.saveIfPresent(position)) {
+                            com.chmouel.liseur.data.pdf.PdfProgressProjection.project(
+                                database,
+                                bookId,
+                                page,
+                                pageCount,
+                                offset,
+                                at,
+                                onlyIfNewer = true,
+                                localWrite = false,
+                            )
+                        }
+                    }
+                }
+            },
         )
 
     /**

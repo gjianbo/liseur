@@ -210,15 +210,14 @@ interface WorkIdentityDao {
     @Upsert
     suspend fun upsert(row: BookFingerprintRow)
 
-    // Fork: ignore stale PDF matches made by builds that resolved every shelf row.
-    @Query("SELECT * FROM work_alias WHERE book_url = :bookUrl AND peer_id = :peerId AND book_url NOT GLOB 'pdf:*'")
+    @Query("SELECT * FROM work_alias WHERE book_url = :bookUrl AND peer_id = :peerId")
     suspend fun alias(bookUrl: String, peerId: String): WorkAlias?
 
     /** Matches the server only guessed at, waiting on the reader. */
     @Query(
         """
         SELECT * FROM work_alias
-        WHERE peer_id = :peerId AND book_url NOT GLOB 'pdf:*' AND confidence = 'low' AND confirmed = 0
+        WHERE peer_id = :peerId AND confidence = 'low' AND confirmed = 0
         ORDER BY resolved_at
         """,
     )
@@ -244,21 +243,21 @@ interface WorkIdentityDao {
     @Query("SELECT EXISTS(SELECT 1 FROM work_alias WHERE book_url = :bookUrl AND peer_id != :peerId)")
     suspend fun hasAliasFromOtherPeer(bookUrl: String, peerId: String): Boolean
 
-    @Query("SELECT * FROM work_alias WHERE peer_id = :peerId AND book_url NOT GLOB 'pdf:*'")
+    @Query("SELECT * FROM work_alias WHERE peer_id = :peerId")
     suspend fun aliasesFor(peerId: String): List<WorkAlias>
 
-    @Query("SELECT a.* FROM work_alias a JOIN books b ON b.url = a.book_url WHERE a.peer_id = :peerId AND a.book_url NOT GLOB 'pdf:*'")
+    @Query("SELECT a.* FROM work_alias a JOIN books b ON b.url = a.book_url WHERE a.peer_id = :peerId")
     suspend fun catalogAliasesFor(peerId: String): List<WorkAlias>
 
     @Query("""SELECT a.* FROM work_alias a JOIN books b ON b.url = a.book_url
-        WHERE a.peer_id = :peerId AND a.book_url NOT GLOB 'pdf:*' AND a.work_id IN (:workIds)""")
+        WHERE a.peer_id = :peerId AND a.work_id IN (:workIds)""")
     suspend fun catalogAliasesForWorks(peerId: String, workIds: List<String>): List<WorkAlias>
 
     @Query("""SELECT DISTINCT work_id FROM work_alias
-        WHERE peer_id = :peerId AND book_url NOT GLOB 'pdf:*' AND book_url IN (:urls)""")
+        WHERE peer_id = :peerId AND book_url IN (:urls)""")
     suspend fun worksForBooks(peerId: String, urls: List<String>): List<String>
 
-    @Query("SELECT * FROM work_alias WHERE book_url NOT GLOB 'pdf:*'")
+    @Query("SELECT * FROM work_alias")
     fun observeAliases(): Flow<List<WorkAlias>>
 
     @Upsert
