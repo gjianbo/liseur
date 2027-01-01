@@ -22,7 +22,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -59,6 +65,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -267,6 +274,13 @@ private fun PdfReaderContent(
         slideOutVertically(tween(PDF_CHROME_ANIM_MS)) { -it } + fadeOut(tween(PDF_CHROME_ANIM_MS))
     }
 
+    // The page keeps clear of the status bar, navigation bar and display cutout
+    // even while the bars are hidden: the insets are read ignoring visibility,
+    // so the reserved bands do not move when the chrome toggles or a swipe
+    // brings the bars back over the page.
+    val safeInsets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+    val safePadding = safeInsets.asPaddingValues()
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         AndroidView(
             factory = { ctx ->
@@ -321,7 +335,7 @@ private fun PdfReaderContent(
                     view.attach(document, vm.startPage, vm.startOffset)
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(safeInsets),
         )
 
         if (pageFailed) {
@@ -442,8 +456,11 @@ private fun PdfReaderContent(
         // ---- selection bar: the reader's own selection actions, as in EPUB ----
         selection?.let { selected ->
             val density = LocalDensity.current
-            val anchorX = with(density) { selected.anchorX.toDp() }
-            val anchorY = with(density) { selected.anchorY.toDp() }
+            val layoutDirection = LocalLayoutDirection.current
+            val startInset = with(density) { safePadding.calculateLeftPadding(layoutDirection).toPx() }
+            val topInset = with(density) { safePadding.calculateTopPadding().toPx() }
+            val anchorX = with(density) { (selected.anchorX + startInset).toDp() }
+            val anchorY = with(density) { (selected.anchorY + topInset).toDp() }
             val x = with(density) { (anchorX - maxWidth / 2).roundToPx() }
             val y = with(density) {
                 (anchorY - 82.dp).coerceIn(0.dp, (maxHeight - 70.dp).coerceAtLeast(0.dp)).roundToPx()

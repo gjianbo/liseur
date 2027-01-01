@@ -876,6 +876,7 @@ stays selectable.
 | `data/opds/OpdsParser.kt` | `rankDownloads`, `parseEntry`, `OpdsBook.mediaType` | `application/pdf` acquisition links are offered after EPUB; the default format's media type is kept. |
 | `data/opds/OpdsCatalogClient.kt` | `OpdsBook.toRemote` | Carries `mediaType` into `RemoteBook`. |
 | `data/webdav/WebdavCatalogClient.kt` | walk and browse file filters | Lists `.pdf` files beside `.epub` ones; a `.pdf` carries `application/pdf` as its media type. |
+| `ui/pdf/PdfReaderScreen.kt` | page view padding, selection popup offset | The page keeps clear of the status bar, navigation bar and display cutout using insets read ignoring bar visibility, so the reserved bands stay put while the chrome toggles; the selection popup adds the same offset. |
 
 **Why.** PDF books are stubs on the shelf like Markdown; upstream paths that assume an EPUB file or a Readium locator must not touch them. A PDF offered by a remote catalog is downloaded by the shared worker, then imported into the PDF reader's own store instead of Readium, so a server's PDFs can be read and synced like locally imported ones.
 
