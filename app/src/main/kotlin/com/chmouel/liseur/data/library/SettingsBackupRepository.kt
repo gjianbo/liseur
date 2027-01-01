@@ -305,7 +305,7 @@ class SettingsBackupRepository internal constructor(
     private val operationMutex = Mutex()
 
     suspend fun bookCandidates(): List<BookBackupCandidate> =
-        (books?.candidates() ?: emptyList()).filterNot { MdShelfBridge.isMarkdownUrl(it.url) } +
+        (books?.candidates() ?: emptyList()).filterNot { MdShelfBridge.isMarkdownUrl(it.url) || com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it.url) } +
             (markdown?.candidates() ?: emptyList())
 
     suspend fun exportTo(
@@ -484,7 +484,8 @@ class SettingsBackupRepository internal constructor(
             } else null
 
             val mdUrls = bookUrls.filterTo(linkedSetOf()) { MdShelfBridge.isMarkdownUrl(it) }
-            val epubUrls = bookUrls - mdUrls
+            val pdfUrls = bookUrls.filterTo(linkedSetOf()) { com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it) }
+            val epubUrls = bookUrls - mdUrls - pdfUrls
 
             var preparedBooks = PreparedBooksResult()
             if (epubUrls.isNotEmpty() && books != null) {

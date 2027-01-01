@@ -1,4 +1,5 @@
 package com.chmouel.liseur.data.library
+import com.chmouel.liseur.data.pdf.isPdfBook
 
 import android.content.Context
 import android.net.Uri
@@ -53,7 +54,7 @@ class BookFingerprintStore(
         // A Markdown book has no file to read or hash: the digest the catalog
         // published when it was downloaded is the only one it will ever have,
         // and it is what the server matches the book by.
-        if (book.isMarkdownBook()) return cached?.fingerprint
+        if (book.isMarkdownBook() || book.isPdfBook()) return cached?.fingerprint
         if (cached != null && cached.fileModifiedAt == book.fileModifiedAt) {
             return cached.fingerprint
         }

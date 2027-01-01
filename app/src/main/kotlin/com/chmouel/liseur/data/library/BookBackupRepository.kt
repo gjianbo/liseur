@@ -1,4 +1,5 @@
 package com.chmouel.liseur.data.library
+import com.chmouel.liseur.data.pdf.isPdfBook
 
 import android.content.Context
 import android.net.Uri
@@ -188,7 +189,7 @@ class BookBackupRepository(
         val epubs = files.filter { it.kind == BookFileKind.EPUB }
         if (epubs.isEmpty()) return@withContext BookRestorePlan(emptyMap(), emptyList())
 
-        val shelf = bookDao.allOnce().filterNot(Book::isMarkdownBook)
+        val shelf = bookDao.allOnce().filterNot { it.isMarkdownBook() || it.isPdfBook() }
         val known = shelf.map { KnownBook(it.url, it.title, it.author) }
         val shelfByUrl = shelf.associateBy { it.url }
         val readable = mutableMapOf<String, Boolean>()

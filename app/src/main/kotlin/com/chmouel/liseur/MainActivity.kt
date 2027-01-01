@@ -1648,6 +1648,8 @@ private fun LibraryRoute(
             // Fork: Markdown ZIP classification and import run off the main thread.
             mdImportScope.launch {
                 if (com.chmouel.liseur.ui.markdown.importPickedMarkdown(context, uri)) return@launch
+                // Fork: native PDF import and reading (no conversion).
+                if (com.chmouel.liseur.ui.pdf.importPickedPdf(context, uri)) return@launch
                 // The reader is not opened here any more. What was picked
                 // may be a book the library already has under the other
                 // spelling SAF gives one file, and opening the URI that was

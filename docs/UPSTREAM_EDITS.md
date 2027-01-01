@@ -845,3 +845,25 @@ stays selectable.
 **Why.** Both sides bumped to 92: the fork had `display_name` at 91→92, upstream's audiobook had `has_audiobook` at 91→92 and `remote_pull_from` at 92→93. Renumbering keeps the shipped fork 92 and shifts both upstream steps one.
 
 **Check.** After a merge `LiseurDatabase.kt` says `version = 94`; `92.json` is the fork's (identity 38db…), `93.json` 2ea177…, `94.json` a2a99…; `MigrationTest` migrates 91→94.
+
+### 34. Native PDF reader (platform PdfRenderer + own outline parser)
+
+| File | Where | Change |
+|---|---|---|
+| `AppContainer.kt` | after the Markdown registrations | lazy `pdfBooksDatabase`, `pdfShelfBridge`, `pdfAnnotationRepository`, `pdfLibrary` |
+| `AppContainer.kt` | book-removal hook after `mdImporter.forgetBooks(urls)` | `applicationScope.launch { pdfLibrary.forgetBooks(urls) }` |
+| `MainActivity.kt` | add-book picker callback | `if (importPickedPdf(context, uri)) return@launch` after the Markdown check |
+| `reader/ReaderActivity.kt` | `intent()` routing | `PdfShelfBridge.isPdfUrl(url)` branch to `PdfReaderActivity` |
+| `AndroidManifest.xml` | after `MdReaderActivity` | `PdfReaderActivity` (not exported) |
+| `ui/library/UploadDestination.kt` | `canUploadBook`, `bookActionUploadState` | PDF stubs take no upload destination and have no shareable file |
+| `data/library/BookBackupRepository.kt` | `planRestore` | shelf filter excludes `isPdfBook()` |
+| `data/library/SettingsBackupRepository.kt` | `bookCandidates`, `exportTo` | PDF URLs excluded from EPUB candidates and from `epubUrls` |
+| `data/library/BookFingerprintStore.kt` | `fingerprint` | PDF stub returns cached fingerprint only |
+| `data/library/LocalLibraryRepository.kt` | `shelfAndBinding` candidate filter | PDF stub not matched as existing EPUB copy |
+| `data/library/AnnotationBackupRepository.kt` | preview/restore/known lists | PDF URLs treated as non-EPUB, never restored into `annotations` |
+| `data/liseursync/LiseurSyncAnnotations.kt` | selection/annotation guards | PDF URLs treated like Markdown stubs |
+| `res/values*/strings.xml` | `pdf_*` keys | nine locale files |
+
+**Why.** PDF books are stubs on the shelf like Markdown; upstream paths that assume an EPUB file or a Readium locator must not touch them.
+
+**Check.** `PdfOutlineReaderTest` (synthetic fixtures plus real books through `PDF_REAL_FIXTURES`), `:app:compilePlayDebugKotlin`, lint.

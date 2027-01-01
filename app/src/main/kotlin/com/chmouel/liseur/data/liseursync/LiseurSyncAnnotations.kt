@@ -1,4 +1,5 @@
 package com.chmouel.liseur.data.liseursync
+import com.chmouel.liseur.data.pdf.PdfShelfBridge
 
 import android.util.Log
 import com.chmouel.liseur.data.db.AnnotationSync
@@ -129,7 +130,7 @@ class LiseurSyncAnnotations(
         // Markdown annotation is never pushed, pulled or deleted under an EPUB
         // account's token (F2-2 / U-7).
         val aliases = identityDao.aliasesFor(peer.peerId).filter {
-            it.usable && !MdShelfBridge.isMarkdownUrl(it.bookUrl)
+            it.usable && !MdShelfBridge.isMarkdownUrl(it.bookUrl) && !PdfShelfBridge.isPdfUrl(it.bookUrl)
         }
         val openable = openableUrls().toSet()
         val works = aliases.filter { it.bookUrl in openable }.mapTo(mutableSetOf()) { it.workId }
@@ -146,10 +147,10 @@ class LiseurSyncAnnotations(
         // them to whichever account is connected next.
         val annotated = when {
             book == null -> annotationDao.annotatedBooks()
-                .filterNot { MdShelfBridge.isMarkdownUrl(it) }
+                .filterNot { MdShelfBridge.isMarkdownUrl(it) || PdfShelfBridge.isPdfUrl(it) }
                 .toSet()
 
-            MdShelfBridge.isMarkdownUrl(book) -> emptySet()
+            MdShelfBridge.isMarkdownUrl(book) || PdfShelfBridge.isPdfUrl(book) -> emptySet()
             else -> setOf(book)
         }
         val candidates = aliases.filter {
@@ -191,7 +192,7 @@ class LiseurSyncAnnotations(
         // by an earlier build's mistake; replaying it is exactly the leak this
         // pass must not cause. Markdown pending requests belong to MdAnnotationSync.
         val pending = syncDao.pendingFor(peer.peerId)
-            .filterNot { MdShelfBridge.isMarkdownUrl(it.bookId) }
+            .filterNot { MdShelfBridge.isMarkdownUrl(it.bookId) || PdfShelfBridge.isPdfUrl(it.bookId) }
         if (pending.isEmpty()) return
 
         val writes = pending.filter {
@@ -314,7 +315,7 @@ class LiseurSyncAnnotations(
         val knownBook = row?.bookId ?: local?.bookId
         // FORK(gjianbo/liseur): a Markdown book's annotations are not EPUB
         // annotations, even when stale rows exist in the main table.
-        if (knownBook != null && MdShelfBridge.isMarkdownUrl(knownBook)) return false
+        if (knownBook != null && (MdShelfBridge.isMarkdownUrl(knownBook) || PdfShelfBridge.isPdfUrl(knownBook))) return false
         if (record.deleted) {
             if (knownBook == null || (eligibleBooks != null && knownBook !in eligibleBooks)) return false
             annotationDao.deleteById(record.id)

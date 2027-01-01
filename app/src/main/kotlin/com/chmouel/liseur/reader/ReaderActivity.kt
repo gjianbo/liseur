@@ -1374,6 +1374,12 @@ class ReaderActivity : FragmentActivity() {
                     context,
                     url.removePrefix(com.chmouel.liseur.data.markdown.MdShelfBridge.URL_PREFIX),
                 )
+            } else if (com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(url)) {
+                // FORK(gjianbo/liseur): PDF books open in the native PDF reader.
+                com.chmouel.liseur.ui.pdf.PdfReaderActivity.intent(
+                    context,
+                    url.removePrefix(com.chmouel.liseur.data.pdf.PdfShelfBridge.URL_PREFIX),
+                )
             } else
             Intent(context, ReaderActivity::class.java)
                 .putExtra(EXTRA_URL, url)

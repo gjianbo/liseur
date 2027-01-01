@@ -101,6 +101,13 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:theme="@style/Theme.Liseur" />
 
+        <!-- fork: native PDF reader (platform PdfRenderer, no third-party engine) -->
+        <activity
+            android:name=".ui.pdf.PdfReaderActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:theme="@style/Theme.Liseur" />
+
         <!-- fork: import a markdown book zip. No intent-filter on purpose:
              a ZIP can be an EPUB, so "open any zip with Liseur" would hijack
              EPUBs. The importer is reached only from the library's Add-book

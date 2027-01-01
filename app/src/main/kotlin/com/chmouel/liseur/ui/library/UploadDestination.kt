@@ -1,4 +1,5 @@
 package com.chmouel.liseur.ui.library
+import com.chmouel.liseur.data.pdf.isPdfBook
 
 import com.chmouel.liseur.data.db.Book
 import com.chmouel.liseur.data.db.RemoteServer
@@ -52,7 +53,11 @@ internal fun canUploadBook(
     uploading: Boolean,
     uploadHeld: Boolean,
 ): Boolean {
-    val destinationTakesIt = if (book.isMarkdownBook()) canUploadBundle else canUploadEpub
+    val destinationTakesIt = when {
+        book.isMarkdownBook() -> canUploadBundle
+        book.isPdfBook() -> false
+        else -> canUploadEpub
+    }
     return destinationTakesIt && book.livesOnlyOnThisDevice() && !uploading && !uploadHeld
 }
 
@@ -71,7 +76,7 @@ internal fun bookActionUploadState(
     uploadHeld: Boolean,
 ): BookActionState = BookActionState(
     canUpload = canUploadBook(book, canUploadEpub, canUploadBundle, uploading, uploadHeld),
-    hasShareableFile = !book.isMarkdownBook(),
+    hasShareableFile = !book.isMarkdownBook() && !book.isPdfBook(),
 )
 
 /**

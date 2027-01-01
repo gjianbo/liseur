@@ -1,4 +1,5 @@
 package com.chmouel.liseur.data.library
+import com.chmouel.liseur.data.pdf.isPdfBook
 
 import android.content.Context
 import android.content.Intent
@@ -583,7 +584,7 @@ class LocalLibraryRepository(
         val urlText = url.toString()
         val candidates = shelf.filter {
             it.workId == workId && it.url != urlText && it.openableUrl != null &&
-                (verifiedSha256 == null || !it.isMarkdownBook())
+                (verifiedSha256 == null || (!it.isMarkdownBook() && !it.isPdfBook()))
         }
         if (candidates.isEmpty()) return null
 

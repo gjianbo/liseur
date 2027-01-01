@@ -284,6 +284,25 @@ class AppContainer(
             mdDatabase.assets(),
         )
     }
+    // ---- fork: native PDF reader (registration only; see AGENTS.md) ----
+    val pdfBooksDatabase: com.chmouel.liseur.data.pdf.PdfBooksDatabase by lazy {
+        com.chmouel.liseur.data.pdf.PdfBooksDatabase.create(context)
+    }
+    val pdfShelfBridge: com.chmouel.liseur.data.pdf.PdfShelfBridge by lazy {
+        com.chmouel.liseur.data.pdf.PdfShelfBridge(database.bookDao())
+    }
+    val pdfAnnotationRepository: com.chmouel.liseur.data.pdf.PdfAnnotationRepository by lazy {
+        com.chmouel.liseur.data.pdf.PdfAnnotationRepository(pdfBooksDatabase.pdfDao())
+    }
+    val pdfLibrary: com.chmouel.liseur.data.pdf.PdfLibraryImporter by lazy {
+        com.chmouel.liseur.data.pdf.PdfLibraryImporter(
+            context,
+            database.bookDao(),
+            database,
+            pdfBooksDatabase.pdfDao(),
+            pdfShelfBridge,
+        )
+    }
     // ---- end fork ----
 
     init {
@@ -362,6 +381,9 @@ class AppContainer(
                     // directory, neither of which BookRemoval knows about. Only on
                     // commit: a rolled-back delete must leave the book readable.
                     applicationScope.launch { mdImporter.forgetBooks(urls) }
+                    // FORK(gjianbo/liseur): a PDF book keeps its file, cover and
+                    // rows in pdfbooks.db, which BookRemoval does not know about.
+                    applicationScope.launch { pdfLibrary.forgetBooks(urls) }
                 }
             },
             trackerKeeps = { readingTracker.keeps(it) },

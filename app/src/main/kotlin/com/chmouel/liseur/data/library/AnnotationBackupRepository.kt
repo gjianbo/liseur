@@ -300,11 +300,11 @@ class AnnotationBackupRepository(
         aliases: Map<String, String> = emptyMap(),
     ): BackupPreview =
         withContext(Dispatchers.IO) {
-            val (mdBooks, epubBooks) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
+            val (mdBooks, epubBooks) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) || com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it.bookId) }
             val epub = previewBackupMatch(
                 BackupContents.Readable(epubBooks),
                 knownEpubBooks(),
-                aliases.filterValues { !MdShelfBridge.isMarkdownUrl(it) },
+                aliases.filterValues { !MdShelfBridge.isMarkdownUrl(it) && !com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it) },
             )
             var matchedMdBooks = 0
             var matchedMdMarks = 0
@@ -346,10 +346,10 @@ class AnnotationBackupRepository(
             // A Markdown mark goes back to md_note, never to `annotations`:
             // restoring it there would file it where the Markdown reader cannot
             // see it and where an EPUB of the same name might claim it.
-            val (mdBooks, epub) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
+            val (mdBooks, epub) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) || com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it.bookId) }
             val restored = importMarkdown(mdBooks, aliases, chapterAliases)
             val incoming = epub.flatMap { book ->
-                val bookId = aliases[book.bookId]?.takeUnless { MdShelfBridge.isMarkdownUrl(it) }
+                val bookId = aliases[book.bookId]?.takeUnless { MdShelfBridge.isMarkdownUrl(it) || com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it) }
                     ?: matchBackedUpBook(book, known)
                 book.annotations.map { mark ->
                     // Older backups omit the edit timestamp. Use the creation
@@ -376,7 +376,7 @@ class AnnotationBackupRepository(
         }
 
     private suspend fun knownEpubBooks(): List<KnownBook> = bookDao.allOnce()
-        .filterNot { MdShelfBridge.isMarkdownUrl(it.url) }
+        .filterNot { MdShelfBridge.isMarkdownUrl(it.url) || com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it.url) }
         .map { KnownBook(it.url, it.title, it.author) }
 
     /** Restores marks into resolved Markdown chapters and counts unplaceable entries separately. */
