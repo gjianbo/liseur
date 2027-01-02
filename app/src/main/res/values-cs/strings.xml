@@ -2966,4 +2966,16 @@
     <string name="pdf_import_encrypted">This PDF is password protected and cannot be opened.</string>
     <string name="pdf_import_corrupt">This file is not a readable PDF.</string>
     <string name="pdf_import_failed">Could not import the PDF.</string>
+    <string name="pdf_crop">Ořezat okraje</string>
+    <string name="pdf_crop_off">Vypnuto</string>
+    <string name="pdf_crop_auto">Auto</string>
+    <string name="pdf_crop_manual">Ručně</string>
+    <string name="pdf_crop_left">Vlevo</string>
+    <string name="pdf_crop_right">Vpravo</string>
+    <string name="pdf_crop_top">Nahoře</string>
+    <string name="pdf_crop_bottom">Dole</string>
+    <string name="pdf_crop_redetect">Znovu rozpoznat</string>
+    <string name="pdf_crop_reset">Obnovit</string>
+    <string name="pdf_crop_adjust">Upravit okraje</string>
+    <string name="pdf_zoom">Přiblížení</string>
 </resources>

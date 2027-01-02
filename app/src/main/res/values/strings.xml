@@ -486,6 +486,9 @@
     <string name="download_format_hint">Remembered for every book from this catalog.</string>
     <string name="download_format_epub" translatable="false">EPUB</string>
     <string name="download_format_kepub" translatable="false">Kobo EPUB</string>
+    <string name="book_format_epub" translatable="false">EPUB</string>
+    <string name="book_format_pdf" translatable="false">PDF</string>
+    <string name="book_format_markdown" translatable="false">MD</string>
     <string name="mobile_download_question">Use mobile data?</string>
     <string name="mobile_download_explanation">Always allowing mobile data also starts queued downloads. You can change this in Settings → Advanced.</string>
     <string name="mobile_download_once">Download once using mobile data</string>
@@ -2828,4 +2831,16 @@
     <string name="pdf_import_encrypted">This PDF is password protected and cannot be opened.</string>
     <string name="pdf_import_corrupt">This file is not a readable PDF.</string>
     <string name="pdf_import_failed">Could not import the PDF.</string>
+    <string name="pdf_crop">Crop margins</string>
+    <string name="pdf_crop_off">Off</string>
+    <string name="pdf_crop_auto">Auto</string>
+    <string name="pdf_crop_manual">Manual</string>
+    <string name="pdf_crop_left">Left</string>
+    <string name="pdf_crop_right">Right</string>
+    <string name="pdf_crop_top">Top</string>
+    <string name="pdf_crop_bottom">Bottom</string>
+    <string name="pdf_crop_redetect">Detect again</string>
+    <string name="pdf_crop_reset">Reset</string>
+    <string name="pdf_crop_adjust">Adjust margins</string>
+    <string name="pdf_zoom">Zoom</string>
 </resources>

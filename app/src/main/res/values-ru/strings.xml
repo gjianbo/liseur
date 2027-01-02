@@ -2934,4 +2934,16 @@
     <string name="pdf_import_encrypted">This PDF is password protected and cannot be opened.</string>
     <string name="pdf_import_corrupt">This file is not a readable PDF.</string>
     <string name="pdf_import_failed">Could not import the PDF.</string>
+    <string name="pdf_crop">Обрезать поля</string>
+    <string name="pdf_crop_off">Выкл.</string>
+    <string name="pdf_crop_auto">Авто</string>
+    <string name="pdf_crop_manual">Вручную</string>
+    <string name="pdf_crop_left">Слева</string>
+    <string name="pdf_crop_right">Справа</string>
+    <string name="pdf_crop_top">Сверху</string>
+    <string name="pdf_crop_bottom">Снизу</string>
+    <string name="pdf_crop_redetect">Определить снова</string>
+    <string name="pdf_crop_reset">Сбросить</string>
+    <string name="pdf_crop_adjust">Настроить поля</string>
+    <string name="pdf_zoom">Масштаб</string>
 </resources>

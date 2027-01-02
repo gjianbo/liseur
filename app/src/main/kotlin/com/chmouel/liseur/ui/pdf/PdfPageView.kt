@@ -30,8 +30,12 @@ import com.chmouel.liseur.data.markdown.MdLanguage
 import com.chmouel.liseur.data.pdf.PdfAnnotationEntity
 import com.chmouel.liseur.data.pdf.PdfAnnotationRepository
 import com.chmouel.liseur.data.pdf.PdfRectsCodec
+import com.chmouel.liseur.data.settings.PdfCropInsets
+import com.chmouel.liseur.data.settings.PdfCropMode
 import com.chmouel.liseur.data.settings.PdfTone
+import com.chmouel.liseur.data.settings.PdfZoom
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Renders one PDF page at a time into a viewport-sized bitmap and owns zoom,
@@ -81,6 +85,8 @@ class PdfPageView @JvmOverloads constructor(
         val uris: List<UriLink>,
         val language: String?,
         val hasText: Boolean,
+        val crop: PdfCropRect? = null,
+        val cropComputed: Boolean = false,
     )
 
     var listener: Listener? = null
@@ -123,6 +129,44 @@ class PdfPageView @JvmOverloads constructor(
     private var pendingOffset = 0f
     private var applyPendingOffset = false
 
+    // Margin crop: automatic by default; the kept region is centred when it is smaller than the view.
+    var cropMode: Int = PdfCropMode.AUTO
+        set(value) {
+            val next = PdfCropMode.valid(value)
+            if (field == next) return
+            field = next
+            cropSettingsChanged()
+        }
+
+    var cropInsets: PdfCropInsets = PdfCropInsets.ZERO
+        set(value) {
+            val next = value.sanitized()
+            if (field == next) return
+            field = next
+            cropSettingsChanged()
+        }
+
+    private var activeCrop: PdfCropRect = PdfCropRect.FULL
+    private val autoCrops = HashMap<Int, PdfCropRect?>()
+    private val autoCropPending = HashSet<Int>()
+
+    /** Page zoom from settings: a page opens at this zoom and pinch adjusts from it. */
+    var pageZoom: Float = PdfZoom.DEFAULT
+        set(value) {
+            val next = PdfZoom.valid(value)
+            if (field == next) return
+            field = next
+            if (pageReady && width > 0 && height > 0) {
+                val keep = PointF(viewToPageX(width * 0.5f), viewToPageY(height * 0.5f))
+                zoom = next
+                layoutForPage(anchor = keep)
+                invalidate()
+                scheduleRender(0)
+            } else {
+                zoom = next
+            }
+        }
+
     private var zoom = 1f
     private var panX = 0f
     private var panY = 0f
@@ -134,6 +178,8 @@ class PdfPageView @JvmOverloads constructor(
     private var bitmapScale = 0f
     private var bitmapLeftPt = 0f
     private var bitmapTopPt = 0f
+    private var bitmapCropLeftPt = 0f
+    private var bitmapCropTopPt = 0f
     private var renderToken = 0
 
     private var gotos: List<GotoLink> = emptyList()
@@ -290,6 +336,11 @@ class PdfPageView @JvmOverloads constructor(
     // ---- public API ----
 
     fun attach(documentSession: PdfDocumentSession, startPage: Int, startOffset: Float = 0f) {
+        if (session !== documentSession) {
+            autoCrops.clear()
+            autoCropPending.clear()
+            activeCrop = PdfCropRect.FULL
+        }
         session = documentSession
         pageCount = documentSession.pageCount
         goToPage(startPage.coerceIn(0, maxOf(0, pageCount - 1)), startOffset)
@@ -300,9 +351,15 @@ class PdfPageView @JvmOverloads constructor(
     fun pageCount(): Int = pageCount
 
     fun currentOffsetFraction(): Float {
-        val pageHeightPx = displayHeight()
-        if (pageHeightPx <= 0f) return 0f
-        return (-panY / pageHeightPx).coerceIn(0f, 1f)
+        if (pageH <= 0f || pageW <= 0f || scale() <= 0f) return 0f
+        return (viewToPageY(0f) / pageH).coerceIn(0f, 1f)
+    }
+
+    /** Forget the detected box of the current page and run the detection again. */
+    fun redetectCrop() {
+        if (!pageReady) return
+        autoCrops.remove(pageIndex)
+        requestAutoCrop(pageIndex)
     }
 
     fun goToPage(target: Int, offset: Float? = null, topFraction: Float? = null, topPoint: Float? = null) {
@@ -313,7 +370,7 @@ class PdfPageView @JvmOverloads constructor(
         if (hadSelection) listener?.onSelectionChanged(null)
         cancelFling()
         draggingHandle = 0
-        zoom = 1f
+        zoom = pageZoom
         panX = 0f
         panY = 0f
         recyclePreview()
@@ -331,8 +388,9 @@ class PdfPageView @JvmOverloads constructor(
         pageFailed = false
         listener?.onPageRequested(target)
         invalidate()
+        val needCrop = cropMode != PdfCropMode.OFF && !autoCrops.containsKey(target)
         s.postTask { renderer ->
-            val info = runCatching { readPageInfo(renderer, target) }.getOrNull()
+            val info = runCatching { readPageInfo(renderer, target, needCrop) }.getOrNull()
             post {
                 if (token != pageToken) return@post
                 if (info == null) showPageError() else applyPageInfo(target, info)
@@ -456,17 +514,18 @@ class PdfPageView @JvmOverloads constructor(
 
     // ---- page loading ----
 
-    private fun readPageInfo(renderer: PdfPages, index: Int): PageInfo {
+    private fun readPageInfo(renderer: PdfPages, index: Int, detectCrop: Boolean): PageInfo {
         val page = renderer.openPage(index)
         try {
             // Some platform versions return a 0 × 0 page for a broken page-tree entry.
             check(page.width > 0 && page.height > 0)
             val width = page.width.toFloat()
             val height = page.height.toFloat()
+            val crop = if (detectCrop) runCatching { detectCrop(page) }.getOrNull() else null
             if (supportsPdfSearch()) {
-                return readTextAndLinks(page, width, height)
+                return readTextAndLinks(page, width, height).copy(crop = crop, cropComputed = detectCrop)
             }
-            return PageInfo(width, height, emptyList(), emptyList(), null, false)
+            return PageInfo(width, height, emptyList(), emptyList(), null, false, crop, detectCrop)
         } finally {
             runCatching { page.close() }
         }
@@ -498,8 +557,10 @@ class PdfPageView @JvmOverloads constructor(
         uris = info.uris
         pageHasText = info.hasText
         pageLanguage = info.language
+        if (info.cropComputed) autoCrops[index] = info.crop
+        activeCrop = pdfCropFor(cropMode, autoCrops[index], cropInsets)
         pageReady = true
-        zoom = 1f
+        zoom = pageZoom
         if (width > 0) {
             layoutForPage()
         } else {
@@ -508,41 +569,140 @@ class PdfPageView @JvmOverloads constructor(
         }
         invalidate()
         scheduleRender(0)
+        requestAutoCrop(index)
     }
 
-    private fun layoutForPage() {
+    private fun cropLeftPt(): Float = activeCrop.left * pageW
+
+    private fun cropTopPt(): Float = activeCrop.top * pageH
+
+    /**
+     * Lay the kept region out at the current zoom. Without [anchor] it follows
+     * the requested jump/offset (both page fractions); with [anchor] it keeps
+     * that page point at the centre of the view, so a crop change does not
+     * throw the reader out of the passage.
+     */
+    private fun layoutForPage(anchor: PointF? = null) {
         val w = width.toFloat().coerceAtLeast(1f)
-        val base = w / pageW
-        val displayH = pageH * base
+        val viewH = height.toFloat().coerceAtLeast(1f)
+        val sc = scale()
+        if (sc <= 0f) return
+        if (anchor != null) {
+            panX = w * 0.5f - (anchor.x - cropLeftPt()) * sc
+            panY = viewH * 0.5f - (anchor.y - cropTopPt()) * sc
+            jumpTop = null
+            jumpPoint = null
+            applyPendingOffset = false
+            clampPan()
+            return
+        }
         panX = 0f
-        val top = jumpTop ?: jumpPoint?.div(pageH)
-        val fraction = top?.let { pdfJumpOffset(it, displayH, height) } ?: if (applyPendingOffset) pendingOffset else 0f
+        val jumpPageTop = when {
+            jumpTop != null -> jumpTop!! * pageH
+            jumpPoint != null -> jumpPoint
+            else -> null
+        }
+        val pageTop = when {
+            jumpPageTop != null -> jumpPageTop
+            applyPendingOffset -> pendingOffset * pageH
+            else -> 0f
+        }
+        val contentTop = pageTop - cropTopPt()
+        panY = if (jumpPageTop != null) viewH * 0.2f - contentTop * sc else -contentTop * sc
         jumpTop = null
         jumpPoint = null
-        panY = -fraction * displayH
         applyPendingOffset = false
-        panY = panY.coerceIn(minOf(0f, height - displayH), 0f)
         clampPan()
     }
 
-    private fun fitScale(): Float = if (pageW > 0f && width > 0) width / pageW else 1f
+    private fun fitScale(): Float {
+        val cropW = activeCrop.width * pageW
+        return if (cropW > 0f && width > 0) width / cropW else 1f
+    }
 
     private fun scale(): Float = fitScale() * zoom
 
-    private fun displayWidth(): Float = pageW * scale()
+    private fun displayWidth(): Float = activeCrop.width * pageW * scale()
 
-    private fun displayHeight(): Float = pageH * scale()
+    private fun displayHeight(): Float = activeCrop.height * pageH * scale()
 
     private fun clampPan() {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f || pageW <= 0f) return
-        val dw = displayWidth()
-        val dh = displayHeight()
-        panX = if (dw <= w) (w - dw) / 2f else panX.coerceIn(w - dw, 0f)
-        panY = if (dh <= h) 0f else panY.coerceIn(h - dh, 0f)
+        panX = pdfCenterPan(panX, displayWidth(), w)
+        panY = pdfCenterPan(panY, displayHeight(), h)
         if (pageReady && bitmapPage == pageIndex) listener?.onViewportMoved(pageIndex, currentOffsetFraction())
         if (selectionActive) emitSelectionState()
+    }
+
+    // ---- margin crop ----
+
+    private fun cropSettingsChanged() {
+        if (!pageReady) return
+        applyCrop(pdfCropFor(cropMode, autoCrops[pageIndex], cropInsets))
+        requestAutoCrop(pageIndex)
+    }
+
+    private fun applyCrop(next: PdfCropRect) {
+        if (next == activeCrop) return
+        if (!pageReady || width <= 0 || height <= 0 || pageW <= 0f) {
+            activeCrop = next
+            return
+        }
+        val keep = PointF(viewToPageX(width * 0.5f), viewToPageY(height * 0.5f))
+        cancelFling()
+        activeCrop = next
+        layoutForPage(anchor = keep)
+        invalidate()
+        scheduleRender(0)
+    }
+
+    /** Detect the ink box on the renderer thread, once per page; null means "leave whole". */
+    private fun requestAutoCrop(index: Int) {
+        if (cropMode == PdfCropMode.OFF) return
+        if (autoCrops.containsKey(index) || index in autoCropPending) return
+        val s = session ?: return
+        autoCropPending.add(index)
+        s.postTask { renderer ->
+            val rect = runCatching { detectPageCrop(renderer, index) }.getOrNull()
+            post {
+                if (session !== s) return@post
+                autoCropPending.remove(index)
+                autoCrops[index] = rect
+                if (index == pageIndex && pageReady) {
+                    applyCrop(pdfCropFor(cropMode, rect, cropInsets))
+                }
+            }
+        }
+    }
+
+    private fun detectPageCrop(renderer: PdfPages, index: Int): PdfCropRect? {
+        val page = renderer.openPage(index)
+        try {
+            return detectCrop(page)
+        } finally {
+            runCatching { page.close() }
+        }
+    }
+
+    private fun detectCrop(page: PdfPage): PdfCropRect? {
+        val pw = page.width
+        val ph = page.height
+        if (pw <= 0 || ph <= 0) return null
+        val factor = 240f / maxOf(pw, ph)
+        val w = (pw * factor).roundToInt().coerceAtLeast(8)
+        val h = (ph * factor).roundToInt().coerceAtLeast(8)
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            page.render(bitmap, null, Matrix().apply { setScale(w / pw.toFloat(), h / ph.toFloat()) })
+            val pixels = IntArray(w * h)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            return detectCropRect(pixels, w, h)
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -597,6 +757,8 @@ class PdfPageView @JvmOverloads constructor(
         val py = panY
         val leftPt = -px / sc
         val topPt = -py / sc
+        val cropLeft = cropLeftPt()
+        val cropTop = cropTopPt()
         val viewW = width
         val viewH = height
         val needsPreview = preview == null && filterMode == PdfTone.SMART
@@ -612,6 +774,7 @@ class PdfPageView @JvmOverloads constructor(
                     val matrix = Matrix().apply {
                         postScale(sc, sc)
                         postTranslate(px, py)
+                        preTranslate(-cropLeft, -cropTop)
                     }
                     page.render(result, Rect(0, 0, viewW, viewH), matrix)
                     result
@@ -642,6 +805,8 @@ class PdfPageView @JvmOverloads constructor(
                     bitmapScale = sc
                     bitmapLeftPt = leftPt
                     bitmapTopPt = topPt
+                    bitmapCropLeftPt = cropLeft
+                    bitmapCropTopPt = cropTop
                     invalidate()
                     old?.recycle()
                     listener?.onPageRendered(index, currentOffsetFraction())
@@ -669,27 +834,45 @@ class PdfPageView @JvmOverloads constructor(
         canvas.clipRect(page)
         fun drawPage(filter: ColorFilter?) {
             bitmapPaint.colorFilter = filter
-            if (small != null) canvas.drawBitmap(small.bitmap, null, page, bitmapPaint)
+            if (small != null) {
+                previewSrc.set(
+                    (activeCrop.left * small.bitmap.width).roundToInt(),
+                    (activeCrop.top * small.bitmap.height).roundToInt(),
+                    (activeCrop.right * small.bitmap.width).roundToInt(),
+                    (activeCrop.bottom * small.bitmap.height).roundToInt(),
+                )
+                canvas.drawBitmap(small.bitmap, previewSrc, page, bitmapPaint)
+            }
             if (current != null && bitmapPage == pageIndex && bitmapScale > 0f) {
                 val sc = scale()
-                val dx = panX + bitmapLeftPt * sc
-                val dy = panY + bitmapTopPt * sc
+                // The bitmap keeps the crop origin of the render that produced
+                // it; after a crop change it is still reachable, just clipped.
+                val dx = pageToViewX(bitmapCropLeftPt + bitmapLeftPt)
+                val dy = pageToViewY(bitmapCropTopPt + bitmapTopPt)
                 bitmapBounds.set(dx, dy, dx + current.width * sc / bitmapScale, dy + current.height * sc / bitmapScale)
                 canvas.drawBitmap(current, null, bitmapBounds, bitmapPaint)
             }
         }
         drawPage(filterFor(filterMode))
         if (filterMode == PdfTone.SMART && small != null && !small.images.isEmpty) {
-            imageTransform.setScale(page.width() / small.bitmap.width, page.height() / small.bitmap.height)
-            imageTransform.postTranslate(panX, panY)
+            val sc = scale()
+            imageTransform.setScale(
+                pageW * sc / small.bitmap.width,
+                pageH * sc / small.bitmap.height,
+            )
+            imageTransform.postTranslate(panX - cropLeftPt() * sc, panY - cropTopPt() * sc)
             small.images.transform(imageTransform, imageClip)
             canvas.clipPath(imageClip)
             drawPage(dimFilter)
         }
         canvas.restore()
+        canvas.save()
+        canvas.clipRect(drawBounds)
         drawAnnotations(canvas)
         drawSearchMatches(canvas)
-        drawSelection(canvas)
+        drawSelectionRects(canvas)
+        canvas.restore()
+        drawSelectionHandles(canvas)
     }
 
     private val nightFilter: ColorFilter = ColorMatrixColorFilter(
@@ -707,6 +890,7 @@ class PdfPageView @JvmOverloads constructor(
     private val imageTransform = Matrix()
     private val drawBounds = RectF()
     private val bitmapBounds = RectF()
+    private val previewSrc = Rect()
     private val dimFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(0.8f, 0.8f, 0.8f, 1f) })
     // Reverse luminance only, preserving the hue of isolated strokes such as
     // syntax highlighting. Neutral paper maps to #1f1f1f, ink to #cecece.
@@ -735,18 +919,16 @@ class PdfPageView @JvmOverloads constructor(
         else -> null
     }
 
-    private fun pageToViewX(x: Float): Float = panX + x * scale()
+    private fun pageToViewX(x: Float): Float = panX + (x - cropLeftPt()) * scale()
 
-    private fun pageToViewY(y: Float): Float = panY + y * scale()
+    private fun pageToViewY(y: Float): Float = panY + (y - cropTopPt()) * scale()
 
-    private fun viewToPageX(x: Float): Float = (x - panX) / scale()
+    private fun viewToPageX(x: Float): Float = (x - panX) / scale() + cropLeftPt()
 
-    private fun viewToPageY(y: Float): Float = (y - panY) / scale()
+    private fun viewToPageY(y: Float): Float = (y - panY) / scale() + cropTopPt()
 
     private fun drawAnnotations(canvas: Canvas) {
-        val sc = scale()
-        val dw = displayWidth()
-        val dh = displayHeight()
+        if (scale() <= 0f) return
         for (annotation in annotations) {
             if (annotation.page != pageIndex) continue
             val base = if (annotation.color != 0) annotation.color else DEFAULT_HIGHLIGHT
@@ -755,10 +937,10 @@ class PdfPageView @JvmOverloads constructor(
             val rects = PdfRectsCodec.decode(annotation.rectsJson)
             for (r in rects) {
                 canvas.drawRect(
-                    panX + r[0] * dw,
-                    panY + r[1] * dh,
-                    panX + r[2] * dw,
-                    panY + r[3] * dh,
+                    pageToViewX(r[0] * pageW),
+                    pageToViewY(r[1] * pageH),
+                    pageToViewX(r[2] * pageW),
+                    pageToViewY(r[3] * pageH),
                     overlayPaint,
                 )
             }
@@ -766,12 +948,11 @@ class PdfPageView @JvmOverloads constructor(
                 overlayPaint.style = Paint.Style.FILL
                 overlayPaint.color = base
                 val first = rects.first()
-                val cx = panX + first[2] * dw
-                val cy = panY + first[1] * dh
+                val cx = pageToViewX(first[2] * pageW)
+                val cy = pageToViewY(first[1] * pageH)
                 canvas.drawCircle(cx, cy, 5f * resources.displayMetrics.density, overlayPaint)
             }
         }
-        if (sc <= 0f) return
     }
 
     private fun drawSearchMatches(canvas: Canvas) {
@@ -785,13 +966,17 @@ class PdfPageView @JvmOverloads constructor(
         if (sc < 0f) return
     }
 
-    private fun drawSelection(canvas: Canvas) {
+    private fun drawSelectionRects(canvas: Canvas) {
         if (!selectionActive || selectedMark != null) return
         overlayPaint.style = Paint.Style.FILL
         overlayPaint.color = Color.argb(90, 0x33, 0x99, 0xFF)
         for (r in selectionRects) {
             canvas.drawRect(pageToViewX(r.left), pageToViewY(r.top), pageToViewX(r.right), pageToViewY(r.bottom), overlayPaint)
         }
+    }
+
+    private fun drawSelectionHandles(canvas: Canvas) {
+        if (!selectionActive || selectedMark != null) return
         selectionStartPoint?.takeIf { preceding.isEmpty() }?.let { drawHandle(canvas, pageToViewX(it.x), pageToViewY(it.y)) }
         selectionStopPoint?.let { drawHandle(canvas, pageToViewX(it.x), pageToViewY(it.y)) }
     }
@@ -936,7 +1121,8 @@ class PdfPageView @JvmOverloads constructor(
     }
 
     private fun toggleZoom(focusX: Float, focusY: Float) {
-        val next = if (zoom > 1.005f) 1f else 2f
+        val baseline = pageZoom
+        val next = if (zoom > baseline + 0.005f) baseline else (baseline * 2f).coerceAtMost(5f)
         val factor = next / zoom
         panX = focusX - (focusX - panX) * factor
         panY = focusY - (focusY - panY) * factor

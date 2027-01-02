@@ -48,6 +48,12 @@ internal val READER_BACKUP_TYPES = mapOf(
     "md_footer_fields" to BackupValueType.STRING_SET,
     "pdf_filter_mode" to BackupValueType.INT,
     "pdf_brightness" to BackupValueType.FLOAT,
+    "pdf_crop_mode" to BackupValueType.INT,
+    "pdf_crop_left" to BackupValueType.FLOAT,
+    "pdf_crop_top" to BackupValueType.FLOAT,
+    "pdf_crop_right" to BackupValueType.FLOAT,
+    "pdf_crop_bottom" to BackupValueType.FLOAT,
+    "pdf_zoom" to BackupValueType.FLOAT,
 )
 
 /**
@@ -135,6 +141,14 @@ class ReaderPreferencesRepository(private val store: DataStore<Preferences>) {
         // FORK(gjianbo/liseur): the PDF page tone and brightness, kept beside the other reader preferences so they are still chosen when the next PDF opens.
         val PDF_FILTER_MODE = intPreferencesKey("pdf_filter_mode")
         val PDF_BRIGHTNESS = floatPreferencesKey("pdf_brightness")
+
+        // FORK(gjianbo/liseur): the PDF margin crop, defaulting to automatic.
+        val PDF_CROP_MODE = intPreferencesKey("pdf_crop_mode")
+        val PDF_CROP_LEFT = floatPreferencesKey("pdf_crop_left")
+        val PDF_CROP_TOP = floatPreferencesKey("pdf_crop_top")
+        val PDF_CROP_RIGHT = floatPreferencesKey("pdf_crop_right")
+        val PDF_CROP_BOTTOM = floatPreferencesKey("pdf_crop_bottom")
+        val PDF_ZOOM = floatPreferencesKey("pdf_zoom")
     }
 
     /**
@@ -150,6 +164,21 @@ class ReaderPreferencesRepository(private val store: DataStore<Preferences>) {
         val value = p[Keys.PDF_BRIGHTNESS] ?: -1f
         if (value < 0f) -1f else value.coerceIn(0.01f, 1f)
     }
+
+    // FORK(gjianbo/liseur): automatic margin crop is the default for every PDF.
+    val pdfCropMode: Flow<Int> = store.data.map { p -> PdfCropMode.valid(p[Keys.PDF_CROP_MODE]) }
+
+    val pdfCropInsets: Flow<PdfCropInsets> = store.data.map { p ->
+        PdfCropInsets(
+            left = p[Keys.PDF_CROP_LEFT] ?: 0f,
+            top = p[Keys.PDF_CROP_TOP] ?: 0f,
+            right = p[Keys.PDF_CROP_RIGHT] ?: 0f,
+            bottom = p[Keys.PDF_CROP_BOTTOM] ?: 0f,
+        ).sanitized()
+    }
+
+    // FORK(gjianbo/liseur): page zoom, the fixed-layout stand-in for a font-size control.
+    val pdfZoom: Flow<Float> = store.data.map { p -> PdfZoom.valid(p[Keys.PDF_ZOOM]) }
 
     val prefs: Flow<ReaderPrefs> = store.data.map { p ->
         val themeChoice = ReaderThemeChoice.fromId(p[Keys.THEME])
@@ -215,6 +244,25 @@ class ReaderPreferencesRepository(private val store: DataStore<Preferences>) {
 
     suspend fun setPdfBrightness(value: Float) {
         store.edit { it[Keys.PDF_BRIGHTNESS] = if (value < 0f) -1f else value.coerceIn(0.01f, 1f) }
+    }
+
+    // FORK(gjianbo/liseur): the PDF margin crop.
+    suspend fun setPdfCropMode(mode: Int) {
+        store.edit { it[Keys.PDF_CROP_MODE] = PdfCropMode.valid(mode) }
+    }
+
+    suspend fun setPdfCropInsets(insets: PdfCropInsets) {
+        val safe = insets.sanitized()
+        store.edit {
+            it[Keys.PDF_CROP_LEFT] = safe.left
+            it[Keys.PDF_CROP_TOP] = safe.top
+            it[Keys.PDF_CROP_RIGHT] = safe.right
+            it[Keys.PDF_CROP_BOTTOM] = safe.bottom
+        }
+    }
+
+    suspend fun setPdfZoom(value: Float) {
+        store.edit { it[Keys.PDF_ZOOM] = PdfZoom.valid(value) }
     }
 
     suspend fun setFontSize(size: Double) {

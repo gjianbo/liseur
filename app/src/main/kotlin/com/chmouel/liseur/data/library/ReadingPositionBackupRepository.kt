@@ -3,6 +3,9 @@ package com.chmouel.liseur.data.library
 import android.util.JsonWriter
 import com.chmouel.liseur.data.db.BookDao
 import com.chmouel.liseur.data.db.ReadingProgressDao
+import com.chmouel.liseur.data.pdf.PdfBackupPositions
+import com.chmouel.liseur.data.pdf.PdfShelfBridge
+import com.chmouel.liseur.data.pdf.encodePdfLocator
 import com.chmouel.liseur.domain.BackedUpReadingPosition
 import com.chmouel.liseur.domain.KnownBook
 import com.chmouel.liseur.domain.ReadingStatusChoice
@@ -24,6 +27,13 @@ class ReadingPositionBackupRepository(
     private val requestBookSync: (String) -> Unit = {},
     private val finishedState: FinishedState = FinishedState(bookDao, progressDao),
     private val inTransaction: suspend (suspend () -> Unit) -> Unit = { it() },
+    /**
+     * FORK(gjianbo/liseur): the PDF reader keeps its exact page in
+     * `pdf_progress` (pdfbooks.db), which the main-database write does not
+     * reach; the container supplies a writer so a restored PDF position
+     * actually opens on the restored page.
+     */
+    private val pdfPosition: (suspend (url: String, locatorJson: String, progression: Double?, at: Long) -> Unit)? = null,
 ) {
     suspend fun writeContents(file: File, maxBytes: Long) {
         var written = 0L
@@ -49,6 +59,14 @@ class ReadingPositionBackupRepository(
                         currentCoroutineContext().ensureActive()
                         lastUrl = position.bookUrl
                         val exact = runCatching { Locator.fromJSON(JSONObject(position.locatorJson)) }.getOrNull() != null
+                        // FORK(gjianbo/liseur): the PDF position's own `liseur-pdf`
+                        // locator is not Readium-parseable; rewrite it for the
+                        // backup so the exact page travels.
+                        val pdfLocator = if (PdfShelfBridge.isPdfUrl(position.bookUrl)) {
+                            PdfBackupPositions.fromStored(position.locatorJson)
+                        } else {
+                            null
+                        }
                         val progression = position.totalProgression?.takeIf { it.isFinite() && it in 0.0..1.0 }
                         if (!exact && progression == null &&
                             position.override == com.chmouel.liseur.domain.FinishedOverride.NONE &&
@@ -58,7 +76,8 @@ class ReadingPositionBackupRepository(
                         writer.beginObject().name("book_id").value(position.bookUrl)
                         book?.title?.let { writer.name("title").value(it) }
                         book?.author?.let { writer.name("author").value(it) }
-                        if (exact) writer.name("locator").value(position.locatorJson)
+                        val writtenLocator = if (exact) position.locatorJson else pdfLocator
+                        if (writtenLocator != null) writer.name("locator").value(writtenLocator)
                         progression?.let { writer.name("progression").value(it) }
                         position.narrativeCoverage?.let { writer.name("coverage").value(it.wireName) }
                         writer.name("reading_status").value(ReadingStatusChoice.forOverride(position.override).wireName)
@@ -85,9 +104,22 @@ class ReadingPositionBackupRepository(
                 progressDao.openBooks.unlessOpen(url) {
                     inTransaction {
                         val at = System.currentTimeMillis()
-                        if (position.locatorJson != "{}" || position.progression != null) {
-                            progressDao.restoreBackupPosition(url, position.locatorJson, position.progression,
+                        // FORK(gjianbo/liseur): turn a PDF position back into the
+                        // reader's own `liseur-pdf` locator before it is stored,
+                        // so sync and the PDF reader read it unchanged.
+                        val restoredLocator = if (PdfShelfBridge.isPdfUrl(url)) {
+                            PdfBackupPositions.decode(position.locatorJson)?.let { pdf ->
+                                encodePdfLocator(pdf.page, pdf.pageCount, pdf.offsetFraction)
+                            } ?: position.locatorJson
+                        } else {
+                            position.locatorJson
+                        }
+                        if (restoredLocator != "{}" || position.progression != null) {
+                            progressDao.restoreBackupPosition(url, restoredLocator, position.progression,
                                 position.readAt, at, position.coverage)
+                        }
+                        if (PdfShelfBridge.isPdfUrl(url)) {
+                            pdfPosition?.invoke(url, restoredLocator, position.progression, at)
                         }
                         position.readingStatus?.let { value ->
                             val choice = requireNotNull(ReadingStatusChoice.fromWire(value))

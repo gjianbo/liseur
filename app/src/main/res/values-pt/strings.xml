@@ -2819,4 +2819,16 @@
     <string name="pdf_import_encrypted">This PDF is password protected and cannot be opened.</string>
     <string name="pdf_import_corrupt">This file is not a readable PDF.</string>
     <string name="pdf_import_failed">Could not import the PDF.</string>
+    <string name="pdf_crop">Cortar margens</string>
+    <string name="pdf_crop_off">Desativado</string>
+    <string name="pdf_crop_auto">Automático</string>
+    <string name="pdf_crop_manual">Manual</string>
+    <string name="pdf_crop_left">Esquerda</string>
+    <string name="pdf_crop_right">Direita</string>
+    <string name="pdf_crop_top">Cima</string>
+    <string name="pdf_crop_bottom">Baixo</string>
+    <string name="pdf_crop_redetect">Detectar novamente</string>
+    <string name="pdf_crop_reset">Redefinir</string>
+    <string name="pdf_crop_adjust">Ajustar margens</string>
+    <string name="pdf_zoom">Zoom</string>
 </resources>

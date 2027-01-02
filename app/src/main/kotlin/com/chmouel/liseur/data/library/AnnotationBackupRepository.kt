@@ -17,6 +17,11 @@ import com.chmouel.liseur.data.markdown.MdImporter
 import com.chmouel.liseur.data.markdown.MdShelfBridge
 import com.chmouel.liseur.data.markdown.MdAnnotationRepository
 import com.chmouel.liseur.data.markdown.MdWireId
+import com.chmouel.liseur.data.pdf.PdfAnnotationEntity
+import com.chmouel.liseur.data.pdf.PdfBackupMarks
+import com.chmouel.liseur.data.pdf.PdfBookmarkEntity
+import com.chmouel.liseur.data.pdf.PdfBooksDatabase
+import com.chmouel.liseur.data.pdf.PdfShelfBridge
 import com.chmouel.liseur.domain.toBackupAnnotation
 import com.chmouel.liseur.domain.toMdBookmark
 import com.chmouel.liseur.domain.toMdNote
@@ -104,6 +109,16 @@ class AnnotationBackupRepository(
      * no Markdown marks to export, which is a real case, not a test fiction.
      */
     var markdown: MdDatabase? = null
+
+    /**
+     * The PDF database, when there is one.
+     *
+     * FORK(gjianbo/liseur): PDF highlights, notes and bookmarks also travel in
+     * the annotation backup. A property for the same reason as [markdown]: the
+     * container and the tests may predate the PDF reader; null simply means no
+     * PDF marks to export.
+     */
+    var pdf: PdfBooksDatabase? = null
 
     /**
      * Where restored legacy marks get their protocol identity.
@@ -199,6 +214,26 @@ class AnnotationBackupRepository(
                     }
                     writer.endArray().endObject()
                 }
+                // FORK(gjianbo/liseur): the PDF reader's marks live in
+                // pdfbooks.db and travel in the same file.
+                for (book in pdfContents()) {
+                    currentCoroutineContext().ensureActive()
+                    writer.beginObject().name("book_id").value(book.bookId)
+                    book.title?.let { writer.name("title").value(it) }
+                    book.author?.let { writer.name("author").value(it) }
+                    writer.name("annotations").beginArray()
+                    for (mark in book.annotations) {
+                        writer.beginObject().name("id").value(mark.id).name("kind").value(mark.kind)
+                            .name("locator").value(mark.locatorJson)
+                        mark.text?.let { writer.name("text").value(it) }
+                        mark.note?.let { writer.name("note").value(it) }
+                        mark.position?.let { writer.name("position").value(it) }
+                        writer.name("created_at").value(mark.createdAt).name("updated_at").value(mark.updatedAt)
+                        writer.endObject()
+                        count++
+                    }
+                    writer.endArray().endObject()
+                }
                 writer.endArray().endObject()
             }
         }
@@ -208,9 +243,10 @@ class AnnotationBackupRepository(
     /** What an export would carry, for saying so before asking where. */
     suspend fun exportPreview(): BackupSummary = withContext(Dispatchers.IO) {
         val annotations = annotationDao.all()
+        val pdfBooks = pdfContents()
         BackupSummary(
-            marks = annotations.size,
-            books = annotations.map { it.bookId }.distinct().size,
+            marks = annotations.size + pdfBooks.sumOf { it.annotations.size },
+            books = (annotations.map { it.bookId } + pdfBooks.map { it.bookId }).distinct().size,
         )
     }
 
@@ -269,7 +305,27 @@ class AnnotationBackupRepository(
         val fromEpub = annotationDao.all().groupBy { it.bookId }.map { (bookId, marks) ->
             BackedUpBook(bookId, titles[bookId]?.title, titles[bookId]?.author, marks)
         }
-        BackupContents.Readable(fromEpub + markdownContents())
+        BackupContents.Readable(fromEpub + markdownContents() + pdfContents())
+    }
+
+    /**
+     * FORK(gjianbo/liseur): every PDF book's highlights, notes and bookmarks.
+     *
+     * They live in pdfbooks.db, so neither `annotationDao.all()` nor the
+     * Markdown reader sees them; without this a backup would silently leave
+     * the PDF marks behind.
+     */
+    private suspend fun pdfContents(): List<BackedUpBook> {
+        val db = pdf ?: return emptyList()
+        val dao = db.pdfDao()
+        return dao.allBooks().mapNotNull { book ->
+            val bookUrl = PdfShelfBridge.urlFor(book.bookId)
+            val marks = dao.allAnnotations(book.bookId).map { PdfBackupMarks.encodeAnnotation(bookUrl, it) } +
+                dao.allBookmarks(book.bookId).map { PdfBackupMarks.encodeBookmark(bookUrl, it) }
+            marks.takeIf { it.isNotEmpty() }?.let {
+                BackedUpBook(bookUrl, book.title, book.author, it)
+            }
+        }
     }
 
     /**
@@ -300,11 +356,16 @@ class AnnotationBackupRepository(
         aliases: Map<String, String> = emptyMap(),
     ): BackupPreview =
         withContext(Dispatchers.IO) {
-            val (mdBooks, epubBooks) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) || com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it.bookId) }
+            // FORK(gjianbo/liseur): PDF books are a third kind beside EPUB and
+            // Markdown, matched by their content digest against pdfbooks.db.
+            val pdfBooks = contents.books.filter { PdfShelfBridge.isPdfUrl(it.bookId) }
+            val (mdBooks, epubBooks) = contents.books
+                .filterNot { PdfShelfBridge.isPdfUrl(it.bookId) }
+                .partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
             val epub = previewBackupMatch(
                 BackupContents.Readable(epubBooks),
                 knownEpubBooks(),
-                aliases.filterValues { !MdShelfBridge.isMarkdownUrl(it) && !com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it) },
+                aliases.filterValues { !MdShelfBridge.isMarkdownUrl(it) && !PdfShelfBridge.isPdfUrl(it) },
             )
             var matchedMdBooks = 0
             var matchedMdMarks = 0
@@ -328,11 +389,21 @@ class AnnotationBackupRepository(
                 if (placeable > 0) matchedMdBooks++
                 matchedMdMarks += placeable
             }
+            var matchedPdfBooks = 0
+            var matchedPdfMarks = 0
+            val pdfDb = pdf
+            if (pdfDb != null) for (book in pdfBooks) {
+                val bookId = PdfShelfBridge.bookIdOf(book.bookId) ?: continue
+                if (pdfDb.pdfDao().book(bookId) == null) continue
+                val placeable = book.annotations.count { PdfBackupMarks.decode(it) != null }
+                if (placeable > 0) matchedPdfBooks++
+                matchedPdfMarks += placeable
+            }
             BackupPreview(
                 books = contents.books.size,
-                marks = epub.marks + mdBooks.sumOf { it.annotations.size },
-                matchedBooks = epub.matchedBooks + matchedMdBooks,
-                matchedMarks = epub.matchedMarks + matchedMdMarks,
+                marks = epub.marks + mdBooks.sumOf { it.annotations.size } + pdfBooks.sumOf { it.annotations.size },
+                matchedBooks = epub.matchedBooks + matchedMdBooks + matchedPdfBooks,
+                matchedMarks = epub.matchedMarks + matchedMdMarks + matchedPdfMarks,
             )
         }
 
@@ -346,10 +417,15 @@ class AnnotationBackupRepository(
             // A Markdown mark goes back to md_note, never to `annotations`:
             // restoring it there would file it where the Markdown reader cannot
             // see it and where an EPUB of the same name might claim it.
-            val (mdBooks, epub) = contents.books.partition { MdShelfBridge.isMarkdownUrl(it.bookId) || com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it.bookId) }
+            // FORK(gjianbo/liseur): PDF marks likewise go back to pdfbooks.db.
+            val pdfBooks = contents.books.filter { PdfShelfBridge.isPdfUrl(it.bookId) }
+            val (mdBooks, epub) = contents.books
+                .filterNot { PdfShelfBridge.isPdfUrl(it.bookId) }
+                .partition { MdShelfBridge.isMarkdownUrl(it.bookId) }
             val restored = importMarkdown(mdBooks, aliases, chapterAliases)
+            val restoredPdf = importPdf(pdfBooks)
             val incoming = epub.flatMap { book ->
-                val bookId = aliases[book.bookId]?.takeUnless { MdShelfBridge.isMarkdownUrl(it) || com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it) }
+                val bookId = aliases[book.bookId]?.takeUnless { MdShelfBridge.isMarkdownUrl(it) || PdfShelfBridge.isPdfUrl(it) }
                     ?: matchBackedUpBook(book, known)
                 book.annotations.map { mark ->
                     // Older backups omit the edit timestamp. Use the creation
@@ -360,7 +436,13 @@ class AnnotationBackupRepository(
                     )
                 }
             }
-            if (incoming.isEmpty()) return@withContext restored
+            if (incoming.isEmpty()) {
+                return@withContext restored.copy(
+                    added = restored.added + restoredPdf.added,
+                    alreadyHere = restored.alreadyHere + restoredPdf.alreadyHere,
+                    skipped = restored.skipped + restoredPdf.skipped,
+                )
+            }
 
             val inserted = annotationDao.insertMissing(incoming)
             val added = inserted.count { it != -1L }
@@ -370,10 +452,91 @@ class AnnotationBackupRepository(
                 .distinct()
                 .forEach(requestBookSync)
             restored.copy(
-                added = added + restored.added,
-                alreadyHere = incoming.size - added + restored.alreadyHere,
+                added = added + restored.added + restoredPdf.added,
+                alreadyHere = incoming.size - added + restored.alreadyHere + restoredPdf.alreadyHere,
+                skipped = restored.skipped + restoredPdf.skipped,
             )
         }
+
+    /**
+     * FORK(gjianbo/liseur): restores PDF highlights, notes and bookmarks into
+     * the PDF reader's own database.
+     *
+     * A PDF is identified by its content digest (`pdf:<sha256>`); a backup
+     * only lands on a device that already holds the same file. Matching is
+     * content-based, so an existing mark is the same page, rectangles, text
+     * and body — restoring the same backup twice adds nothing.
+     */
+    private suspend fun importPdf(books: List<BackedUpBook>): BackupResult.Imported {
+        val db = pdf ?: return BackupResult.Imported(0, 0, skipped = books.sumOf { it.annotations.size })
+        val dao = db.pdfDao()
+        var added = 0
+        var alreadyHere = 0
+        var skipped = 0
+        val restoredBooks = linkedSetOf<String>()
+        for (book in books) {
+            val bookId = PdfShelfBridge.bookIdOf(book.bookId)
+            if (bookId == null || dao.book(bookId) == null) {
+                skipped += book.annotations.size
+                continue
+            }
+            val existingAnnotations = dao.allAnnotations(bookId)
+            val existingBookmarks = dao.allBookmarks(bookId)
+            for (mark in book.annotations) {
+                currentCoroutineContext().ensureActive()
+                val decoded = PdfBackupMarks.decode(mark)
+                if (decoded == null) {
+                    skipped++
+                    continue
+                }
+                if (decoded.kind == AnnotationKind.BOOKMARK.name) {
+                    val duplicate = existingBookmarks.any {
+                        it.page == decoded.page && kotlin.math.abs(it.offsetFraction - decoded.offsetFraction) < 1e-6
+                    }
+                    if (duplicate) {
+                        alreadyHere++
+                        continue
+                    }
+                    dao.insertBookmark(
+                        PdfBookmarkEntity(
+                            bookId = bookId,
+                            page = decoded.page,
+                            offsetFraction = decoded.offsetFraction,
+                            title = decoded.text.ifBlank { (decoded.page + 1).toString() },
+                            createdAt = decoded.createdAt,
+                        ),
+                    )
+                    added++
+                    restoredBooks += bookId
+                } else {
+                    val duplicate = existingAnnotations.any {
+                        it.page == decoded.page && it.rectsJson == decoded.rectsJson && it.selectedText == decoded.text
+                    }
+                    if (duplicate) {
+                        alreadyHere++
+                        continue
+                    }
+                    dao.insertAnnotation(
+                        PdfAnnotationEntity(
+                            bookId = bookId,
+                            page = decoded.page,
+                            kind = decoded.kind,
+                            rectsJson = decoded.rectsJson,
+                            selectedText = decoded.text,
+                            note = decoded.note,
+                            color = decoded.color,
+                            createdAt = decoded.createdAt,
+                            updatedAt = decoded.updatedAt,
+                        ),
+                    )
+                    added++
+                    restoredBooks += bookId
+                }
+            }
+        }
+        restoredBooks.forEach { requestBookSync(PdfShelfBridge.urlFor(it)) }
+        return BackupResult.Imported(added, alreadyHere, skipped)
+    }
 
     private suspend fun knownEpubBooks(): List<KnownBook> = bookDao.allOnce()
         .filterNot { MdShelfBridge.isMarkdownUrl(it.url) || com.chmouel.liseur.data.pdf.PdfShelfBridge.isPdfUrl(it.url) }

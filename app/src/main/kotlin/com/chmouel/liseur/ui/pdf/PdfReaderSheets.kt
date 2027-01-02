@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -49,6 +50,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,11 +68,15 @@ import com.chmouel.liseur.R
 import com.chmouel.liseur.data.pdf.PdfAnnotationEntity
 import com.chmouel.liseur.data.pdf.PdfBookmarkEntity
 import com.chmouel.liseur.data.pdf.PdfOutlineEntry
+import com.chmouel.liseur.data.settings.PdfCropInsets
+import com.chmouel.liseur.data.settings.PdfCropMode
 import com.chmouel.liseur.data.settings.PdfTone
+import com.chmouel.liseur.data.settings.PdfZoom
 import com.chmouel.liseur.ui.LiseurModalBottomSheet
 import com.chmouel.liseur.ui.Segment
 import com.chmouel.liseur.ui.SegmentedChoiceRow
 import com.chmouel.liseur.ui.reading.ReadingBrightnessSlider
+import kotlin.math.roundToInt
 
 /**
  * Everything the reader can use to move around a PDF: the table of contents,
@@ -436,7 +443,7 @@ private fun PdfMoreRow(
     }
 }
 
-/** Brightness and the three page tones a PDF can be read in. */
+/** Brightness, the page tones and the margin crop a PDF can be read in. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PdfDisplaySheet(
@@ -444,8 +451,16 @@ internal fun PdfDisplaySheet(
     onFilter: (Int) -> Unit,
     brightness: Float,
     onBrightness: (Float) -> Unit,
+    zoom: Float,
+    onZoom: (Float) -> Unit,
+    cropMode: Int,
+    cropInsets: PdfCropInsets,
+    onCropMode: (Int) -> Unit,
+    onCropInsets: (PdfCropInsets) -> Unit,
+    onRedetectCrop: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var showManual by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     LiseurModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -460,6 +475,32 @@ internal fun PdfDisplaySheet(
                 value = if (brightness < 0f) null else brightness,
                 onChanged = { onBrightness(it ?: -1f) },
             )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(stringResource(R.string.pdf_zoom), style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = "${(zoom * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { onZoom(PdfZoom.valid(zoom - PdfZoom.STEP)) },
+                        enabled = zoom > PdfZoom.MIN + 0.001f,
+                    ) { Text("−") }
+                    Slider(
+                        value = zoom.coerceIn(PdfZoom.MIN, PdfZoom.MAX),
+                        onValueChange = onZoom,
+                        valueRange = PdfZoom.MIN..PdfZoom.MAX,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { onZoom(PdfZoom.valid(zoom + PdfZoom.STEP)) },
+                        enabled = zoom < PdfZoom.MAX - 0.001f,
+                    ) { Text("+") }
+                }
+            }
             val rows = listOf(
                 listOf(PdfTone.FOLLOW_APP to R.string.reader_theme_follow_system, PdfTone.SMART to R.string.pdf_smart_dark),
                 listOf(PdfTone.ORIGINAL to R.string.pdf_filter_original, PdfTone.NIGHT to R.string.pdf_filter_night,
@@ -474,7 +515,102 @@ internal fun PdfDisplaySheet(
                     }
                 }
             }
+
+            // FORK(gjianbo/liseur): margin crop, automatic by default.
+            Text(stringResource(R.string.pdf_crop), style = MaterialTheme.typography.titleSmall)
+            SegmentedChoiceRow(Modifier.fillMaxWidth()) {
+                val modes = listOf(
+                    PdfCropMode.OFF to R.string.pdf_crop_off,
+                    PdfCropMode.AUTO to R.string.pdf_crop_auto,
+                    PdfCropMode.MANUAL to R.string.pdf_crop_manual,
+                )
+                modes.forEachIndexed { index, (mode, label) ->
+                    Segment(
+                        index = index,
+                        count = modes.size,
+                        selected = cropMode == mode,
+                        onClick = { onCropMode(mode) },
+                    ) {
+                        Text(stringResource(label))
+                    }
+                }
+            }
+            if (cropMode != PdfCropMode.OFF) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onRedetectCrop) {
+                        Text(stringResource(R.string.pdf_crop_redetect))
+                    }
+                    if (cropMode == PdfCropMode.MANUAL) {
+                        TextButton(onClick = { onCropInsets(PdfCropInsets.ZERO) }) {
+                            Text(stringResource(R.string.pdf_crop_reset))
+                        }
+                    }
+                }
+            }
+            if (cropMode == PdfCropMode.MANUAL) {
+                TextButton(onClick = { showManual = true }) {
+                    Text(stringResource(R.string.pdf_crop_adjust))
+                }
+            }
         }
+    }
+    if (showManual && cropMode == PdfCropMode.MANUAL) {
+        AlertDialog(
+            onDismissRequest = { showManual = false },
+            title = { Text(stringResource(R.string.pdf_crop)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PdfCropInsetSlider(
+                        label = stringResource(R.string.pdf_crop_left),
+                        value = cropInsets.left,
+                        onValue = { onCropInsets(cropInsets.copy(left = it)) },
+                    )
+                    PdfCropInsetSlider(
+                        label = stringResource(R.string.pdf_crop_right),
+                        value = cropInsets.right,
+                        onValue = { onCropInsets(cropInsets.copy(right = it)) },
+                    )
+                    PdfCropInsetSlider(
+                        label = stringResource(R.string.pdf_crop_top),
+                        value = cropInsets.top,
+                        onValue = { onCropInsets(cropInsets.copy(top = it)) },
+                    )
+                    PdfCropInsetSlider(
+                        label = stringResource(R.string.pdf_crop_bottom),
+                        value = cropInsets.bottom,
+                        onValue = { onCropInsets(cropInsets.copy(bottom = it)) },
+                    )
+                    TextButton(onClick = { onCropInsets(PdfCropInsets.ZERO) }) {
+                        Text(stringResource(R.string.pdf_crop_reset))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showManual = false }) {
+                    Text(stringResource(R.string.pdf_ok))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PdfCropInsetSlider(label: String, value: Float, onValue: (Float) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text(
+                text = "${(value * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Slider(
+            value = value.coerceIn(0f, PdfCropInsets.MAX_INSET),
+            onValueChange = onValue,
+            valueRange = 0f..PdfCropInsets.MAX_INSET,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

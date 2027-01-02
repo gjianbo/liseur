@@ -85,7 +85,9 @@ import com.chmouel.liseur.data.pdf.PdfRectsCodec
 import com.chmouel.liseur.data.pdf.PdfShelfBridge
 import com.chmouel.liseur.data.pdf.pdfProgression
 import com.chmouel.liseur.data.settings.AppSettings
+import com.chmouel.liseur.data.settings.PdfCropInsets
 import com.chmouel.liseur.data.settings.PdfTone
+import com.chmouel.liseur.data.settings.PdfZoom
 import com.chmouel.liseur.data.settings.ReaderTheme
 import com.chmouel.liseur.reader.annotations.HighlightTint
 import com.chmouel.liseur.reader.annotations.NoteEditor
@@ -128,6 +130,9 @@ fun PdfReaderScreen(vm: PdfReaderViewModel) {
     val container = context.container
     val appSettings by container.appSettings.settings.collectAsState(initial = null)
     val savedFilter by container.readerPreferences.pdfFilterMode.collectAsState(initial = null)
+    val savedCropMode by container.readerPreferences.pdfCropMode.collectAsState(initial = null)
+    val savedCropInsets by container.readerPreferences.pdfCropInsets.collectAsState(initial = null)
+    val savedPdfZoom by container.readerPreferences.pdfZoom.collectAsState(initial = null)
     val settings = appSettings
     val systemDark = isSystemInDarkTheme()
     val dark = settings?.themeMode?.isDark(systemDark) ?: systemDark
@@ -140,7 +145,7 @@ fun PdfReaderScreen(vm: PdfReaderViewModel) {
         else -> ReaderTheme.LIGHT
     }
     val scope = rememberCoroutineScope()
-    if (savedFilter == null || settings == null) {
+    if (savedFilter == null || settings == null || savedCropMode == null || savedCropInsets == null || savedPdfZoom == null) {
         Box(Modifier.fillMaxSize().background(ReaderTheme.DARK.background))
         return
     }
@@ -165,6 +170,9 @@ fun PdfReaderScreen(vm: PdfReaderViewModel) {
                         choice,
                         resolvedMode,
                         settings,
+                        cropMode = savedCropMode!!,
+                        cropInsets = savedCropInsets!!,
+                        pdfZoom = savedPdfZoom!!,
                         onFilterChange = { mode ->
                             scope.launch { container.readerPreferences.setPdfFilterMode(mode) }
                         },
@@ -183,6 +191,9 @@ private fun PdfReaderContent(
     filterMode: Int,
     resolvedMode: Int,
     settings: AppSettings,
+    cropMode: Int,
+    cropInsets: PdfCropInsets,
+    pdfZoom: Float,
     onFilterChange: (Int) -> Unit,
 ) {
     val context = LocalContext.current
@@ -370,6 +381,9 @@ private fun PdfReaderContent(
             update = { view ->
                 view.annotations = vm.annotations
                 view.filterMode = resolvedMode
+                view.cropMode = cropMode
+                view.cropInsets = cropInsets
+                view.pageZoom = pdfZoom
                 view.searchMatches = if (vm.activeMatchesPage == vm.page) vm.activeMatches else emptyList()
                 if (!attached) {
                     attached = true
@@ -618,6 +632,19 @@ private fun PdfReaderContent(
                 brightness = value
                 scope.launch { container.readerPreferences.setPdfBrightness(value) }
             },
+            cropMode = cropMode,
+            cropInsets = cropInsets,
+            zoom = pdfZoom,
+            onZoom = { value ->
+                scope.launch { container.readerPreferences.setPdfZoom(value) }
+            },
+            onCropMode = { mode ->
+                scope.launch { container.readerPreferences.setPdfCropMode(mode) }
+            },
+            onCropInsets = { insets ->
+                scope.launch { container.readerPreferences.setPdfCropInsets(insets) }
+            },
+            onRedetectCrop = { pdfView?.redetectCrop() },
             onDismiss = { showDisplay = false },
         )
     }

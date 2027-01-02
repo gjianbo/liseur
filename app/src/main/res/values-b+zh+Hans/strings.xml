@@ -2658,4 +2658,16 @@
     <string name="pdf_import_encrypted">这本 PDF 受密码保护，无法打开。</string>
     <string name="pdf_import_corrupt">这个文件不是可读的 PDF。</string>
     <string name="pdf_import_failed">导入 PDF 失败。</string>
+    <string name="pdf_crop">切边</string>
+    <string name="pdf_crop_off">关闭</string>
+    <string name="pdf_crop_auto">自动</string>
+    <string name="pdf_crop_manual">手动</string>
+    <string name="pdf_crop_left">左</string>
+    <string name="pdf_crop_right">右</string>
+    <string name="pdf_crop_top">上</string>
+    <string name="pdf_crop_bottom">下</string>
+    <string name="pdf_crop_redetect">重新识别</string>
+    <string name="pdf_crop_reset">重置</string>
+    <string name="pdf_crop_adjust">调整边距</string>
+    <string name="pdf_zoom">缩放</string>
 </resources>

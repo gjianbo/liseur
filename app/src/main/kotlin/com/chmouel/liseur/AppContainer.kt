@@ -673,6 +673,9 @@ class AppContainer(
             requestBookSync = ::requestBookSync,
         ).apply {
             markdown = mdDatabase
+            // FORK(gjianbo/liseur): PDF highlights, notes and bookmarks travel
+            // in the same annotation backup.
+            pdf = pdfBooksDatabase
             // FORK(gjianbo/liseur): a restored legacy mark gets this device's
             // wire id from the same key the sync passes use (§29).
             deviceKey = { deviceIdentity.current().id }
@@ -761,6 +764,33 @@ class AppContainer(
                     ::requestBookSync,
                     finishedState = finishedState,
                     inTransaction = { work -> database.withTransaction { work() } },
+                    // FORK(gjianbo/liseur): a restored PDF position also lands
+                    // in pdfbooks.db, the store the PDF reader opens from.
+                    pdfPosition = { url, locatorJson, progression, at ->
+                        val sha = com.chmouel.liseur.data.pdf.PdfShelfBridge.bookIdOf(url)
+                        if (sha != null) {
+                            val pdfDao = pdfBooksDatabase.pdfDao()
+                            val book = pdfDao.book(sha)
+                            if (book != null) {
+                                val locator = com.chmouel.liseur.data.pdf.decodePdfLocator(locatorJson)
+                                val lastPage = (book.pageCount - 1).coerceAtLeast(0)
+                                val page = locator?.page?.coerceIn(0, lastPage)
+                                    ?: progression?.let {
+                                        kotlin.math.round(it.coerceIn(0.0, 1.0) * lastPage).toInt().coerceIn(0, lastPage)
+                                    }
+                                if (page != null) {
+                                    pdfDao.upsertProgress(
+                                        com.chmouel.liseur.data.pdf.PdfProgressEntity(
+                                            bookId = sha,
+                                            page = page,
+                                            offsetFraction = locator?.offsetFraction ?: 0.0,
+                                            updatedAt = at,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    },
                 ),
             companion = CompanionBackupRepository({ companionStore }, database.bookDao(), ::companionStoreExists),
             translations =
